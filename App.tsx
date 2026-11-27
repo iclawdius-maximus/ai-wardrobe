@@ -13,8 +13,9 @@ import GarmentDetailScreen from './app/wardrobe/GarmentDetailScreen';
 import BodyScanScreen from './app/onboarding/BodyScanScreen';
 import ScanProgressScreen from './app/onboarding/ScanProgressScreen';
 import RenderResultScreen from './app/outfit/RenderResultScreen';
-import SpikeGateScreen from './app/dev/SpikeGateScreen';
+import GateDashboardScreen from './app/dev/GateDashboardScreen';
 import { AuthProvider, useAuth } from './lib/authContext';
+import { isSpikeDevEnabled } from './lib/spike';
 import { supabase } from './lib/supabase';
 import { LoRAService } from './lib/rendering/LoRAService';
 import { RenderPipeline } from './lib/rendering/RenderPipeline';
@@ -80,11 +81,11 @@ function MainStack() {
       <Stack.Screen name="BodyScan" component={BodyScanScreen} />
       <Stack.Screen name="ScanProgress" component={ScanProgressScreen} />
       <Stack.Screen name="RenderResult" component={RenderResultScreen} />
-      {__DEV__ && (
+      {isSpikeDevEnabled() && (
         <Stack.Screen
-          name="SpikeGate"
-          component={SpikeGateScreen}
-          options={{ title: 'Spike Gates (Dev)' }}
+          name="GateDashboard"
+          component={GateDashboardScreen}
+          options={{ title: 'Spike Gate Dashboard (Dev)' }}
         />
       )}
     </Stack.Navigator>
@@ -173,11 +174,11 @@ function RootNavigator() {
           <Stack.Screen name="BodyScan" component={BodyScanScreen} />
           <Stack.Screen name="ScanProgress" component={ScanProgressScreen} />
           <Stack.Screen name="RenderResult" component={RenderResultScreen} />
-          {__DEV__ && (
+          {isSpikeDevEnabled() && (
             <Stack.Screen
-              name="SpikeGate"
-              component={SpikeGateScreen}
-              options={{ title: 'Spike Gates (Dev)' }}
+              name="GateDashboard"
+              component={GateDashboardScreen}
+              options={{ title: 'Spike Gate Dashboard (Dev)' }}
             />
           )}
         </Stack.Navigator>

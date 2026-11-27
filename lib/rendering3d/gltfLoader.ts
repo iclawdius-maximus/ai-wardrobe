@@ -32,7 +32,25 @@ export async function loadGltfFromUri(uri: string): Promise<THREE.Group> {
     if (!response.ok) {
       throw new Error(`Failed to fetch glTF/GLB (${response.status}): ${uri}`);
     }
-    arrayBuffer = await response.arrayBuffer();
+    if (typeof response.arrayBuffer === 'function') {
+      arrayBuffer = await response.arrayBuffer();
+    } else {
+      // Fallback for React Native runtimes where Response.arrayBuffer() is unavailable
+      const cacheRoot = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+      if (!cacheRoot) {
+        throw new Error('Cannot download GLB: no local cache directory available');
+      }
+      const tmpPath = `${cacheRoot}spike_glb_${Date.now()}.glb`;
+      const downloaded = await FileSystem.downloadAsync(uri, tmpPath);
+      try {
+        const base64 = await FileSystem.readAsStringAsync(downloaded.uri, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        arrayBuffer = decodeBase64ToArrayBuffer(base64);
+      } finally {
+        FileSystem.deleteAsync(downloaded.uri, { idempotent: true }).catch(() => {});
+      }
+    }
   } else {
     const base64 = await FileSystem.readAsStringAsync(uri, {
       encoding: FileSystem.EncodingType.Base64,

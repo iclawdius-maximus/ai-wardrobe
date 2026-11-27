@@ -4,6 +4,7 @@ import { useNavigation } from '@react-navigation/native';
 import * as Updates from 'expo-updates';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/authContext';
+import { isSpikeDevEnabled } from '../../lib/spike';
 
 type ScanStatus = 'not_started' | 'uploaded' | 'processing' | 'complete' | 'failed';
 
@@ -100,12 +101,12 @@ export default function ProfileScreen(_props?: { navigation?: unknown }) {
         </Text>
       </TouchableOpacity>
 
-      {__DEV__ && (
+      {isSpikeDevEnabled() && (
         <TouchableOpacity
           style={styles.devButton}
-          onPress={() => navigation.navigate('SpikeGate')}
+          onPress={() => navigation.navigate('GateDashboard')}
         >
-          <Text style={styles.devButtonText}>Spike Gates & 3D Viewer (Dev)</Text>
+          <Text style={styles.devButtonText}>Spike Gate Dashboard (Dev)</Text>
         </TouchableOpacity>
       )}
 
