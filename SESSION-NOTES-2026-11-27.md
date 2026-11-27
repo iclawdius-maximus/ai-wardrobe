@@ -788,4 +788,14 @@ Every try-on, save, and purchase event re-weights the routing → per-user preci
 **Result:** Ad-hoc provisioning profile WU5W5XKW3L now provisions **8/8 devices** — the iPhone 18 (00008160-001A5C580100000A), Jim iPhone 13, Marysa iPhone, Frims Phone, + 4 unnamed UDIDs. Distribution certificate unchanged (valid to Mar 15, 2027). EAS states: "All credentials are ready to build @iclawdius-org/ai-wardrobe."
 **Notes:** certificate was NOT revoked/regenerated (existing one valid + profile update was sufficient); next `eas build -p ios --profile preview` will pick up the updated profile automatically — existing installed builds keep working; only new installs on the iPhone 18 need the new build.
 
+## Gemini Code Handoff — COMPLETE (J directive 17:27 EST — done 17:38)
+**Setup:** committed session WIP (a1327eb) → created branch `spike/mvp-implementation` → dispatched Gemini (Antigravity `agy`) in background with full repo + MVP-PLAN.md/SESSION-NOTES as authoritative spec; fences: no schema changes, no server/ changes, no new architecture, `npx tsc --noEmit` must pass, logical commits.
+**Result — 4 commits (all verified, TSC green):**
+- `acf0e28` spike/ Colab pipeline: m0_reconstruct (.py + .ipynb), m0_mhr_to_anny, m0_measurements (ISO 8559-1 + measurement tuning), m2_drape, m3_compose (determinism hash), common.py, requirements.txt, README with gates checklist, exports/ manifest convention. Checkpoint-safe + Drive-cached.
+- `448c895` lib/avatar/: Anny semantic-param types, measurement types, BodyFitService scaffold.
+- `9b2a5e9` lib/rendering3d/: react-three-fiber AvatarScene (expo-gl), gltfLoader; app/dev/SpikeGateScreen (dev-only). Old lib/rendering/ diffusion mocks untouched (deprecated).
+- `b406fb6` pre-existing TS error fixes so tsc --noEmit passes.
+**Gemini's stated blockers (all expected):** (1) M1 needs the 3-subject capture session (photos + tape); (2) real inference needs Colab GPU + HF creds for sam-3d-body/anny/clad-body weights; (3) M4 needs a native dev/preview build for expo-gl (new iPhone 18 now provisioned for it).
+**Colab first-run sequence (from Gemini's report):** open spike/m0_reconstruct.ipynb in Colab GPU (L4/A100) → Cell 1 nvidia-smi + Drive mount → Cell 2 clone spike/mvp-implementation + pip installs + HF login → upload public test photo → Cells 3–5 clear M0a→M0c visually → then subjects/measurements for M1b hard gate.
+
 *This file is the running log for the 2026-11-27 session. Append new conclusions below as they arise.*
