@@ -62,19 +62,13 @@ python spike/m0_measurements.py \
 
 ### M2a & M2b — Physics Garment Drape (`m2_drape.py`)
 ```bash
-# M2a single pose
+# M2a / M2b 4-pose sweep (uses bundled stand-in quad tee spike/assets/standin_tee.obj)
+# Prefers anny_tuned.npz (M1) and falls back to anny_mesh.npz for M0-only subjects
 python spike/m2_drape.py \
   --body-npz spike/runs/subject_01/anny_tuned.npz \
   --subject-id subject_01 \
   --garment-type tee \
-  --poses a_pose
-
-# M2b 4-pose sweep
-python spike/m2_drape.py \
-  --body-npz spike/runs/subject_01/anny_tuned.npz \
-  --subject-id subject_01 \
-  --garment-type tee \
-  --poses a_pose,t_pose,relaxed_stand,quarter_turn
+  --poses a_pose_front,a_pose_side,a_pose_back,a_pose_three_quarter
 ```
 
 ### M3a & M3b — Deterministic Multi-Garment Layering (`m3_compose.py`)

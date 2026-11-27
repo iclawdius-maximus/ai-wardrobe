@@ -1,24 +1,37 @@
-"""Gate M2a & M2b: Physics garment draping on a tuned Anny body (1 pose & 4-pose sweep).
+"""Gate M2a & M2b: Physics garment draping on a tuned (or untuned) Anny body.
+
+Drape a stock garment mesh (defaulting to the bundled minimal procedurally-
+generated stand-in quad tee mesh `spike/assets/standin_tee.obj`, clearly marked
+as stand-in for the feasibility spike) onto a tuned Anny body (`anny_tuned.npz`
+from M1, or `anny_mesh.npz` for M0-only subjects) across 4 standard poses:
+  1. `a_pose_front`         — A-Pose Front
+  2. `a_pose_side`          — A-Pose Side
+  3. `a_pose_back`          — A-Pose Back
+  4. `a_pose_three_quarter` — A-Pose 3/4
+
+Outputs:
+  - Per-pose combined body + draped garment `.glb` (ready for `AvatarScene`)
+  - Per-pose `.npz` mesh cache (consumed by M3 composition)
+  - 4-pose contact-sheet `.png` with per-pose distance-based clipping/float QA
+  - Structured `drape_metrics.json` & checkpoint metadata
 
 Supports two physics backends:
-  1. `pbd` (default, pure NumPy/SciPy): deterministic Position-Based Dynamics
-     cloth solver with structural stretch constraints, Laplacian bending,
-     gravity, anchor pins (collar/waistband), and radial/closest-point collision
-     projection against the tuned Anny body mesh (no clipping, no floating).
-  2. `blender`: invokes headless Blender (`blender --background --python ...`)
-     to run Blender's built-in cloth simulator when Blender is installed in
-     Colab (`apt-get install -y blender`).
+  1. `pbd` (default, deterministic NumPy/SciPy Position-Based Dynamics solver):
+     structural stretch constraints, gravity, velocity damping, shoulder/collar
+     anchor pins, closest-point collision projection (anti-clipping), and gentle
+     max-ease tether (anti-floating).
+  2. `blender`: headless Blender cloth simulator when `blender` is installed.
 
 Tracks wall-clock runtime and estimated L4 compute cost against MVP-PLAN.md M2
 pass criteria: <$0.05 and <2 minutes per garment.
 
-Usage (M2a single pose):
+Usage (4-pose sweep — default for M2a/M2b):
     python spike/m2_drape.py --body-npz spike/runs/subject_01/anny_tuned.npz \
-        --subject-id subject_01 --garment-type tee --poses a_pose
+        --subject-id subject_01 --garment-type tee
 
-Usage (M2b 4-pose sweep):
-    python spike/m2_drape.py --body-npz spike/runs/subject_01/anny_tuned.npz \
-        --subject-id subject_01 --garment-type tee --poses a_pose,t_pose,relaxed_stand,quarter_turn
+Usage (M0-only untuned subject fallback):
+    python spike/m2_drape.py --body-npz spike/runs/public_test/anny_mesh.npz \
+        --subject-id public_test --garment-type tee
 """
 
 from __future__ import annotations
@@ -26,14 +39,22 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from common import (
+# Ensure sibling spike modules are importable whether invoked from repo root or `spike/`
+_SPIKE_DIR = Path(__file__).resolve().parent
+if str(_SPIKE_DIR) not in sys.path:
+    sys.path.insert(0, str(_SPIKE_DIR))
+
+from common import (  # noqa: E402
     DEFAULT_EXPORTS_DIR,
     CheckpointManager,
     StageTimer,
@@ -41,20 +62,117 @@ from common import (
     ensure_drive_cache,
     export_glb,
     hash_inputs,
-    render_mesh_panels,
     set_deterministic,
     update_exports_manifest,
 )
 
-STANDARD_POSES = ("a_pose", "t_pose", "relaxed_stand", "quarter_turn")
+# Authoritative 4 standard M2 drape poses (A-pose front, side, back, 3/4)
+STANDARD_POSES: Tuple[str, ...] = (
+    "a_pose_front",
+    "a_pose_side",
+    "a_pose_back",
+    "a_pose_three_quarter",
+)
+
+POSE_SPECS: Dict[str, Dict[str, Any]] = {
+    "a_pose_front": {
+        "label": "A-Pose Front",
+        "yaw_deg": 0.0,
+        "azim": -90.0,
+        "elev": 8.0,
+        "sway_x": 0.0,
+        "sway_z": 0.0,
+        "shoulder_lift": 0.0,
+    },
+    "a_pose_side": {
+        "label": "A-Pose Side",
+        "yaw_deg": 90.0,
+        "azim": -90.0,
+        "elev": 8.0,
+        "sway_x": 0.008,
+        "sway_z": 0.005,
+        "shoulder_lift": 0.004,
+    },
+    "a_pose_back": {
+        "label": "A-Pose Back",
+        "yaw_deg": 180.0,
+        "azim": -90.0,
+        "elev": 8.0,
+        "sway_x": -0.006,
+        "sway_z": -0.004,
+        "shoulder_lift": 0.002,
+    },
+    "a_pose_three_quarter": {
+        "label": "A-Pose 3/4",
+        "yaw_deg": 35.0,
+        "azim": -90.0,
+        "elev": 10.0,
+        "sway_x": 0.014,
+        "sway_z": 0.008,
+        "shoulder_lift": 0.006,
+    },
+    # Legacy aliases kept for M3/M5 and CLI backward compatibility
+    "a_pose": {
+        "label": "A-Pose Front",
+        "yaw_deg": 0.0,
+        "azim": -90.0,
+        "elev": 8.0,
+        "sway_x": 0.0,
+        "sway_z": 0.0,
+        "shoulder_lift": 0.0,
+    },
+    "t_pose": {
+        "label": "T-Pose",
+        "yaw_deg": 0.0,
+        "azim": -90.0,
+        "elev": 8.0,
+        "sway_x": 0.0,
+        "sway_z": 0.0,
+        "shoulder_lift": 0.012,
+        "shoulder_expand": 0.08,
+    },
+    "relaxed_stand": {
+        "label": "Relaxed Stand",
+        "yaw_deg": 0.0,
+        "azim": -80.0,
+        "elev": 8.0,
+        "sway_x": 0.022,
+        "sway_z": 0.010,
+        "shoulder_lift": 0.0,
+    },
+    "quarter_turn": {
+        "label": "Quarter Turn",
+        "yaw_deg": 35.0,
+        "azim": -90.0,
+        "elev": 10.0,
+        "sway_x": 0.012,
+        "sway_z": 0.006,
+        "shoulder_lift": 0.004,
+    },
+}
+
 M2_BUDGET_SECONDS = 120.0
 M2_BUDGET_USD = 0.05
+
+# Distance-based clipping / floating sanity check thresholds (meters)
+DEFAULT_CLIP_THRESHOLD_M = 0.0015  # < 1.5 mm (or inside body) = clipping
+DEFAULT_FLOAT_THRESHOLD_M = 0.065  # > 65 mm from body surface = floating
+MAX_ALLOWED_CLIP_RATIO = 0.01      # <= 1% vertices
+MAX_ALLOWED_FLOAT_RATIO = 0.05     # <= 5% vertices
+
+# Bundled stand-in quad tee mesh (procedurally generated for M2 feasibility spike)
+STANDIN_TEE_OBJ_PATH = _SPIKE_DIR / "assets" / "standin_tee.obj"
+STANDIN_TEE_NOTICE = (
+    "STAND-IN GARMENT MESH (procedurally generated minimal quad tee for M2 "
+    "feasibility spike; replace with commercial/commissioned template post-spike)"
+)
 
 GARMENT_SPECS: Dict[str, Dict[str, Any]] = {
     "tee": {
         "y_min_ratio": 0.56,
         "y_max_ratio": 0.82,
         "ease_m": 0.016,
+        "max_ease_m": 0.048,
         "pin_top_rows": 2,
         "color_hex": "#3B82F6",
         "rgba": (59, 130, 246, 255),
@@ -64,6 +182,7 @@ GARMENT_SPECS: Dict[str, Dict[str, Any]] = {
         "y_min_ratio": 0.06,
         "y_max_ratio": 0.61,
         "ease_m": 0.014,
+        "max_ease_m": 0.045,
         "pin_top_rows": 2,
         "color_hex": "#334155",
         "rgba": (51, 65, 85, 255),
@@ -73,6 +192,7 @@ GARMENT_SPECS: Dict[str, Dict[str, Any]] = {
         "y_min_ratio": 0.53,
         "y_max_ratio": 0.835,
         "ease_m": 0.028,
+        "max_ease_m": 0.060,
         "pin_top_rows": 2,
         "color_hex": "#92400E",
         "rgba": (146, 64, 14, 255),
@@ -80,41 +200,212 @@ GARMENT_SPECS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+PoseEventCallback = Callable[[str, str, int, int, Optional[Dict[str, Any]]], None]
+
+
+def get_pose_label(pose_name: str) -> str:
+    spec = POSE_SPECS.get(pose_name)
+    if spec:
+        return str(spec["label"])
+    return pose_name.replace("_", " ").title()
+
+
+def resolve_body_npz(
+    body_npz: Optional[Path],
+    subject_dir: Optional[Path] = None,
+) -> Tuple[Path, str]:
+    """Resolve the Anny body `.npz` path: prefers M1 `anny_tuned.npz`, falls back to M0 `anny_mesh.npz`.
+
+    Returns `(resolved_path, body_source)` where `body_source` is `"tuned"` or `"untuned"`.
+    """
+    if body_npz is not None:
+        p = Path(body_npz)
+        if p.exists():
+            source = "tuned" if "tuned" in p.name.lower() else "untuned"
+            return p, source
+        # If caller pointed at `anny_tuned.npz` for an M0-only subject, fall back cleanly
+        fallback = p.parent / "anny_mesh.npz"
+        if fallback.exists():
+            return fallback, "untuned"
+
+    if subject_dir is not None:
+        tuned = Path(subject_dir) / "anny_tuned.npz"
+        if tuned.exists():
+            return tuned, "tuned"
+        untuned = Path(subject_dir) / "anny_mesh.npz"
+        if untuned.exists():
+            return untuned, "untuned"
+
+    raise FileNotFoundError(
+        f"Anny body mesh not found (checked {body_npz} and {subject_dir}). "
+        "Run m0_mhr_to_anny.py / m0_measurements.py first."
+    )
+
+
+def generate_standin_tee_quad_mesh(
+    n_rings: int = 20,
+    n_radial: int = 32,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Procedurally generate a minimal stand-in crew-neck tee **quad** mesh.
+
+    STAND-IN ASSET FOR M2 FEASIBILITY SPIKE ONLY.
+    Canonical dimensions in meters, Y from 0.0 (hem) to 0.50 (collar/shoulder),
+    centered on (X=0, Z=0). Returns `(vertices[V, 3], quad_faces[Q, 4])`.
+    """
+    ts = np.linspace(0.0, 1.0, n_rings)
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_radial, endpoint=False)
+
+    # Crew-neck tee silhouette profile (hem -> waist -> chest -> shoulder cap -> collar)
+    profile_t = np.array([0.00, 0.25, 0.50, 0.72, 0.86, 0.94, 1.00])
+    profile_rx = np.array([0.195, 0.180, 0.186, 0.205, 0.228, 0.175, 0.095])
+    profile_rz = np.array([0.135, 0.126, 0.132, 0.145, 0.136, 0.112, 0.088])
+
+    height_m = 0.50
+    rxs = np.interp(ts, profile_t, profile_rx)
+    rzs = np.interp(ts, profile_t, profile_rz)
+
+    verts: List[List[float]] = []
+    for t, rx, rz in zip(ts, rxs, rzs):
+        for th in thetas:
+            x = float(rx * np.cos(th))
+            z = float(rz * np.sin(th))
+            # Subtle crew-neck scoop at front (sin(th) < 0 faces -Z / front)
+            collar_weight = max(0.0, (float(t) - 0.88) / 0.12)
+            front_scoop = max(0.0, -float(np.sin(th)))
+            y = float(t * height_m - 0.024 * collar_weight * (front_scoop ** 1.5))
+            verts.append([x, y, z])
+
+    quads: List[List[int]] = []
+    for r in range(n_rings - 1):
+        for c in range(n_radial):
+            cn = (c + 1) % n_radial
+            i0 = r * n_radial + c
+            i1 = r * n_radial + cn
+            i2 = (r + 1) * n_radial + cn
+            i3 = (r + 1) * n_radial + c
+            quads.append([i0, i1, i2, i3])
+
+    return np.asarray(verts, dtype=np.float32), np.asarray(quads, dtype=np.int32)
+
+
+def write_standin_tee_obj(out_path: Path = STANDIN_TEE_OBJ_PATH) -> Path:
+    """Write the bundled procedurally-generated stand-in quad tee `.obj` file."""
+    verts, quads = generate_standin_tee_quad_mesh()
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    lines: List[str] = [
+        "# ============================================================================",
+        f"# {STANDIN_TEE_NOTICE}",
+        "# Generated deterministically by spike/m2_drape.py:generate_standin_tee_quad_mesh()",
+        f"# Topology: {len(verts)} vertices, {len(quads)} quads (crew-neck tee, units: meters)",
+        "# ============================================================================",
+        "o standin_procedural_quad_tee",
+    ]
+    for vx, vy, vz in verts:
+        lines.append(f"v {vx:.6f} {vy:.6f} {vz:.6f}")
+    for q0, q1, q2, q3 in quads:
+        lines.append(f"f {q0 + 1} {q1 + 1} {q2 + 1} {q3 + 1}")
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out_path
+
+
+def load_obj_mesh(obj_path: Path) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
+    """Lightweight pure-Python Wavefront `.obj` parser supporting quad & triangle faces."""
+    verts: List[List[float]] = []
+    tris: List[List[int]] = []
+    quad_count = 0
+    header_comments: List[str] = []
+
+    with open(obj_path, "r", encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith("#"):
+                if len(header_comments) < 8:
+                    header_comments.append(line.lstrip("#").strip())
+                continue
+            parts = line.split()
+            if parts[0] == "v" and len(parts) >= 4:
+                verts.append([float(parts[1]), float(parts[2]), float(parts[3])])
+            elif parts[0] == "f" and len(parts) >= 4:
+                idxs: List[int] = []
+                for tok in parts[1:]:
+                    v_idx = int(tok.split("/")[0])
+                    idxs.append(v_idx - 1 if v_idx > 0 else len(verts) + v_idx)
+                if len(idxs) == 4:
+                    quad_count += 1
+                # Fan triangulation preserves deterministic winding for quads & n-gons
+                for k in range(1, len(idxs) - 1):
+                    tris.append([idxs[0], idxs[k], idxs[k + 1]])
+
+    is_stand_in = any("STAND-IN" in c.upper() for c in header_comments)
+    return (
+        np.asarray(verts, dtype=np.float32),
+        np.asarray(tris, dtype=np.int32),
+        {
+            "vertex_count": len(verts),
+            "quad_count": quad_count,
+            "triangle_count": len(tris),
+            "is_stand_in": is_stand_in,
+            "source_file": str(obj_path),
+        },
+    )
+
 
 def apply_pose_deformation(vertices: np.ndarray, pose_name: str) -> Tuple[np.ndarray, float]:
     """Apply a deterministic pose transformation to the body mesh + camera azim.
 
-    When full Anny skeletal posing is available in Colab, replace this helper
-    with `model(pose_parameters=STANDARD_ANNY_POSES[pose_name], ...)`.
-    Returns (posed_vertices, recommended_camera_azim).
+    Supports the 4 standard M2 poses (`a_pose_front`, `a_pose_side`,
+    `a_pose_back`, `a_pose_three_quarter`) plus legacy aliases (`a_pose`,
+    `t_pose`, `relaxed_stand`, `quarter_turn`).
+
+    When full Anny skeletal posing is available in Colab, replace the subtle
+    posture offsets with `model(pose_parameters=STANDARD_ANNY_POSES[pose_name], ...)`.
+    Returns `(posed_vertices, recommended_camera_azim)`.
     """
+    spec = POSE_SPECS.get(pose_name)
+    if spec is None:
+        raise ValueError(
+            f"Unknown pose '{pose_name}'. Expected one of {STANDARD_POSES} "
+            f"(or legacy aliases: a_pose, t_pose, relaxed_stand, quarter_turn)."
+        )
+
     v = vertices.astype(np.float64).copy()
     y_min = float(v[:, 1].min())
     y_span = max(0.5, float(v[:, 1].max()) - y_min)
     y_norm = (v[:, 1] - y_min) / y_span
 
-    if pose_name == "a_pose":
-        return v.astype(np.float32), -90.0
-    if pose_name == "t_pose":
-        # Subtle shoulder-width lift to mimic arms-raised torso extension
+    # Subtle posture variations before global yaw alignment
+    sway_x = float(spec.get("sway_x", 0.0))
+    sway_z = float(spec.get("sway_z", 0.0))
+    shoulder_lift = float(spec.get("shoulder_lift", 0.0))
+    shoulder_expand = float(spec.get("shoulder_expand", 0.0))
+
+    if sway_x != 0.0:
+        v[:, 0] += sway_x * np.sin(np.pi * y_norm)
+    if sway_z != 0.0:
+        v[:, 2] += sway_z * np.sin(2.0 * np.pi * y_norm)
+    if shoulder_lift != 0.0 or shoulder_expand != 0.0:
         upper = np.clip((y_norm - 0.60) / 0.25, 0.0, 1.0)
-        v[:, 0] *= 1.0 + 0.08 * upper
-        v[:, 1] += 0.012 * upper
-        return v.astype(np.float32), -90.0
-    if pose_name == "relaxed_stand":
-        # Natural weight shift on hip + slight contrapposto sway
-        sway = 0.022 * np.sin(np.pi * y_norm)
-        v[:, 0] += sway
-        v[:, 2] += 0.010 * np.sin(2.0 * np.pi * y_norm)
-        return v.astype(np.float32), -80.0
-    if pose_name == "quarter_turn":
-        theta = np.deg2rad(35.0)
+        if shoulder_expand != 0.0:
+            cx = float(v[:, 0].mean())
+            v[:, 0] = cx + (v[:, 0] - cx) * (1.0 + shoulder_expand * upper)
+        if shoulder_lift != 0.0:
+            v[:, 1] += shoulder_lift * upper
+
+    yaw_deg = float(spec.get("yaw_deg", 0.0))
+    if yaw_deg != 0.0:
+        cx = float(v[:, 0].mean())
+        cz = float(v[:, 2].mean())
+        theta = np.deg2rad(yaw_deg)
         c, s = np.cos(theta), np.sin(theta)
-        x_new = c * v[:, 0] + s * v[:, 2]
-        z_new = -s * v[:, 0] + c * v[:, 2]
-        v[:, 0], v[:, 2] = x_new, z_new
-        return v.astype(np.float32), -55.0
-    raise ValueError(f"Unknown pose '{pose_name}'. Expected one of {STANDARD_POSES}.")
+        dx = v[:, 0] - cx
+        dz = v[:, 2] - cz
+        v[:, 0] = cx + c * dx + s * dz
+        v[:, 2] = cz - s * dx + c * dz
+
+    return v.astype(np.float32), float(spec.get("azim", -90.0))
 
 
 def build_stock_garment_shell(
@@ -125,8 +416,9 @@ def build_stock_garment_shell(
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build a fitted stock stand-in garment mesh conformed around the body.
 
-    Returns (vertices, faces, pinned_mask). If a commercial stock `.obj`/`.glb`
-    mesh is supplied via `--garment-mesh`, `load_garment_mesh` is used instead.
+    Kept for backward compatibility (imported by `spike/m3_compose.py` and used
+    for non-tee garment types when `--garment-mesh` is not supplied).
+    Returns `(vertices, faces, pinned_mask)`.
     """
     spec = GARMENT_SPECS[garment_type]
     y_min = float(body_vertices[:, 1].min())
@@ -181,38 +473,332 @@ def build_stock_garment_shell(
     return np.asarray(verts, dtype=np.float32), np.asarray(faces, dtype=np.int32), pinned
 
 
+def fit_garment_mesh_to_body(
+    raw_verts: np.ndarray,
+    body_vertices: np.ndarray,
+    garment_type: str,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Align and tailor a stock garment mesh onto the target posed Anny body.
+
+    Places the garment onto the body's target vertical zone, then conforms
+    vertex radii smoothly into `[body_r + ease_min, body_r + ease_max]` so the
+    initial pre-drape state sits naturally around both tuned (M1) and untuned
+    (M0) body shapes without initial interpenetration or excessive float.
+    Returns `(fitted_vertices, pinned_mask)`.
+    """
+    spec = GARMENT_SPECS.get(garment_type, GARMENT_SPECS["tee"])
+    verts = np.asarray(raw_verts, dtype=np.float64).copy()
+
+    b_ymin = float(body_vertices[:, 1].min())
+    b_ymax = float(body_vertices[:, 1].max())
+    b_span = max(0.5, b_ymax - b_ymin)
+    target_ymin = b_ymin + float(spec["y_min_ratio"]) * b_span
+    target_ymax = b_ymin + float(spec["y_max_ratio"]) * b_span
+    target_h = max(0.1, target_ymax - target_ymin)
+
+    g_ymin, g_ymax = float(verts[:, 1].min()), float(verts[:, 1].max())
+    g_span = max(1e-4, g_ymax - g_ymin)
+    scale_y = target_h / g_span
+
+    # Center horizontally and map vertically onto target body zone
+    verts[:, 0] = (verts[:, 0] - float(verts[:, 0].mean())) * scale_y
+    verts[:, 2] = (verts[:, 2] - float(verts[:, 2].mean())) * scale_y
+    verts[:, 1] = (verts[:, 1] - g_ymin) * scale_y + target_ymin
+
+    # Pre-compute body cross-section slices along the garment height band
+    ease = float(spec["ease_m"])
+    n_bands = 24
+    band_ys = np.linspace(target_ymin, target_ymax, n_bands)
+    band_centers = np.zeros((n_bands, 2), dtype=np.float64)
+    band_pts_list: List[np.ndarray] = []
+    for b_idx, y_val in enumerate(band_ys):
+        mask = np.abs(body_vertices[:, 1] - y_val) <= 0.035 * b_span
+        pts = body_vertices[mask].astype(np.float64)
+        if len(pts) < 4:
+            pts = body_vertices.astype(np.float64)
+        band_centers[b_idx, 0] = float(pts[:, 0].mean())
+        band_centers[b_idx, 1] = float(pts[:, 2].mean())
+        band_pts_list.append(pts)
+
+    # Conform every garment vertex around its local body cross-section
+    for idx in range(len(verts)):
+        vx, vy, vz = verts[idx]
+        t_h = float(np.clip((vy - target_ymin) / target_h, 0.0, 1.0))
+        b_idx = int(round(t_h * (n_bands - 1)))
+        cx, cz = band_centers[b_idx]
+        pts = band_pts_list[b_idx]
+
+        th = float(np.arctan2(vz, vx))
+        r_raw = float(np.hypot(vx, vz))
+
+        dx = pts[:, 0] - cx
+        dz = pts[:, 2] - cz
+        angles = np.arctan2(dz, dx)
+        radii = np.hypot(dx, dz)
+
+        ang_diff = np.abs(np.arctan2(np.sin(angles - th), np.cos(angles - th)))
+        near = ang_diff < (np.pi / 10.0)
+        body_r = float(np.percentile(radii[near], 90)) if np.any(near) else float(np.median(radii))
+
+        # Preserve slight hem drape flare while preventing clipping or floating
+        desired_ease = ease * (1.30 - 0.30 * t_h)
+        min_r = body_r + max(0.008, desired_ease * 0.75)
+        max_r = body_r + desired_ease * 1.65
+        target_r = float(np.clip(r_raw, min_r, max_r))
+        # Blend gently toward natural body+ease envelope for smooth cloth folding
+        final_r = 0.35 * target_r + 0.65 * (body_r + desired_ease)
+
+        verts[idx, 0] = cx + final_r * np.cos(th)
+        verts[idx, 2] = cz + final_r * np.sin(th)
+
+    # Pin top collar/shoulder seam (~8% of garment height)
+    pinned = verts[:, 1] >= (target_ymax - 0.08 * target_h)
+    if not np.any(pinned):
+        pinned[np.argmax(verts[:, 1])] = True
+    return verts.astype(np.float32), pinned
+
+
 def load_garment_mesh(
     garment_path: Path,
     body_vertices: np.ndarray,
     garment_type: str,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Load an external stock garment (.glb/.obj) and align it onto the body."""
-    import trimesh
+    """Load a stock garment mesh (`.obj` or `.glb`) and align it onto the body."""
+    garment_path = Path(garment_path)
+    if garment_path.suffix.lower() == ".obj":
+        raw_verts, faces, _ = load_obj_mesh(garment_path)
+    else:
+        import trimesh
 
-    loaded = trimesh.load(str(garment_path), force="mesh")
-    if isinstance(loaded, trimesh.Scene):
-        loaded = trimesh.util.concatenate(tuple(loaded.geometry.values()))
-    verts = np.asarray(loaded.vertices, dtype=np.float64)
-    faces = np.asarray(loaded.faces, dtype=np.int32)
+        loaded = trimesh.load(str(garment_path), force="mesh")
+        if isinstance(loaded, trimesh.Scene):
+            loaded = trimesh.util.concatenate(tuple(loaded.geometry.values()))
+        raw_verts = np.asarray(loaded.vertices, dtype=np.float32)
+        faces = np.asarray(loaded.faces, dtype=np.int32)
 
-    # Center horizontally and place vertically onto the garment's target body zone
-    spec = GARMENT_SPECS.get(garment_type, GARMENT_SPECS["tee"])
-    b_ymin = float(body_vertices[:, 1].min())
-    b_span = max(0.5, float(body_vertices[:, 1].max()) - b_ymin)
-    target_ymin = b_ymin + spec["y_min_ratio"] * b_span
-    target_ymax = b_ymin + spec["y_max_ratio"] * b_span
+    fitted_verts, pinned = fit_garment_mesh_to_body(raw_verts, body_vertices, garment_type)
+    return fitted_verts, faces, pinned
 
-    g_ymin, g_ymax = float(verts[:, 1].min()), float(verts[:, 1].max())
-    g_span = max(1e-4, g_ymax - g_ymin)
-    scale = (target_ymax - target_ymin) / g_span
-    verts = (verts - np.array([verts[:, 0].mean(), g_ymin, verts[:, 2].mean()])) * scale
-    verts[:, 0] += float(body_vertices[:, 0].mean())
-    verts[:, 1] += target_ymin
-    verts[:, 2] += float(body_vertices[:, 2].mean())
 
-    # Pin top 8% of vertices (shoulder/collar or waistband seam)
-    pinned = verts[:, 1] >= (target_ymax - 0.08 * (target_ymax - target_ymin))
-    return verts.astype(np.float32), faces, pinned
+def load_or_build_garment(
+    body_vertices: np.ndarray,
+    garment_type: str,
+    garment_mesh: Optional[Path] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, Any]]:
+    """Resolve the garment mesh to drape (external mesh, bundled stand-in tee, or procedural shell)."""
+    if garment_mesh is not None:
+        verts, faces, pinned = load_garment_mesh(garment_mesh, body_vertices, garment_type)
+        return verts, faces, pinned, {
+            "garment_source": f"external:{Path(garment_mesh).name}",
+            "is_stand_in": False,
+            "mesh_path": str(garment_mesh),
+        }
+
+    if garment_type == "tee":
+        if not STANDIN_TEE_OBJ_PATH.exists():
+            write_standin_tee_obj(STANDIN_TEE_OBJ_PATH)
+        raw_verts, faces, obj_info = load_obj_mesh(STANDIN_TEE_OBJ_PATH)
+        fitted_verts, pinned = fit_garment_mesh_to_body(raw_verts, body_vertices, garment_type)
+        return fitted_verts, faces, pinned, {
+            "garment_source": "bundled_standin_quad_tee",
+            "is_stand_in": True,
+            "stand_in_notice": STANDIN_TEE_NOTICE,
+            "mesh_path": str(STANDIN_TEE_OBJ_PATH),
+            "quad_count": obj_info["quad_count"],
+            "triangle_count": obj_info["triangle_count"],
+        }
+
+    verts, faces, pinned = build_stock_garment_shell(body_vertices, garment_type)
+    return verts, faces, pinned, {
+        "garment_source": f"procedural_shell_{garment_type}",
+        "is_stand_in": True,
+        "mesh_path": None,
+    }
+
+
+def _nearest_body_points(
+    query_pts: np.ndarray,
+    body_verts: np.ndarray,
+    chunk_size: int = 256,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Return `(distances, indices)` to nearest body vertex for each query point.
+
+    Uses `scipy.spatial.cKDTree` when available; falls back to deterministic
+    chunked NumPy Euclidean distance otherwise.
+    """
+    q = np.asarray(query_pts, dtype=np.float64)
+    b = np.asarray(body_verts, dtype=np.float64)
+    try:
+        from scipy.spatial import cKDTree
+
+        tree = cKDTree(b)
+        dists, idxs = tree.query(q, k=1)
+        return np.asarray(dists, dtype=np.float64), np.asarray(idxs, dtype=np.int64)
+    except ImportError:
+        n = len(q)
+        dists = np.empty(n, dtype=np.float64)
+        idxs = np.empty(n, dtype=np.int64)
+        b_sq = np.sum(b * b, axis=1)[None, :]
+        for start in range(0, n, chunk_size):
+            end = min(n, start + chunk_size)
+            qc = q[start:end]
+            q_sq = np.sum(qc * qc, axis=1, keepdims=True)
+            d2 = np.maximum(0.0, q_sq + b_sq - 2.0 * (qc @ b.T))
+            best = np.argmin(d2, axis=1)
+            idxs[start:end] = best
+            dists[start:end] = np.sqrt(d2[np.arange(end - start), best])
+        return dists, idxs
+
+
+def evaluate_drape_sanity(
+    garment_verts: np.ndarray,
+    body_verts: np.ndarray,
+    clip_threshold_m: float = DEFAULT_CLIP_THRESHOLD_M,
+    float_threshold_m: float = DEFAULT_FLOAT_THRESHOLD_M,
+) -> Dict[str, Any]:
+    """Distance-based clipping and floating sanity check for a draped garment.
+
+    Checks:
+      1. Clipping: vertex closer than `clip_threshold_m` (1.5 mm) to body OR
+         radially inside the local body height-slice surface.
+      2. Floating: vertex farther than `float_threshold_m` (65 mm) from the
+         nearest body surface vertex.
+    """
+    g = np.asarray(garment_verts, dtype=np.float64)
+    b = np.asarray(body_verts, dtype=np.float64)
+    if len(g) == 0 or len(b) == 0:
+        return {
+            "passed": False,
+            "has_clipping": True,
+            "has_floating": True,
+            "clipping_vertex_count": 0,
+            "clipping_ratio": 1.0,
+            "floating_vertex_count": 0,
+            "floating_ratio": 1.0,
+            "min_clearance_mm": 0.0,
+            "median_clearance_mm": 0.0,
+            "p95_clearance_mm": 0.0,
+            "max_clearance_mm": 0.0,
+            "clip_threshold_mm": round(clip_threshold_m * 1000.0, 2),
+            "float_threshold_mm": round(float_threshold_m * 1000.0, 2),
+            "warnings": ["Empty garment or body mesh"],
+        }
+
+    dists, idxs = _nearest_body_points(g, b)
+
+    # Also detect inward interpenetration relative to local body slice centerline
+    b_ymin = float(b[:, 1].min())
+    b_span = max(0.5, float(b[:, 1].max()) - b_ymin)
+    nearest_b = b[idxs]
+    body_cx = float(b[:, 0].mean())
+    body_cz = float(b[:, 2].mean())
+    r_garment = np.hypot(g[:, 0] - body_cx, g[:, 2] - body_cz)
+    r_nearest = np.hypot(nearest_b[:, 0] - body_cx, nearest_b[:, 2] - body_cz)
+    # Vertex sits strictly inside the nearest body surface at the same horizontal slice
+    same_band = np.abs(g[:, 1] - nearest_b[:, 1]) <= 0.015 * b_span
+    inside_body = same_band & ((r_garment + clip_threshold_m) < r_nearest)
+
+    clipping_mask = (dists < clip_threshold_m) | inside_body
+    floating_mask = dists > float_threshold_m
+
+    n_verts = max(1, len(g))
+    clip_count = int(np.sum(clipping_mask))
+    float_count = int(np.sum(floating_mask))
+    clip_ratio = clip_count / n_verts
+    float_ratio = float_count / n_verts
+
+    min_mm = round(float(dists.min()) * 1000.0, 2)
+    med_mm = round(float(np.median(dists)) * 1000.0, 2)
+    p95_mm = round(float(np.percentile(dists, 95)) * 1000.0, 2)
+    max_mm = round(float(dists.max()) * 1000.0, 2)
+
+    has_clipping = clip_ratio > MAX_ALLOWED_CLIP_RATIO
+    has_floating = (float_ratio > MAX_ALLOWED_FLOAT_RATIO) or (p95_mm > float_threshold_m * 1000.0)
+
+    warnings: List[str] = []
+    if has_clipping:
+        warnings.append(
+            f"Clipping detected: {clip_count}/{n_verts} verts ({clip_ratio * 100:.1f}%) "
+            f"< {clip_threshold_m * 1000:.1f}mm or inside body"
+        )
+    if has_floating:
+        warnings.append(
+            f"Floating detected: {float_count}/{n_verts} verts ({float_ratio * 100:.1f}%) "
+            f"> {float_threshold_m * 1000:.1f}mm (p95={p95_mm:.1f}mm)"
+        )
+
+    return {
+        "passed": (not has_clipping) and (not has_floating),
+        "has_clipping": has_clipping,
+        "has_floating": has_floating,
+        "clipping_vertex_count": clip_count,
+        "clipping_ratio": round(clip_ratio, 4),
+        "floating_vertex_count": float_count,
+        "floating_ratio": round(float_ratio, 4),
+        "min_clearance_mm": min_mm,
+        "median_clearance_mm": med_mm,
+        "p95_clearance_mm": p95_mm,
+        "max_clearance_mm": max_mm,
+        "clip_threshold_mm": round(clip_threshold_m * 1000.0, 2),
+        "float_threshold_mm": round(float_threshold_m * 1000.0, 2),
+        "warnings": warnings,
+    }
+
+
+def aggregate_drape_sanity(pose_entries: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Roll up per-pose clipping/float sanity checks into a single job-level summary."""
+    completed = [p for p in pose_entries if p.get("status") == "complete" and isinstance(p.get("sanity"), dict)]
+    if not completed:
+        return {
+            "passed": False,
+            "clipping_poses": 0,
+            "floating_poses": 0,
+            "total_clipping_vertices": 0,
+            "total_floating_vertices": 0,
+            "min_clearance_mm": None,
+            "max_p95_clearance_mm": None,
+            "clip_threshold_mm": round(DEFAULT_CLIP_THRESHOLD_M * 1000.0, 2),
+            "float_threshold_mm": round(DEFAULT_FLOAT_THRESHOLD_M * 1000.0, 2),
+            "warnings": ["No completed poses available for sanity check"],
+        }
+
+    clipping_poses = 0
+    floating_poses = 0
+    total_clip = 0
+    total_float = 0
+    min_clearances: List[float] = []
+    p95_clearances: List[float] = []
+    warnings: List[str] = []
+
+    for entry in completed:
+        s = entry["sanity"]
+        pose_label = entry.get("label") or entry.get("pose") or "pose"
+        if s.get("has_clipping"):
+            clipping_poses += 1
+        if s.get("has_floating"):
+            floating_poses += 1
+        total_clip += int(s.get("clipping_vertex_count", 0))
+        total_float += int(s.get("floating_vertex_count", 0))
+        if s.get("min_clearance_mm") is not None:
+            min_clearances.append(float(s["min_clearance_mm"]))
+        if s.get("p95_clearance_mm") is not None:
+            p95_clearances.append(float(s["p95_clearance_mm"]))
+        for w in s.get("warnings") or []:
+            warnings.append(f"{pose_label}: {w}")
+
+    all_passed = all(bool(p["sanity"].get("passed")) for p in completed)
+    return {
+        "passed": all_passed,
+        "clipping_poses": clipping_poses,
+        "floating_poses": floating_poses,
+        "total_clipping_vertices": total_clip,
+        "total_floating_vertices": total_float,
+        "min_clearance_mm": round(min(min_clearances), 2) if min_clearances else None,
+        "max_p95_clearance_mm": round(max(p95_clearances), 2) if p95_clearances else None,
+        "clip_threshold_mm": round(DEFAULT_CLIP_THRESHOLD_M * 1000.0, 2),
+        "float_threshold_mm": round(DEFAULT_FLOAT_THRESHOLD_M * 1000.0, 2),
+        "warnings": warnings,
+    }
 
 
 def simulate_drape_pbd(
@@ -224,6 +810,7 @@ def simulate_drape_pbd(
     substeps: int = 3,
     gravity_y: float = -0.0015,
     collision_offset_m: float = 0.005,
+    max_ease_m: float = 0.055,
     stretch_stiffness: float = 0.65,
     damping: float = 0.92,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
@@ -233,13 +820,12 @@ def simulate_drape_pbd(
     - Gravity + velocity damping
     - Structural edge rest-length constraints (Gauss-Seidel / Jacobi blend)
     - Closest-point body collision projection with `collision_offset_m` margin
-      so the garment settles naturally with zero clipping and no floating.
+      (anti-clipping) and gentle `max_ease_m` tether (anti-floating).
     """
-    from scipy.spatial import cKDTree
-
     pos = garment_verts.astype(np.float64).copy()
     prev = pos.copy()
     rest_pos = pos.copy()
+    body_f64 = body_verts.astype(np.float64)
 
     # Extract unique undirected structural edges from faces (sorted for determinism)
     e01 = garment_faces[:, [0, 1]]
@@ -253,8 +839,20 @@ def simulate_drape_pbd(
     e_b = edges[:, 1]
     rest_lengths = np.linalg.norm(pos[e_b] - pos[e_a], axis=1)
 
-    body_tree = cKDTree(body_verts.astype(np.float64))
-    body_center_xz = np.array([body_verts[:, 0].mean(), body_verts[:, 2].mean()], dtype=np.float64)
+    body_center_xz = np.array([body_f64[:, 0].mean(), body_f64[:, 2].mean()], dtype=np.float64)
+
+    # Optional SciPy cKDTree for fast Colab simulation; pure NumPy fallback otherwise
+    try:
+        from scipy.spatial import cKDTree
+
+        body_tree = cKDTree(body_f64)
+
+        def query_body(pts: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+            d, i = body_tree.query(pts, k=1)
+            return np.asarray(d, dtype=np.float64), np.asarray(i, dtype=np.int64)
+    except ImportError:
+        def query_body(pts: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+            return _nearest_body_points(pts, body_f64)
 
     w_a = (~pinned_mask[e_a]).astype(np.float64)
     w_b = (~pinned_mask[e_b]).astype(np.float64)
@@ -266,7 +864,6 @@ def simulate_drape_pbd(
         pos[~pinned_mask] += vel[~pinned_mask]
         pos[~pinned_mask, 1] += gravity_y
 
-        # Subtle natural fabric fold perturbation (deterministic sinusoidal drape)
         for _ in range(substeps):
             delta = pos[e_b] - pos[e_a]
             dist = np.linalg.norm(delta, axis=1) + 1e-12
@@ -281,37 +878,53 @@ def simulate_drape_pbd(
             valid = (counts > 0) & (~pinned_mask)
             pos[valid] += accum[valid] / counts[valid, None]
 
-            # Body collision projection (push out any cloth vertex closer than margin)
-            dists, idxs = body_tree.query(pos, k=1)
-            colliding = (dists < collision_offset_m) & (~pinned_mask)
+            # Body collision projection (push out colliding / inward cloth vertices)
+            dists, idxs = query_body(pos)
+            nearest_all = body_f64[idxs]
+            r_pos = np.hypot(pos[:, 0] - body_center_xz[0], pos[:, 2] - body_center_xz[1])
+            r_near = np.hypot(nearest_all[:, 0] - body_center_xz[0], nearest_all[:, 2] - body_center_xz[1])
+            inside = (r_pos + collision_offset_m * 0.5) < r_near
+
+            colliding = ((dists < collision_offset_m) | inside) & (~pinned_mask)
             if np.any(colliding):
-                nearest = body_verts[idxs[colliding]].astype(np.float64)
-                push_dir = pos[colliding] - nearest
-                # Fallback radial outward vector if coincident with body vertex
-                norms = np.linalg.norm(push_dir, axis=1, keepdims=True)
+                nearest = nearest_all[colliding]
                 radial = np.column_stack([
                     nearest[:, 0] - body_center_xz[0],
                     np.zeros(len(nearest)),
                     nearest[:, 2] - body_center_xz[1],
                 ])
                 radial /= np.linalg.norm(radial, axis=1, keepdims=True) + 1e-8
-                unit = np.where(norms > 1e-6, push_dir / np.maximum(norms, 1e-6), radial)
+                push_dir = pos[colliding] - nearest
+                norms = np.linalg.norm(push_dir, axis=1, keepdims=True)
+                # Force outward radial direction if vertex fell inside body
+                inward_dot = np.sum(push_dir * radial, axis=1, keepdims=True)
+                use_radial = (norms <= 1e-6) | (inward_dot < 0.0)
+                unit = np.where(use_radial, radial, push_dir / np.maximum(norms, 1e-6))
                 pos[colliding] = nearest + unit * collision_offset_m
+
+            # Anti-floating soft tether: gently pull back vertices drifting beyond max_ease_m
+            floating = (dists > max_ease_m) & (~pinned_mask)
+            if np.any(floating):
+                nearest = nearest_all[floating]
+                out_vec = pos[floating] - nearest
+                out_norm = np.linalg.norm(out_vec, axis=1, keepdims=True) + 1e-8
+                target = nearest + (out_vec / out_norm) * max_ease_m
+                pos[floating] = 0.65 * pos[floating] + 0.35 * target
 
             pos[pinned_mask] = rest_pos[pinned_mask]
 
-    # Final collision QA check
-    final_dists, _ = body_tree.query(pos, k=1)
-    min_clearance_mm = round(float(final_dists.min()) * 1000.0, 2)
-    median_clearance_mm = round(float(np.median(final_dists)) * 1000.0, 2)
-    clipping_verts = int(np.sum(final_dists < 0.0015))
-
+    sanity = evaluate_drape_sanity(pos, body_f64)
     return pos.astype(np.float32), {
         "solver": "pbd-numpy",
         "steps": steps,
-        "min_clearance_mm": min_clearance_mm,
-        "median_clearance_mm": median_clearance_mm,
-        "clipping_vertex_count": clipping_verts,
+        "min_clearance_mm": sanity["min_clearance_mm"],
+        "median_clearance_mm": sanity["median_clearance_mm"],
+        "p95_clearance_mm": sanity["p95_clearance_mm"],
+        "max_clearance_mm": sanity["max_clearance_mm"],
+        "clipping_vertex_count": sanity["clipping_vertex_count"],
+        "floating_vertex_count": sanity["floating_vertex_count"],
+        "sanity_passed": sanity["passed"],
+        "sanity": sanity,
     }
 
 
@@ -378,157 +991,598 @@ bpy.ops.export_scene.gltf(filepath={str(out_glb)!r}, use_selection=True, export_
     return {"solver": "blender-headless", "frames": frames}
 
 
+def _export_glb_with_fallback(
+    meshes: Sequence[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]],
+    out_path: Path,
+) -> Path:
+    """Export meshes to GLB using `common.export_glb` (trimesh), with pure-Python glTF 2.0 fallback."""
+    try:
+        return export_glb(meshes, out_path)
+    except ImportError:
+        pass
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    bin_chunks: List[bytes] = []
+    buffer_views: List[Dict[str, Any]] = []
+    accessors: List[Dict[str, Any]] = []
+    gltf_meshes: List[Dict[str, Any]] = []
+    materials: List[Dict[str, Any]] = []
+    nodes: List[Dict[str, Any]] = []
+    offset = 0
+
+    def append_chunk(raw: bytes, target: Optional[int] = None) -> int:
+        nonlocal offset
+        pad = (4 - (len(raw) % 4)) % 4
+        padded = raw + (b"\x00" * pad)
+        bv: Dict[str, Any] = {
+            "buffer": 0,
+            "byteOffset": offset,
+            "byteLength": len(raw),
+        }
+        if target is not None:
+            bv["target"] = target
+        bv_idx = len(buffer_views)
+        buffer_views.append(bv)
+        bin_chunks.append(padded)
+        offset += len(padded)
+        return bv_idx
+
+    for m_idx, (name, verts_in, faces_in, rgba) in enumerate(meshes):
+        verts = np.ascontiguousarray(verts_in, dtype=np.float32)
+        faces = np.ascontiguousarray(faces_in, dtype=np.uint32)
+
+        # Compute vertex normals deterministically
+        v0 = verts[faces[:, 0]]
+        v1 = verts[faces[:, 1]]
+        v2 = verts[faces[:, 2]]
+        fn = np.cross(v1 - v0, v2 - v0)
+        v_norm = np.zeros_like(verts, dtype=np.float64)
+        np.add.at(v_norm, faces[:, 0], fn)
+        np.add.at(v_norm, faces[:, 1], fn)
+        np.add.at(v_norm, faces[:, 2], fn)
+        lens = np.linalg.norm(v_norm, axis=1, keepdims=True)
+        v_norm = np.where(lens > 1e-8, v_norm / np.maximum(lens, 1e-8), np.array([0.0, 1.0, 0.0]))
+        normals = np.ascontiguousarray(v_norm, dtype=np.float32)
+
+        pos_bv = append_chunk(verts.tobytes(), target=34962)
+        norm_bv = append_chunk(normals.tobytes(), target=34962)
+        idx_bv = append_chunk(faces.reshape(-1).tobytes(), target=34963)
+
+        pos_acc = len(accessors)
+        accessors.append({
+            "bufferView": pos_bv,
+            "componentType": 5126,
+            "count": int(len(verts)),
+            "type": "VEC3",
+            "min": [float(x) for x in verts.min(axis=0)],
+            "max": [float(x) for x in verts.max(axis=0)],
+        })
+        norm_acc = len(accessors)
+        accessors.append({
+            "bufferView": norm_bv,
+            "componentType": 5126,
+            "count": int(len(normals)),
+            "type": "VEC3",
+        })
+        idx_acc = len(accessors)
+        accessors.append({
+            "bufferView": idx_bv,
+            "componentType": 5125,
+            "count": int(faces.size),
+            "type": "SCALAR",
+        })
+
+        r, g, b, a = [round(c / 255.0, 4) for c in rgba]
+        materials.append({
+            "name": f"{name}_mat",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [r, g, b, a],
+                "metallicFactor": 0.05,
+                "roughnessFactor": 0.78,
+            },
+            "doubleSided": True,
+        })
+        gltf_meshes.append({
+            "name": name,
+            "primitives": [{
+                "attributes": {"POSITION": pos_acc, "NORMAL": norm_acc},
+                "indices": idx_acc,
+                "material": m_idx,
+            }],
+        })
+        nodes.append({"name": name, "mesh": m_idx})
+
+    bin_blob = b"".join(bin_chunks)
+    gltf = {
+        "asset": {"version": "2.0", "generator": "ai-wardrobe-spike-m2"},
+        "scene": 0,
+        "scenes": [{"nodes": list(range(len(nodes)))}],
+        "nodes": nodes,
+        "meshes": gltf_meshes,
+        "materials": materials,
+        "accessors": accessors,
+        "bufferViews": buffer_views,
+        "buffers": [{"byteLength": len(bin_blob)}],
+    }
+    json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_pad = (4 - (len(json_bytes) % 4)) % 4
+    json_chunk = json_bytes + (b" " * json_pad)
+
+    total_len = 12 + 8 + len(json_chunk) + 8 + len(bin_blob)
+    header = struct.pack("<III", 0x46546C67, 2, total_len)
+    json_hdr = struct.pack("<II", len(json_chunk), 0x4E4F534A)
+    bin_hdr = struct.pack("<II", len(bin_blob), 0x004E4942)
+    with open(out_path, "wb") as f:
+        f.write(header + json_hdr + json_chunk + bin_hdr + bin_blob)
+    return out_path
+
+
+def render_drape_contact_sheet(
+    panels: Sequence[Dict[str, Any]],
+    out_path: Path,
+    suptitle: str = "",
+    dpi: int = 120,
+) -> Path:
+    """Render a deterministic 4-pose contact sheet PNG (2x2 grid for 4 poses).
+
+    Uses matplotlib Agg backend (matching `common.render_mesh_panels`) when
+    available, with a deterministic pure-PIL orthographic fallback when
+    matplotlib is absent in bare local test environments.
+    """
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+        n = len(panels)
+        if n == 4:
+            nrows, ncols = 2, 2
+            figsize = (9.0, 9.2)
+        else:
+            nrows, ncols = 1, max(1, n)
+            figsize = (4.5 * ncols, 5.5)
+
+        fig = plt.figure(figsize=figsize, dpi=dpi, facecolor="#111318")
+        if suptitle:
+            fig.suptitle(suptitle, color="#F3F4F6", fontsize=12, fontweight="bold", y=0.98)
+
+        for idx, panel in enumerate(panels):
+            ax = fig.add_subplot(nrows, ncols, idx + 1, projection="3d", facecolor="#111318")
+            ax.set_title(panel.get("title", ""), color="#E5E7EB", fontsize=10, pad=6)
+
+            all_pts = []
+            for mesh_spec in panel.get("meshes", []):
+                verts = np.asarray(mesh_spec["vertices"], dtype=np.float64)
+                faces = np.asarray(mesh_spec["faces"], dtype=np.int64)
+                color = mesh_spec.get("color", "#D6C5B3")
+                alpha = float(mesh_spec.get("alpha", 1.0))
+
+                max_faces = int(mesh_spec.get("max_faces", 4000))
+                if len(faces) > max_faces:
+                    step = max(1, len(faces) // max_faces)
+                    faces = faces[::step]
+
+                tris = verts[faces]
+                tris_mpl = tris[:, :, [0, 2, 1]]
+
+                v0, v1, v2 = tris_mpl[:, 0], tris_mpl[:, 1], tris_mpl[:, 2]
+                normals = np.cross(v1 - v0, v2 - v0)
+                norms = np.linalg.norm(normals, axis=1, keepdims=True) + 1e-8
+                normals = normals / norms
+                light_dir = np.array([0.35, -0.75, 0.55], dtype=np.float64)
+                light_dir /= np.linalg.norm(light_dir)
+                shade = np.clip(0.35 + 0.65 * np.abs(normals @ light_dir), 0.2, 1.0)
+
+                base_rgb = np.array(matplotlib.colors.to_rgb(color), dtype=np.float64)
+                face_colors = np.zeros((len(faces), 4), dtype=np.float64)
+                face_colors[:, :3] = np.clip(base_rgb[None, :] * shade[:, None], 0.0, 1.0)
+                face_colors[:, 3] = alpha
+
+                poly = Poly3DCollection(
+                    tris_mpl,
+                    facecolors=face_colors,
+                    edgecolors="none",
+                    linewidths=0.0,
+                )
+                ax.add_collection3d(poly)
+                all_pts.append(verts[:, [0, 2, 1]])
+
+            if all_pts:
+                stacked = np.vstack(all_pts)
+                mins = stacked.min(axis=0)
+                maxs = stacked.max(axis=0)
+                center = 0.5 * (mins + maxs)
+                span = float(max(maxs - mins)) * 0.54
+                ax.set_xlim(center[0] - span, center[0] + span)
+                ax.set_ylim(center[1] - span, center[1] + span)
+                ax.set_zlim(center[2] - span, center[2] + span)
+
+            elev = float(panel.get("elev", 8.0))
+            azim = float(panel.get("azim", -90.0))
+            ax.view_init(elev=elev, azim=azim)
+            ax.set_axis_off()
+
+        fig.subplots_adjust(left=0.02, right=0.98, top=0.92, bottom=0.02, wspace=0.04, hspace=0.10)
+        fig.savefig(
+            out_path,
+            dpi=dpi,
+            facecolor=fig.get_facecolor(),
+            metadata={"Software": "ai-wardrobe-spike-m2-contact-sheet"},
+        )
+        plt.close(fig)
+        return out_path
+    except ImportError:
+        pass
+
+    # Deterministic pure-PIL fallback renderer (2x2 contact sheet) for bare local envs
+    from PIL import Image, ImageDraw
+
+    n = max(1, len(panels))
+    ncols = 2 if n == 4 else n
+    nrows = 2 if n == 4 else 1
+    tile_w, tile_h = 440, 460
+    header_h = 44
+    canvas = Image.new("RGB", (ncols * tile_w, header_h + nrows * tile_h), (17, 19, 24))
+    draw = ImageDraw.Draw(canvas)
+    if suptitle:
+        draw.text((16, 14), suptitle, fill=(243, 244, 246))
+
+    def hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
+        h = hex_color.lstrip("#")
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+    light = np.array([0.35, 0.55, 0.75], dtype=np.float64)
+    light /= np.linalg.norm(light)
+
+    for idx, panel in enumerate(panels):
+        row = idx // ncols
+        col = idx % ncols
+        ox = col * tile_w
+        oy = header_h + row * tile_h
+        draw.rectangle([ox + 4, oy + 4, ox + tile_w - 5, oy + tile_h - 5], outline=(45, 55, 72))
+        draw.text((ox + 14, oy + 12), str(panel.get("title", "")), fill=(229, 231, 235))
+
+        all_verts = [np.asarray(m["vertices"], dtype=np.float64) for m in panel.get("meshes", [])]
+        if not all_verts:
+            continue
+        stacked = np.vstack(all_verts)
+        mins = stacked.min(axis=0)
+        maxs = stacked.max(axis=0)
+        center = 0.5 * (mins + maxs)
+        span = max(0.5, float(max(maxs - mins)))
+        scale = (tile_h - 70) / (span * 1.12)
+
+        # Painter's algorithm sorted back-to-front along +Z (camera looks from +Z toward -Z)
+        render_tris: List[Tuple[float, List[Tuple[float, float]], Tuple[int, int, int]]] = []
+        for mesh_spec in panel.get("meshes", []):
+            verts = np.asarray(mesh_spec["vertices"], dtype=np.float64)
+            faces = np.asarray(mesh_spec["faces"], dtype=np.int64)
+            base_r, base_g, base_b = hex_to_rgb(mesh_spec.get("color", "#D6BFA9"))
+            tris = verts[faces]
+            v0, v1, v2 = tris[:, 0], tris[:, 1], tris[:, 2]
+            normals = np.cross(v1 - v0, v2 - v0)
+            norms = np.linalg.norm(normals, axis=1, keepdims=True) + 1e-8
+            normals = normals / norms
+            shades = np.clip(0.35 + 0.65 * np.abs(normals @ light), 0.25, 1.0)
+            depths = tris[:, :, 2].mean(axis=1)
+            for t_i in range(len(tris)):
+                sh = float(shades[t_i])
+                col_rgb = (
+                    min(255, int(base_r * sh)),
+                    min(255, int(base_g * sh)),
+                    min(255, int(base_b * sh)),
+                )
+                pts_2d = [
+                    (
+                        ox + tile_w * 0.5 + (float(p[0]) - float(center[0])) * scale,
+                        oy + tile_h * 0.54 - (float(p[1]) - float(center[1])) * scale,
+                    )
+                    for p in tris[t_i]
+                ]
+                render_tris.append((float(depths[t_i]), pts_2d, col_rgb))
+
+        render_tris.sort(key=lambda item: item[0])
+        for _, pts_2d, col_rgb in render_tris:
+            draw.polygon(pts_2d, fill=col_rgb)
+
+    canvas.save(out_path, format="PNG")
+    return out_path
+
+
 def run_drape(
-    body_npz: Path,
+    body_npz: Optional[Path],
     subject_id: str,
-    garment_type: str,
-    poses: Sequence[str],
-    out_dir: Path,
+    garment_type: str = "tee",
+    poses: Sequence[str] = STANDARD_POSES,
+    out_dir: Path = Path("spike/runs"),
     garment_mesh: Optional[Path] = None,
     engine: str = "pbd",
     force: bool = False,
+    on_pose_event: Optional[PoseEventCallback] = None,
 ) -> Dict[str, Any]:
-    """Checkpoint-safe M2a (1 pose) / M2b (4-pose sweep) draping pipeline."""
+    """Checkpoint-safe M2a / M2b 4-pose garment draping pipeline."""
     set_deterministic(42)
-    if not body_npz.exists():
-        raise FileNotFoundError(f"Tuned Anny mesh not found: {body_npz}. Run m0_measurements.py first.")
+    subject_dir = Path(out_dir) / subject_id
+    resolved_body_npz, body_source = resolve_body_npz(body_npz, subject_dir=subject_dir)
 
-    drape_dir = out_dir / subject_id / "drapes" / garment_type
+    drape_dir = subject_dir / "drapes" / garment_type
     drape_dir.mkdir(parents=True, exist_ok=True)
     ckpt = CheckpointManager(drape_dir / "checkpoints")
 
-    gate_id = "M2b" if len(poses) >= 4 else "M2a"
+    pose_list = list(poses) or list(STANDARD_POSES)
+    gate_id = "M2b" if len(pose_list) >= 4 else "M2a"
     sheet_path = DEFAULT_EXPORTS_DIR / f"{gate_id.lower()}_drape_{subject_id}_{garment_type}.png"
     manifest_json = drape_dir / "drape_metrics.json"
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "body_npz": str(body_npz.resolve()),
+        "body_npz": str(resolved_body_npz.resolve()),
+        "body_source": body_source,
         "garment_type": garment_type,
-        "garment_mesh": str(garment_mesh.resolve()) if garment_mesh else None,
-        "poses": list(poses),
+        "garment_mesh": str(garment_mesh.resolve()) if garment_mesh else "bundled_standin_quad_tee",
+        "poses": pose_list,
         "engine": engine,
+        "version": "m2_v2",
     })
 
-    if not force and ckpt.is_done(f"drape_{gate_id}", input_sig, [sheet_path, manifest_json]):
+    required_files = [sheet_path, manifest_json] + [
+        drape_dir / f"{garment_type}_{p}.glb" for p in pose_list
+    ]
+    if not force and on_pose_event is None and ckpt.is_done(f"drape_{gate_id}", input_sig, required_files):
         print(f"[{gate_id}:{subject_id}:{garment_type}] Checkpoint hit — skipping drape.")
         return ckpt.load(f"drape_{gate_id}") or {}
 
-    body_data = np.load(body_npz)
+    body_data = np.load(resolved_body_npz)
     base_body_verts = np.asarray(body_data["vertices"], dtype=np.float32)
     body_faces = np.asarray(body_data["faces"], dtype=np.int32)
     spec = GARMENT_SPECS.get(garment_type, GARMENT_SPECS["tee"])
 
     panels: List[Dict[str, Any]] = []
     pose_outputs: Dict[str, Any] = {}
+    pose_entries: List[Dict[str, Any]] = []
+    garment_meta: Dict[str, Any] = {}
 
     with StageTimer(f"{gate_id.lower()}_drape:{subject_id}:{garment_type}") as timer:
-        for pose_name in poses:
-            posed_body, cam_azim = apply_pose_deformation(base_body_verts, pose_name)
-            if garment_mesh is not None:
-                g_verts, g_faces, pinned = load_garment_mesh(garment_mesh, posed_body, garment_type)
-            else:
-                g_verts, g_faces, pinned = build_stock_garment_shell(posed_body, garment_type)
+        total_poses = len(pose_list)
+        for idx, pose_name in enumerate(pose_list):
+            pose_label = get_pose_label(pose_name)
+            pose_t0 = time.perf_counter()
+            if on_pose_event is not None:
+                on_pose_event(pose_name, "running", idx, total_poses, None)
 
-            pose_glb = drape_dir / f"{garment_type}_{pose_name}.glb"
-            pose_npz = drape_dir / f"{garment_type}_{pose_name}.npz"
-
-            if engine == "blender" and shutil.which("blender"):
-                tmp_body = drape_dir / f"_tmp_body_{pose_name}.glb"
-                tmp_garm = drape_dir / f"_tmp_garm_{pose_name}.glb"
-                export_glb([("body", posed_body, body_faces, (206, 178, 156, 255))], tmp_body)
-                export_glb([(garment_type, g_verts, g_faces, spec["rgba"])], tmp_garm)
-                qa = simulate_drape_blender(tmp_body, tmp_garm, pose_glb)
-                import trimesh
-
-                draped_mesh = trimesh.load(str(pose_glb), force="mesh")
-                draped_verts = np.asarray(draped_mesh.vertices, dtype=np.float32)
-                g_faces = np.asarray(draped_mesh.faces, dtype=np.int32)
-            else:
-                draped_verts, qa = simulate_drape_pbd(
-                    g_verts,
-                    g_faces,
-                    pinned,
-                    posed_body,
-                    gravity_y=float(spec["gravity"]),
+            try:
+                posed_body, cam_azim = apply_pose_deformation(base_body_verts, pose_name)
+                g_verts, g_faces, pinned, g_meta = load_or_build_garment(
+                    posed_body, garment_type, garment_mesh=garment_mesh
                 )
-                export_glb([(garment_type, draped_verts, g_faces, spec["rgba"])], pose_glb)
+                garment_meta = g_meta
 
-            np.savez_compressed(
-                pose_npz,
-                vertices=draped_verts,
-                faces=g_faces,
-                body_vertices=posed_body,
-                body_faces=body_faces,
-                pose_name=np.array(pose_name),
+                pose_glb = drape_dir / f"{garment_type}_{pose_name}.glb"
+                pose_npz = drape_dir / f"{garment_type}_{pose_name}.npz"
+
+                if engine == "blender" and shutil.which("blender"):
+                    tmp_body = drape_dir / f"_tmp_body_{pose_name}.glb"
+                    tmp_garm = drape_dir / f"_tmp_garm_{pose_name}.glb"
+                    tmp_out = drape_dir / f"_tmp_draped_{pose_name}.glb"
+                    _export_glb_with_fallback(
+                        [("anny_body", posed_body, body_faces, (206, 178, 156, 255))], tmp_body
+                    )
+                    _export_glb_with_fallback(
+                        [(garment_type, g_verts, g_faces, spec["rgba"])], tmp_garm
+                    )
+                    qa = simulate_drape_blender(tmp_body, tmp_garm, tmp_out)
+                    import trimesh
+
+                    draped_mesh = trimesh.load(str(tmp_out), force="mesh")
+                    draped_verts = np.asarray(draped_mesh.vertices, dtype=np.float32)
+                    g_faces = np.asarray(draped_mesh.faces, dtype=np.int32)
+                    sanity = evaluate_drape_sanity(draped_verts, posed_body)
+                    qa.update({
+                        "min_clearance_mm": sanity["min_clearance_mm"],
+                        "median_clearance_mm": sanity["median_clearance_mm"],
+                        "p95_clearance_mm": sanity["p95_clearance_mm"],
+                        "max_clearance_mm": sanity["max_clearance_mm"],
+                        "clipping_vertex_count": sanity["clipping_vertex_count"],
+                        "floating_vertex_count": sanity["floating_vertex_count"],
+                        "sanity_passed": sanity["passed"],
+                        "sanity": sanity,
+                    })
+                    _export_glb_with_fallback(
+                        [
+                            ("anny_body", posed_body, body_faces, (206, 178, 156, 255)),
+                            (f"draped_{garment_type}", draped_verts, g_faces, spec["rgba"]),
+                        ],
+                        pose_glb,
+                    )
+                else:
+                    draped_verts, qa = simulate_drape_pbd(
+                        g_verts,
+                        g_faces,
+                        pinned,
+                        posed_body,
+                        gravity_y=float(spec["gravity"]),
+                        max_ease_m=float(spec.get("max_ease_m", 0.055)),
+                    )
+                    sanity = qa["sanity"]
+                    _export_glb_with_fallback(
+                        [
+                            ("anny_body", posed_body, body_faces, (206, 178, 156, 255)),
+                            (f"draped_{garment_type}", draped_verts, g_faces, spec["rgba"]),
+                        ],
+                        pose_glb,
+                    )
+
+                np.savez_compressed(
+                    pose_npz,
+                    vertices=draped_verts,
+                    faces=g_faces,
+                    body_vertices=posed_body,
+                    body_faces=body_faces,
+                    pose_name=np.array(pose_name),
+                )
+                pose_elapsed = round(time.perf_counter() - pose_t0, 3)
+                entry = {
+                    "pose": pose_name,
+                    "label": pose_label,
+                    "status": "complete",
+                    "draped_glb": str(pose_glb),
+                    "draped_npz": str(pose_npz),
+                    "elapsed_sec": pose_elapsed,
+                    "qa": {k: v for k, v in qa.items() if k != "sanity"},
+                    "sanity": sanity,
+                    "error": None,
+                }
+                pose_outputs[pose_name] = entry
+                pose_entries.append(entry)
+
+                sanity_tag = "OK" if sanity["passed"] else "WARN"
+                panels.append({
+                    "title": (
+                        f"{pose_label} · {sanity_tag} "
+                        f"(clip={sanity['clipping_vertex_count']}, "
+                        f"float={sanity['floating_vertex_count']}, "
+                        f"med={sanity['median_clearance_mm']:.1f}mm)"
+                    ),
+                    "meshes": [
+                        {"vertices": posed_body, "faces": body_faces, "color": "#D6BFA9", "alpha": 1.0},
+                        {"vertices": draped_verts, "faces": g_faces, "color": spec["color_hex"], "alpha": 0.96},
+                    ],
+                    "azim": cam_azim,
+                    "elev": float(POSE_SPECS.get(pose_name, {}).get("elev", 8.0)),
+                })
+
+                if on_pose_event is not None:
+                    on_pose_event(pose_name, "complete", idx, total_poses, entry)
+
+            except Exception as exc:
+                pose_elapsed = round(time.perf_counter() - pose_t0, 3)
+                entry = {
+                    "pose": pose_name,
+                    "label": pose_label,
+                    "status": "failed",
+                    "draped_glb": None,
+                    "draped_npz": None,
+                    "elapsed_sec": pose_elapsed,
+                    "qa": {},
+                    "sanity": None,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+                pose_outputs[pose_name] = entry
+                pose_entries.append(entry)
+                if on_pose_event is not None:
+                    on_pose_event(pose_name, "failed", idx, total_poses, entry)
+
+        if panels:
+            standin_suffix = " [stand-in quad tee]" if garment_meta.get("is_stand_in") else ""
+            render_drape_contact_sheet(
+                panels,
+                sheet_path,
+                suptitle=(
+                    f"{gate_id} — 4-Pose Garment Drape ({subject_id} | {body_source} body | "
+                    f"{garment_type}{standin_suffix})"
+                ),
             )
-            pose_outputs[pose_name] = {
-                "draped_glb": str(pose_glb),
-                "draped_npz": str(pose_npz),
-                "qa": qa,
-            }
-            panels.append({
-                "title": f"{pose_name} (clip={qa.get('clipping_vertex_count', 0)})",
-                "meshes": [
-                    {"vertices": posed_body, "faces": body_faces, "color": "#D6BFA9", "alpha": 1.0},
-                    {"vertices": draped_verts, "faces": g_faces, "color": spec["color_hex"], "alpha": 0.96},
-                ],
-                "azim": cam_azim,
-            })
 
-        render_mesh_panels(
-            panels,
-            sheet_path,
-            suptitle=f"{gate_id} — Physics Garment Drape ({subject_id} | {garment_type} | {engine})",
-        )
+    completed_poses = sum(1 for p in pose_entries if p.get("status") == "complete")
+    all_poses_complete = completed_poses == len(pose_list) and len(pose_list) > 0
+    sanity_summary = aggregate_drape_sanity(pose_entries)
 
     within_time = timer.elapsed_sec < M2_BUDGET_SECONDS
     within_cost = timer.estimated_cost_usd < M2_BUDGET_USD
     metrics = {
         **timer.to_dict(),
         "garment_type": garment_type,
-        "poses": list(poses),
+        "garment_source": garment_meta.get("garment_source", "bundled_standin_quad_tee"),
+        "is_stand_in": bool(garment_meta.get("is_stand_in", True)),
+        "body_source": body_source,
+        "body_npz": str(resolved_body_npz),
+        "poses": pose_list,
+        "total_poses": len(pose_list),
+        "completed_poses": completed_poses,
+        "all_poses_complete": all_poses_complete,
         "engine": engine,
         "within_2min_budget": within_time,
         "within_0_05_usd_budget": within_cost,
+        "within_budget": within_time and within_cost,
+        "sanity_check": sanity_summary,
         "poses_detail": pose_outputs,
     }
     atomic_write_json(manifest_json, metrics)
-    ckpt.save(f"drape_{gate_id}", input_sig, {"sheet_png": str(sheet_path), "poses": pose_outputs}, metrics)
+
+    outputs = {
+        "sheet_png": str(sheet_path) if sheet_path.exists() else None,
+        "contact_sheet_png": str(sheet_path) if sheet_path.exists() else None,
+        "metrics_json": str(manifest_json),
+        "poses": pose_outputs,
+    }
+    if all_poses_complete:
+        ckpt.save(f"drape_{gate_id}", input_sig, outputs, metrics)
+
+    primary_pose_glb = next(
+        (p["draped_glb"] for p in pose_entries if p.get("status") == "complete" and p.get("draped_glb")),
+        None,
+    )
+    gate_pass = all_poses_complete and within_time and within_cost and sanity_summary["passed"]
+    artifacts_manifest: Dict[str, str] = {"metrics_json": str(manifest_json)}
+    if sheet_path.exists():
+        artifacts_manifest["preview_image"] = str(sheet_path)
+    if primary_pose_glb:
+        artifacts_manifest["primary_pose_glb"] = primary_pose_glb
 
     update_exports_manifest(
         gate_id=gate_id,
-        status="pass" if (within_time and within_cost) else "fail",
+        status="pass" if gate_pass else "fail",
         summary=(
-            f"Draped {garment_type} across {len(poses)} pose(s) in {timer.elapsed_sec:.2f}s "
-            f"(~${timer.estimated_cost_usd:.5f})"
+            f"Draped {garment_type} ({completed_poses}/{len(pose_list)} poses, {body_source} body) "
+            f"in {timer.elapsed_sec:.2f}s (~${timer.estimated_cost_usd:.5f}) · "
+            f"Sanity {'PASS' if sanity_summary['passed'] else 'WARN'}"
         ),
-        artifacts={
-            "preview_image": str(sheet_path),
-            "metrics_json": str(manifest_json),
-            "primary_pose_glb": pose_outputs[poses[0]]["draped_glb"],
-        },
+        artifacts=artifacts_manifest,
         metrics={
             "elapsed_sec": metrics["elapsed_sec"],
             "estimated_cost_usd": metrics["estimated_cost_usd"],
             "within_budget": within_time and within_cost,
-            "poses": list(poses),
+            "poses": pose_list,
+            "completed_poses": completed_poses,
+            "all_poses_complete": all_poses_complete,
+            "body_source": body_source,
+            "is_stand_in": metrics["is_stand_in"],
+            "sanity_check": sanity_summary,
         },
     )
-    return {"outputs": {"sheet_png": str(sheet_path), "poses": pose_outputs}, "metrics": metrics}
+    return {"outputs": outputs, "metrics": metrics}
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Gate M2a/M2b: Physics garment drape on tuned Anny body")
-    parser.add_argument("--body-npz", type=Path, required=True, help="Path to anny_tuned.npz (or anny_mesh.npz)")
+    parser = argparse.ArgumentParser(
+        description="Gate M2a/M2b: Physics garment drape on tuned (or untuned) Anny body across 4 standard poses"
+    )
+    parser.add_argument(
+        "--body-npz",
+        type=Path,
+        default=None,
+        help="Path to anny_tuned.npz (from M1) or anny_mesh.npz (M0-only fallback). Optional if under --out-dir/--subject-id.",
+    )
     parser.add_argument("--subject-id", type=str, default="public_test")
     parser.add_argument("--garment-type", type=str, default="tee", choices=list(GARMENT_SPECS.keys()))
-    parser.add_argument("--garment-mesh", type=Path, default=None, help="Optional stock .glb/.obj garment mesh")
+    parser.add_argument(
+        "--garment-mesh",
+        type=Path,
+        default=None,
+        help="Optional stock .glb/.obj garment mesh (defaults to bundled stand-in quad tee)",
+    )
     parser.add_argument(
         "--poses",
         type=str,
         default=",".join(STANDARD_POSES),
-        help="Comma-separated poses (default: all 4 standard poses for M2b)",
+        help="Comma-separated poses (default: a_pose_front,a_pose_side,a_pose_back,a_pose_three_quarter)",
     )
     parser.add_argument("--engine", type=str, default="pbd", choices=["pbd", "blender"])
     parser.add_argument("--out-dir", type=Path, default=Path("spike/runs"))
