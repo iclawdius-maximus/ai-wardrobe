@@ -807,4 +807,13 @@ Build `dda1c923` finished in ~5 min (SDK 54, commit ae844d7 = spike/mvp-implemen
 **Ops executed:** migration applied to prod Supabase via `supabase db push` (only the new spike migration ran; old two were already live per prior July state) ✅; OTA published to **preview branch** (group fa453153, iOS+Android) ✅ — existing installed builds pick it up on next cold start (runtime 1.0.0 matches installed IPA).
 **Remaining one-time setup for first run:** (1) Colab Secrets: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (Project Settings → API), HF_TOKEN (access to facebook/sam-3d-body-dinov3); (2) open spike/m0_reconstruct.ipynb in Colab GPU runtime → Cell 1 Setup → Cell 2 Start Worker, leave tab running. Then: app → Profile → Spike Gate Dashboard → M0a → Run → photo → pipeline runs → rotate the 3D body in-app → Confirm PASS.
 
+## Milestone Branch Dispatch — ALL 5 COMPLETE (J directive 18:43 EST — done 18:56 EST)
+**J:** dispatch each milestone's coding updates as separate Gemini tasks, each on its own branch. Executed with git worktrees (aw-m1..aw-m5) for parallel execution; all 5 Gemini instances ran concurrently (~13 min total).
+- `spike/m1-accuracy` (2 commits): multi-seed tuning, M1b GO/NO-GO badge gated on MAE<2cm, 3-subject flow
+- `spike/m2-drape` (3 commits): stand-in tee mesh, 4-pose drape + sanity check, contact-sheet UI, per-pose GLB viewer
+- `spike/m3-composition` (3 commits): deterministic layering w/ byte-identical diff proof + sha256, DETERMINISM VERIFIED badge hard-gated
+- `spike/m4-ondevice` (3 commits): hardened signed-URL glTF streaming, LOD, FPS overlay meter logged on confirm, garment toggles, unit tests
+- `spike/m5-slice` (3 commits): run_slice.py end-to-end pass (7 timed stages, 14 artifacts), native Share sheet + Save to Photos, timing/cost table, B2B demo share images
+All branches fork from df6272d. TSC green on all. **Merge note:** GateDashboardScreen.tsx, worker.py, spike_jobs.sql touched by multiple branches — expect small reconciliation when folding into spike/mvp-implementation. **Not yet merged** — awaiting J's go (or merge after M0a field test passes).
+
 *This file is the running log for the 2026-11-27 session. Append new conclusions below as they arise.*
