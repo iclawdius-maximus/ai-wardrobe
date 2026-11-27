@@ -1,0 +1,18 @@
+env: load .env.local
+env: export EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_ANON_KEY
+Starting project at /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe
+Starting Metro Bundler
+The following packages should be updated for best compatibility with the installed expo version:
+  expo-camera@16.0.18 - expected version: ~17.0.10
+  expo-image@1.13.0 - expected version: ~3.0.11
+  @types/react@18.2.79 - expected version: ~19.1.10
+  typescript@5.3.3 - expected version: ~5.9.2
+Your project may not work correctly until you install the expected versions of the packages.
+Failed to resolve the Android SDK path. Default install location not found: /Users/iclawd/Library/Android/sdk. Use ANDROID_HOME to set the Android SDK location.
+Failed to resolve the Android SDK path. Default install location not found: /Users/iclawd/Library/Android/sdk. Use ANDROID_HOME to set the Android SDK location.
+Failed to resolve the Android SDK path. Default install location not found: /Users/iclawd/Library/Android/sdk. Use ANDROID_HOME to set the Android SDK location.
+Failed to resolve the Android SDK path. Default install location not found: /Users/iclawd/Library/Android/sdk. Use ANDROID_HOME to set the Android SDK location.
+CommandError: No Android connected device found, and no emulators could be started automatically.
+Connect a device or create an emulator (https://docs.expo.dev/workflow/android-studio-emulator).
+Then follow the instructions here to enable USB debugging:
+https://developer.android.com/studio/run/device.html#developer-device-options. If you are using Genymotion go to Settings -> ADB, select "Use custom Android SDK tools", and point it at your Android SDK directory.

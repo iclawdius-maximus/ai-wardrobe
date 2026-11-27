@@ -1,0 +1,109 @@
+env: load .env.local
+env: export EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_ANON_KEY
+Starting project at /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe
+Starting Metro Bundler
+The following packages should be updated for best compatibility with the installed expo version:
+  expo-camera@16.0.18 - expected version: ~17.0.10
+  expo-image@1.13.0 - expected version: ~3.0.11
+  react@18.2.0 - expected version: 19.1.0
+  react-native@0.81.0 - expected version: 0.81.5
+  @types/react@18.2.79 - expected version: ~19.1.10
+  typescript@5.3.3 - expected version: ~5.9.2
+Your project may not work correctly until you install the expected versions of the packages.
+› Opening exp://192.168.1.74:8081 on iPhone 17 Pro
+Waiting on http://localhost:8081
+Logs for your project will appear below.
+iOS ./index.ts ░░░░░░░░░░░░░░░░  0.0% (0/1)
+iOS Bundled 501ms index.ts (971 modules)
+ WARN  Require cycle: lib/rendering/RenderPipeline.ts -> lib/rendering/RenderService.ts -> lib/rendering/RenderPipeline.ts
+
+Require cycles are allowed, but can result in uninitialized values. Consider refactoring to remove the need for a cycle.
+ ERROR  [TypeError: Cannot read property 'S' of undefined]
+ ERROR  [TypeError: Cannot read property 'default' of undefined]
+ ERROR  [TypeError: Cannot read property 'S' of undefined]
+ ERROR  [TypeError: Cannot read property 'default' of undefined]
+iOS ./index.ts ░░░░░░░░░░░░░░░░  0.0% (0/1)
+iOS Bundled 45ms index.ts (1 module)
+ ERROR  [TypeError: Cannot read property 'S' of undefined]
+ ERROR  [TypeError: Cannot read property 'S' of undefined]
+ ERROR  
+
+Code: RendererImplementation.js
+[0m [90m 35 |[39m })[33m:[39m [36mvoid[39m {
+ [90m 36 |[39m   [36mif[39m (useFabric) {
+[31m[1m>[22m[39m[90m 37 |[39m     require([32m'../Renderer/shims/ReactFabric'[39m)[33m.[39m[36mdefault[39m[33m.[39mrender(
+ [90m    |[39m                                             [31m[1m^[22m[39m
+ [90m 38 |[39m       element[33m,[39m
+ [90m 39 |[39m       rootTag[33m,[39m
+ [90m 40 |[39m       [36mnull[39m[33m,[39m[0m
+Call Stack
+  renderElement (node_modules/react-native/Libraries/ReactNative/RendererImplementation.js:37:45)
+  renderApplication (node_modules/react-native/Libraries/ReactNative/renderApplication.js:102:25)
+  runnables.appKey (node_modules/react-native/Libraries/ReactNative/AppRegistryImpl.js:89:22)
+  runApplication (http:/localhost:8081/index.bundle)
+ ERROR  
+
+Code: RendererImplementation.js
+[0m [90m 35 |[39m })[33m:[39m [36mvoid[39m {
+ [90m 36 |[39m   [36mif[39m (useFabric) {
+[31m[1m>[22m[39m[90m 37 |[39m     require([32m'../Renderer/shims/ReactFabric'[39m)[33m.[39m[36mdefault[39m[33m.[39mrender(
+ [90m    |[39m                                             [31m[1m^[22m[39m
+ [90m 38 |[39m       element[33m,[39m
+ [90m 39 |[39m       rootTag[33m,[39m
+ [90m 40 |[39m       [36mnull[39m[33m,[39m[0m
+Call Stack
+  renderElement (node_modules/react-native/Libraries/ReactNative/RendererImplementation.js:37:45)
+  renderApplication (node_modules/react-native/Libraries/ReactNative/renderApplication.js:102:25)
+  runnables.appKey (node_modules/react-native/Libraries/ReactNative/AppRegistryImpl.js:89:22)
+  runApplication (http:/localhost:8081/index.bundle)
+ ERROR  [Error: Non-js exception: AppRegistryBinding::stopSurface failed. Global was not installed.]
+ ERROR  [TypeError: Cannot read property 'S' of undefined]
+ ERROR  
+
+Code: RendererImplementation.js
+[0m [90m 35 |[39m })[33m:[39m [36mvoid[39m {
+ [90m 36 |[39m   [36mif[39m (useFabric) {
+[31m[1m>[22m[39m[90m 37 |[39m     require([32m'../Renderer/shims/ReactFabric'[39m)[33m.[39m[36mdefault[39m[33m.[39mrender(
+ [90m    |[39m                                             [31m[1m^[22m[39m
+ [90m 38 |[39m       element[33m,[39m
+ [90m 39 |[39m       rootTag[33m,[39m
+ [90m 40 |[39m       [36mnull[39m[33m,[39m[0m
+Call Stack
+  renderElement (node_modules/react-native/Libraries/ReactNative/RendererImplementation.js:37:45)
+  renderApplication (node_modules/react-native/Libraries/ReactNative/renderApplication.js:102:25)
+  runnables.appKey (node_modules/react-native/Libraries/ReactNative/AppRegistryImpl.js:89:22)
+  runApplication (http:/localhost:8081/index.bundle)
+ ERROR  [Error: Non-js exception: AppRegistryBinding::stopSurface failed. Global was not installed.]
+ ERROR  [TypeError: Cannot read property 'S' of undefined]
+ ERROR  [Error: Non-js exception: AppRegistryBinding::stopSurface failed. Global was not installed.]
+ ERROR  [TypeError: Cannot read property 'S' of undefined]
+ ERROR  
+
+Code: RendererImplementation.js
+[0m [90m 35 |[39m })[33m:[39m [36mvoid[39m {
+ [90m 36 |[39m   [36mif[39m (useFabric) {
+[31m[1m>[22m[39m[90m 37 |[39m     require([32m'../Renderer/shims/ReactFabric'[39m)[33m.[39m[36mdefault[39m[33m.[39mrender(
+ [90m    |[39m                                             [31m[1m^[22m[39m
+ [90m 38 |[39m       element[33m,[39m
+ [90m 39 |[39m       rootTag[33m,[39m
+ [90m 40 |[39m       [36mnull[39m[33m,[39m[0m
+Call Stack
+  renderElement (node_modules/react-native/Libraries/ReactNative/RendererImplementation.js:37:45)
+  renderApplication (node_modules/react-native/Libraries/ReactNative/renderApplication.js:102:25)
+  runnables.appKey (node_modules/react-native/Libraries/ReactNative/AppRegistryImpl.js:89:22)
+  runApplication (http:/localhost:8081/index.bundle)
+ ERROR  
+
+Code: RendererImplementation.js
+[0m [90m 35 |[39m })[33m:[39m [36mvoid[39m {
+ [90m 36 |[39m   [36mif[39m (useFabric) {
+[31m[1m>[22m[39m[90m 37 |[39m     require([32m'../Renderer/shims/ReactFabric'[39m)[33m.[39m[36mdefault[39m[33m.[39mrender(
+ [90m    |[39m                                             [31m[1m^[22m[39m
+ [90m 38 |[39m       element[33m,[39m
+ [90m 39 |[39m       rootTag[33m,[39m
+ [90m 40 |[39m       [36mnull[39m[33m,[39m[0m
+Call Stack
+  renderElement (node_modules/react-native/Libraries/ReactNative/RendererImplementation.js:37:45)
+  renderApplication (node_modules/react-native/Libraries/ReactNative/renderApplication.js:102:25)
+  runnables.appKey (node_modules/react-native/Libraries/ReactNative/AppRegistryImpl.js:89:22)
+  runApplication (http:/localhost:8081/index.bundle)

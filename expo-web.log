@@ -1,0 +1,109 @@
+env: load .env.local
+env: export EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_ANON_KEY
+Starting project at /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe
+Starting Metro Bundler
+Waiting on http://localhost:8081
+Logs for your project will appear below.
+Web Bundled 272ms index.ts (617 modules)
+ LOG  [web] Logs will appear in the browser console
+Web ./index.ts ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundled 48ms index.ts (1 module)
+ LOG  [web] Logs will appear in the browser console
+Web ./index.ts ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundled 31ms index.ts (1 module)
+ LOG  [web] Logs will appear in the browser console
+| node:internal/modules/cjs/loader:1458
+|   throw err;
+|   ^
+| 
+| Error: Cannot find module '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/metro/src/DeltaBundler/Worker.js'
+| Require stack:
+| - /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/jest-worker/build/workers/processChild.js
+| [90m    at Module._resolveFilename (node:internal/modules/cjs/loader:1455:15)[39m
+| [90m    at defaultResolveImpl (node:internal/modules/cjs/loader:1065:19)[39m
+| [90m    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1070:22)[39m
+| [90m    at Module._load (node:internal/modules/cjs/loader:1241:25)[39m
+| [90m    at wrapModuleLoad (node:internal/modules/cjs/loader:255:19)[39m
+| [90m    at Module.require (node:internal/modules/cjs/loader:1555:12)[39m
+| [90m    at require (node:internal/modules/helpers:152:16)[39m
+|     at execMethod (/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/[4mjest-worker[24m/build/workers/processChild.js:129:16)
+|     at process.messageListener (/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/[4mjest-worker[24m/build/workers/processChild.js:44:7)
+| [90m    at process.emit (node:events:508:20)[39m {
+|   code: [32m'MODULE_NOT_FOUND'[39m,
+|   requireStack: [
+|     [32m'/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/jest-worker/build/workers/processChild.js'[39m
+|   ]
+| }
+| 
+| Node.js v25.6.1
+| node:internal/modules/cjs/loader:1458
+|   throw err;
+|   ^
+| 
+| Error: Cannot find module '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/jest-worker/build/workers/processChild.js'
+| [90m    at Module._resolveFilename (node:internal/modules/cjs/loader:1455:15)[39m
+| [90m    at defaultResolveImpl (node:internal/modules/cjs/loader:1065:19)[39m
+| [90m    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1070:22)[39m
+| [90m    at Module._load (node:internal/modules/cjs/loader:1241:25)[39m
+| [90m    at wrapModuleLoad (node:internal/modules/cjs/loader:255:19)[39m
+| [90m    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)[39m
+| [90m    at node:internal/main/run_main_module:33:47[39m {
+|   code: [32m'MODULE_NOT_FOUND'[39m,
+|   requireStack: []
+| }
+| 
+| Node.js v25.6.1
+| node:internal/modules/cjs/loader:1458
+|   throw err;
+|   ^
+| 
+| Error: Cannot find module '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/jest-worker/build/workers/processChild.js'
+| [90m    at Module._resolveFilename (node:internal/modules/cjs/loader:1455:15)[39m
+| [90m    at defaultResolveImpl (node:internal/modules/cjs/loader:1065:19)[39m
+| [90m    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1070:22)[39m
+| [90m    at Module._load (node:internal/modules/cjs/loader:1241:25)[39m
+| [90m    at wrapModuleLoad (node:internal/modules/cjs/loader:255:19)[39m
+| [90m    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)[39m
+| [90m    at node:internal/main/run_main_module:33:47[39m {
+|   code: [32m'MODULE_NOT_FOUND'[39m,
+|   requireStack: []
+| }
+| 
+| Node.js v25.6.1
+| node:internal/modules/cjs/loader:1458
+/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/utils/errors.js:130
+    throw error;
+    ^
+
+Error: Cannot find module '@expo/metro/metro/lib/formatBundlingError'
+Require stack:
+- /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/server/metro/instantiateMetro.js
+- /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/server/metro/MetroBundlerDevServer.js
+- /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/server/DevServerManager.js
+- /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/startAsync.js
+- /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/index.js
+- /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/bin/cli
+- /Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/expo/bin/cli
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1455:15)
+    at defaultResolveImpl (node:internal/modules/cjs/loader:1065:19)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1070:22)
+    at Module._load (node:internal/modules/cjs/loader:1241:25)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:255:19)
+    at Module.require (node:internal/modules/cjs/loader:1555:12)
+    at require (node:internal/modules/helpers:152:16)
+    at _formatBundlingError (/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/server/metro/instantiateMetro.js:44:57)
+    at HmrServer.hmrServer._prepareMessage (/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/server/metro/instantiateMetro.js:381:44)
+    at processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [
+    '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/server/metro/instantiateMetro.js',
+    '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/server/metro/MetroBundlerDevServer.js',
+    '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/server/DevServerManager.js',
+    '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/startAsync.js',
+    '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/src/start/index.js',
+    '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/@expo/cli/build/bin/cli',
+    '/Users/iclawd/.openclaw/workspace/projects/ai-wardrobe/node_modules/expo/bin/cli'
+  ]
+}
+
+Node.js v25.6.1
