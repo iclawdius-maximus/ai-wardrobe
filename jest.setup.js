@@ -40,3 +40,13 @@ jest.mock('expo-image-manipulator', () => ({
   manipulateAsync: jest.fn().mockResolvedValue({ uri: 'compressed.jpg' }),
   SaveFormat: { JPEG: 'jpeg', PNG: 'png' },
 }));
+
+jest.mock('expo-gl', () => ({
+  GLView: 'GLView',
+}));
+
+jest.mock('@react-three/fiber/native', () => ({
+  Canvas: ({ children }: { children?: React.ReactNode }) => children ?? null,
+  useFrame: jest.fn(),
+  useThree: jest.fn(() => ({ camera: { position: { z: 2.7 }, lookAt: jest.fn() } })),
+}));

@@ -1,0 +1,449 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  PanResponder,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { Canvas, useFrame } from '@react-three/fiber/native';
+import * as THREE from 'three';
+import {
+  createPlaceholderAnnyBodyGroup,
+  createPlaceholderGarmentGroup,
+  disposeObject3D,
+  loadGltfFromUri,
+} from './gltfLoader';
+import type { AvatarMeshSource, AvatarSceneProps, FpsSample, GarmentLayerMesh } from './types';
+
+interface RotationRef {
+  rotY: number;
+  rotX: number;
+  zoom: number;
+}
+
+interface TurntableRigProps {
+  rotationRef: React.MutableRefObject<RotationRef>;
+  autoRotate: boolean;
+  onFpsUpdate?: (sample: FpsSample) => void;
+  children: React.ReactNode;
+}
+
+function TurntableRig({
+  rotationRef,
+  autoRotate,
+  onFpsUpdate,
+  children,
+}: TurntableRigProps) {
+  const groupRef = useRef<THREE.Group>(null);
+  const frameCountRef = useRef(0);
+  const elapsedRef = useRef(0);
+
+  useFrame((state, delta) => {
+    if (autoRotate) {
+      rotationRef.current.rotY += delta * 0.55;
+    }
+
+    if (groupRef.current) {
+      groupRef.current.rotation.y = rotationRef.current.rotY;
+      groupRef.current.rotation.x = rotationRef.current.rotX;
+    }
+
+    const targetZ = rotationRef.current.zoom;
+    if (Math.abs(state.camera.position.z - targetZ) > 0.005) {
+      state.camera.position.z += (targetZ - state.camera.position.z) * 0.2;
+      state.camera.lookAt(0, 0, 0);
+    }
+
+    if (onFpsUpdate) {
+      frameCountRef.current += 1;
+      elapsedRef.current += delta;
+      if (elapsedRef.current >= 0.5) {
+        const fps = Math.round(frameCountRef.current / elapsedRef.current);
+        const frameTimeMs = Number(((elapsedRef.current / frameCountRef.current) * 1000).toFixed(1));
+        onFpsUpdate({
+          fps,
+          frameTimeMs,
+          meetsM4bTarget: fps >= 28,
+        });
+        frameCountRef.current = 0;
+        elapsedRef.current = 0;
+      }
+    }
+  });
+
+  return <group ref={groupRef}>{children}</group>;
+}
+
+function BodyMeshNode({
+  source,
+  wireframe,
+  onError,
+  onLoadingChange,
+}: {
+  source?: AvatarMeshSource | null;
+  wireframe: boolean;
+  onError?: (msg: string) => void;
+  onLoadingChange?: (loading: boolean) => void;
+}) {
+  const [loadedGroup, setLoadedGroup] = useState<THREE.Group | null>(null);
+
+  const fallbackGroup = useMemo(
+    () => createPlaceholderAnnyBodyGroup(source?.color, wireframe),
+    [source?.color, wireframe]
+  );
+
+  useEffect(() => {
+    return () => disposeObject3D(fallbackGroup);
+  }, [fallbackGroup]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const uri = source?.uri;
+    if (!uri) {
+      setLoadedGroup(null);
+      return;
+    }
+
+    onLoadingChange?.(true);
+    loadGltfFromUri(uri)
+      .then((group) => {
+        if (cancelled) {
+          disposeObject3D(group);
+          return;
+        }
+        group.traverse((child) => {
+          const mesh = child as THREE.Mesh;
+          if (mesh.isMesh && mesh.material) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            mats.forEach((m) => {
+              if ('wireframe' in m) {
+                (m as THREE.MeshStandardMaterial).wireframe = wireframe;
+              }
+            });
+          }
+        });
+        setLoadedGroup((prev) => {
+          disposeObject3D(prev);
+          return group;
+        });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : 'Failed to load body GLB';
+          onError?.(msg);
+          setLoadedGroup(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) onLoadingChange?.(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [source?.uri, wireframe, onError, onLoadingChange]);
+
+  useEffect(() => {
+    return () => disposeObject3D(loadedGroup);
+  }, [loadedGroup]);
+
+  return <primitive object={loadedGroup ?? fallbackGroup} />;
+}
+
+function GarmentMeshNode({
+  garment,
+  wireframe,
+  onError,
+}: {
+  garment: GarmentLayerMesh;
+  wireframe: boolean;
+  onError?: (msg: string) => void;
+}) {
+  const [loadedGroup, setLoadedGroup] = useState<THREE.Group | null>(null);
+
+  const fallbackGroup = useMemo(
+    () => createPlaceholderGarmentGroup(garment, wireframe),
+    [garment, wireframe]
+  );
+
+  useEffect(() => {
+    return () => disposeObject3D(fallbackGroup);
+  }, [fallbackGroup]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!garment.uri) {
+      setLoadedGroup(null);
+      return;
+    }
+
+    loadGltfFromUri(garment.uri)
+      .then((group) => {
+        if (cancelled) {
+          disposeObject3D(group);
+          return;
+        }
+        group.traverse((child) => {
+          const mesh = child as THREE.Mesh;
+          if (mesh.isMesh) {
+            mesh.renderOrder = garment.layerOrder;
+            if (mesh.material) {
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              mats.forEach((m) => {
+                if ('wireframe' in m) {
+                  (m as THREE.MeshStandardMaterial).wireframe = wireframe;
+                }
+              });
+            }
+          }
+        });
+        setLoadedGroup((prev) => {
+          disposeObject3D(prev);
+          return group;
+        });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : `Failed to load garment ${garment.name}`;
+          onError?.(msg);
+          setLoadedGroup(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [garment.uri, garment.layerOrder, garment.name, wireframe, onError]);
+
+  useEffect(() => {
+    return () => disposeObject3D(loadedGroup);
+  }, [loadedGroup]);
+
+  return <primitive object={loadedGroup ?? fallbackGroup} />;
+}
+
+/**
+ * Interactive 3D Avatar Scene powered by `expo-gl` + `@react-three/fiber/native`.
+ *
+ * Foundation for MVP-PLAN.md gates:
+ * - M4a: Anny body `.glb` loads cleanly and rotates smoothly on a real device
+ * - M4b: Multi-garment draped `.glb` layers render in deterministic order at ~30fps
+ */
+export default function AvatarScene({
+  bodyMesh,
+  garmentMeshes = [],
+  autoRotate = false,
+  wireframe = false,
+  backgroundColor = '#111318',
+  onFpsUpdate,
+  onLoadError,
+  style,
+}: AvatarSceneProps) {
+  const [loadingMesh, setLoadingMesh] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const rotationRef = useRef<RotationRef>({ rotY: 0, rotX: 0.08, zoom: 2.7 });
+  const dragStartRef = useRef<{ rotY: number; rotX: number }>({ rotY: 0, rotX: 0.08 });
+
+  // Deterministic inner-to-outer garment layer ordering (mirrors spike/m3_compose.py)
+  const orderedGarments = useMemo(
+    () =>
+      garmentMeshes
+        .filter((g) => g.visible !== false)
+        .sort((a, b) => a.layerOrder - b.layerOrder || a.id.localeCompare(b.id)),
+    [garmentMeshes]
+  );
+
+  const handleError = React.useCallback(
+    (msg: string) => {
+      setErrorText(msg);
+      onLoadError?.(msg);
+    },
+    [onLoadError]
+  );
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: () => {
+          dragStartRef.current = {
+            rotY: rotationRef.current.rotY,
+            rotX: rotationRef.current.rotX,
+          };
+        },
+        onPanResponderMove: (_evt, gestureState) => {
+          rotationRef.current.rotY = dragStartRef.current.rotY + gestureState.dx * 0.012;
+          const nextX = dragStartRef.current.rotX + gestureState.dy * 0.008;
+          rotationRef.current.rotX = Math.max(-0.55, Math.min(0.65, nextX));
+        },
+      }),
+    []
+  );
+
+  const adjustZoom = (delta: number) => {
+    rotationRef.current.zoom = Math.max(1.4, Math.min(5.0, rotationRef.current.zoom + delta));
+  };
+
+  const resetCamera = () => {
+    rotationRef.current = { rotY: 0, rotX: 0.08, zoom: 2.7 };
+  };
+
+  return (
+    <View style={[styles.container, { backgroundColor }, style]}>
+      <View style={styles.canvasWrap} {...panResponder.panHandlers}>
+        <Canvas camera={{ position: [0, 0.1, 2.7], fov: 42 }}>
+          <color attach="background" args={[backgroundColor]} />
+          <ambientLight intensity={0.7} />
+          <directionalLight position={[2.5, 4.0, 3.0]} intensity={1.1} />
+          <directionalLight position={[-2.5, 1.5, -2.5]} intensity={0.45} />
+
+          <TurntableRig
+            rotationRef={rotationRef}
+            autoRotate={autoRotate}
+            onFpsUpdate={onFpsUpdate}
+          >
+            <BodyMeshNode
+              source={bodyMesh}
+              wireframe={wireframe}
+              onError={handleError}
+              onLoadingChange={setLoadingMesh}
+            />
+            {orderedGarments.map((garment) => (
+              <GarmentMeshNode
+                key={garment.id}
+                garment={garment}
+                wireframe={wireframe}
+                onError={handleError}
+              />
+            ))}
+          </TurntableRig>
+
+          {/* Ground reference disc */}
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.89, 0]}>
+            <circleGeometry args={[0.75, 32]} />
+            <meshStandardMaterial color="#1f2430" roughness={0.9} />
+          </mesh>
+        </Canvas>
+      </View>
+
+      {loadingMesh && (
+        <View style={styles.overlayBadge}>
+          <ActivityIndicator size="small" color="#38BDF8" />
+          <Text style={styles.overlayText}>Loading GLB...</Text>
+        </View>
+      )}
+
+      {errorText && (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorText} numberOfLines={2}>
+            {errorText}
+          </Text>
+          <TouchableOpacity onPress={() => setErrorText(null)}>
+            <Text style={styles.errorDismiss}>Dismiss</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      <View style={styles.controlsRow}>
+        <Text style={styles.hintText}>Drag to rotate</Text>
+        <View style={styles.controlButtons}>
+          <TouchableOpacity style={styles.ctrlBtn} onPress={() => adjustZoom(-0.35)}>
+            <Text style={styles.ctrlBtnText}>+</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.ctrlBtn} onPress={() => adjustZoom(0.35)}>
+            <Text style={styles.ctrlBtnText}>−</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.ctrlBtn} onPress={resetCamera}>
+            <Text style={styles.ctrlBtnText}>Reset</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    width: '100%',
+    height: 360,
+    borderRadius: 12,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  canvasWrap: {
+    flex: 1,
+  },
+  overlayBadge: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(17, 19, 24, 0.85)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  overlayText: {
+    color: '#E5E7EB',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  errorBanner: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    right: 12,
+    backgroundColor: 'rgba(185, 28, 28, 0.92)',
+    padding: 10,
+    borderRadius: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  errorText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    flex: 1,
+  },
+  errorDismiss: {
+    color: '#FDE68A',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  controlsRow: {
+    position: 'absolute',
+    bottom: 10,
+    left: 12,
+    right: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  hintText: {
+    color: '#9CA3AF',
+    fontSize: 12,
+  },
+  controlButtons: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  ctrlBtn: {
+    backgroundColor: 'rgba(31, 36, 48, 0.85)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#374151',
+  },
+  ctrlBtnText: {
+    color: '#F9FAFB',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+});

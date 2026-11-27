@@ -7,7 +7,7 @@ import { useAuth } from '../../lib/authContext';
 
 type ScanStatus = 'not_started' | 'uploaded' | 'processing' | 'complete' | 'failed';
 
-export default function ProfileScreen() {
+export default function ProfileScreen(_props?: { navigation?: unknown }) {
   const navigation = useNavigation<any>();
   const { session } = useAuth();
   const [scanStatus, setScanStatus] = useState<ScanStatus>('not_started');
@@ -100,6 +100,15 @@ export default function ProfileScreen() {
         </Text>
       </TouchableOpacity>
 
+      {__DEV__ && (
+        <TouchableOpacity
+          style={styles.devButton}
+          onPress={() => navigation.navigate('SpikeGate')}
+        >
+          <Text style={styles.devButtonText}>Spike Gates & 3D Viewer (Dev)</Text>
+        </TouchableOpacity>
+      )}
+
       {/* Version Info */}
       <View style={styles.versionContainer}>
         <Text style={styles.versionText}>
@@ -173,6 +182,19 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 16,
     fontWeight: 'bold',
+  },
+  devButton: {
+    marginTop: 12,
+    backgroundColor: '#0F172A',
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  devButtonText: {
+    color: '#38BDF8',
+    fontSize: 14,
+    fontWeight: '700',
   },
   versionContainer: {
     position: 'absolute',
