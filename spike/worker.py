@@ -63,7 +63,13 @@ from m0_reconstruct import (  # noqa: E402
     load_sam_3d_body_estimator,
     reconstruct_subject,
 )
-from m2_drape import STANDARD_POSES, run_drape  # noqa: E402
+from m2_drape import (  # noqa: E402
+    STANDARD_POSES,
+    aggregate_drape_sanity,
+    get_pose_label,
+    resolve_body_npz,
+    run_drape,
+)
 from m3_compose import run_compose  # noqa: E402
 
 DEFAULT_BUCKET = "spike-artifacts"
@@ -386,82 +392,198 @@ class SpikeJobWorker:
                 log(f"[job {job_id[:8]}] Downloaded input photo to {image_path}")
 
             # 2. M0a -> M0b -> M0c (+ M1b tuning when targets provided)
+            # For M2a/M2b, reuse an existing tuned (M1) or untuned (M0) Anny body when
+            # no new photo or measurement targets were provided.
             mhr_npz = subject_dir / "mhr_params.npz"
             anny_npz = subject_dir / "anny_mesh.npz"
             tuned_npz = subject_dir / "anny_tuned.npz"
+            reuse_existing_body = (
+                gate in ("M2a", "M2b")
+                and image_path is None
+                and not targets
+                and (tuned_npz.exists() or anny_npz.exists())
+                and not self.force
+            )
 
-            need_reconstruct = bool(image_path) or not mhr_npz.exists() or gate in ("M0a", "M1a", "M5")
             m0a_res: Optional[Dict[str, Any]] = None
-            if need_reconstruct:
-                if not self.synthetic and image_path is None and not mhr_npz.exists():
-                    raise ValueError(
-                        f"Gate {gate} requires a subject photo (`photo_url`) because no prior "
-                        f"reconstruction exists for subject '{subject_id}'."
-                    )
-                if image_path is not None or self.synthetic or not mhr_npz.exists():
-                    self._set_progress(job_id, "Stage 1/3: Running SAM 3D Body reconstruction (M0a)...")
-                    m0a_res = reconstruct_subject(
+            m0b_res: Optional[Dict[str, Any]] = None
+            m0c_res: Dict[str, Any] = {}
+
+            if not reuse_existing_body:
+                need_reconstruct = bool(image_path) or not mhr_npz.exists() or gate in ("M0a", "M1a", "M5")
+                if need_reconstruct:
+                    if not self.synthetic and image_path is None and not mhr_npz.exists():
+                        raise ValueError(
+                            f"Gate {gate} requires a subject photo (`photo_url`) because no prior "
+                            f"reconstruction exists for subject '{subject_id}'."
+                        )
+                    if image_path is not None or self.synthetic or not mhr_npz.exists():
+                        self._set_progress(job_id, "Stage 1/3: Running SAM 3D Body reconstruction (M0a)...")
+                        m0a_res = reconstruct_subject(
+                            subject_id=subject_id,
+                            image_path=image_path,
+                            out_dir=self.out_dir,
+                            cache_dir=self.cache_dir,
+                            hf_repo_id=self.hf_repo_id,
+                            synthetic=self.synthetic,
+                            force=self.force or (image_path is not None),
+                            estimator=self._get_estimator(),
+                        )
+                        if m0a_res.get("metrics"):
+                            stage_timings.append(m0a_res["metrics"])
+
+                need_anny = bool(m0a_res) or not anny_npz.exists() or gate in ("M0a", "M0b", "M0c", "M1a", "M1b", "M4a", "M5")
+                if need_anny:
+                    self._set_progress(job_id, "Stage 2/3: Converting Meta MHR -> Naver Anny (M0b)...")
+                    m0b_res = convert_subject(
+                        mhr_npz=mhr_npz,
                         subject_id=subject_id,
-                        image_path=image_path,
                         out_dir=self.out_dir,
                         cache_dir=self.cache_dir,
-                        hf_repo_id=self.hf_repo_id,
                         synthetic=self.synthetic,
-                        force=self.force or (image_path is not None),
-                        estimator=self._get_estimator(),
+                        force=self.force or bool(m0a_res),
                     )
-                    if m0a_res.get("metrics"):
-                        stage_timings.append(m0a_res["metrics"])
+                    if m0b_res.get("metrics"):
+                        stage_timings.append(m0b_res["metrics"])
 
-            need_anny = bool(m0a_res) or not anny_npz.exists() or gate in ("M0a", "M0b", "M0c", "M1a", "M1b", "M4a", "M5")
-            m0b_res: Optional[Dict[str, Any]] = None
-            if need_anny:
-                self._set_progress(job_id, "Stage 2/3: Converting Meta MHR -> Naver Anny (M0b)...")
-                m0b_res = convert_subject(
-                    mhr_npz=mhr_npz,
-                    subject_id=subject_id,
-                    out_dir=self.out_dir,
-                    cache_dir=self.cache_dir,
-                    synthetic=self.synthetic,
-                    force=self.force or bool(m0a_res),
+                self._set_progress(
+                    job_id,
+                    "Stage 3/3: Extracting ISO 8559-1 measurements & tuning (M0c/M1b)..."
+                    if targets
+                    else "Stage 3/3: Extracting ISO 8559-1 measurements (M0c)...",
                 )
-                if m0b_res.get("metrics"):
-                    stage_timings.append(m0b_res["metrics"])
+                m0c_res = run_measurements_and_tuning(
+                    anny_dir=subject_dir,
+                    subject_id=subject_id,
+                    targets=targets,
+                    synthetic=self.synthetic,
+                    force=self.force or bool(m0b_res) or bool(targets),
+                )
+                if m0c_res.get("metrics"):
+                    stage_timings.append({
+                        "stage": m0c_res["metrics"].get("stage", "m0c_m1b"),
+                        "elapsed_sec": m0c_res["metrics"].get("elapsed_sec", 0.0),
+                        "estimated_cost_usd": m0c_res["metrics"].get("estimated_cost_usd", 0.0),
+                    })
 
-            self._set_progress(
-                job_id,
-                "Stage 3/3: Extracting ISO 8559-1 measurements & tuning (M0c/M1b)..."
-                if targets
-                else "Stage 3/3: Extracting ISO 8559-1 measurements (M0c)...",
+            body_npz_for_drape, body_source_for_drape = resolve_body_npz(
+                tuned_npz if tuned_npz.exists() else anny_npz,
+                subject_dir=subject_dir,
             )
-            m0c_res = run_measurements_and_tuning(
-                anny_dir=subject_dir,
-                subject_id=subject_id,
-                targets=targets,
-                synthetic=self.synthetic,
-                force=self.force or bool(m0b_res) or bool(targets),
-            )
-            if m0c_res.get("metrics"):
-                stage_timings.append({
-                    "stage": m0c_res["metrics"].get("stage", "m0c_m1b"),
-                    "elapsed_sec": m0c_res["metrics"].get("elapsed_sec", 0.0),
-                    "estimated_cost_usd": m0c_res["metrics"].get("estimated_cost_usd", 0.0),
-                })
-
-            body_npz_for_drape = tuned_npz if tuned_npz.exists() else anny_npz
 
             # 3. Optional downstream M2 drape / M3 compose stages when requested by gate
             m2_res: Optional[Dict[str, Any]] = None
             m3_res: Optional[Dict[str, Any]] = None
+            drape_summary: Optional[Dict[str, Any]] = None
+            drape_pose_urls: Dict[str, Optional[str]] = {}
 
-            if gate in ("M2a", "M2b", "M5"):
-                poses = ["a_pose"] if gate == "M2a" else (["a_pose"] if gate == "M5" else list(STANDARD_POSES))
-                self._set_progress(job_id, f"Running physics garment drape ({gate}: {', '.join(poses)})...")
+            if gate in ("M2a", "M2b"):
+                poses = list(STANDARD_POSES)
+                live_poses: List[Dict[str, Any]] = [
+                    {
+                        "pose": p,
+                        "label": get_pose_label(p),
+                        "status": "pending",
+                        "glb_url": None,
+                        "elapsed_sec": None,
+                        "error": None,
+                        "sanity": None,
+                    }
+                    for p in poses
+                ]
+                pose_index = {p: idx for idx, p in enumerate(poses)}
+
+                def _push_live_drape_progress(progress_msg: str) -> None:
+                    done_count = sum(1 for item in live_poses if item["status"] == "complete")
+                    partial_drape = {
+                        "gate": gate,
+                        "garment_type": "tee",
+                        "garment_source": "bundled_standin_quad_tee",
+                        "is_stand_in": True,
+                        "body_source": body_source_for_drape,
+                        "engine": "pbd",
+                        "contact_sheet_url": None,
+                        "total_poses": len(poses),
+                        "completed_poses": done_count,
+                        "all_poses_complete": False,
+                        "sanity_check": aggregate_drape_sanity(live_poses) if done_count > 0 else None,
+                        "poses": live_poses,
+                    }
+                    log(f"[job {job_id[:8]}] {progress_msg}")
+                    try:
+                        self.client.update_job(
+                            job_id,
+                            {
+                                "progress_message": progress_msg,
+                                "artifact_urls": {"drape": partial_drape},
+                            },
+                        )
+                    except Exception as exc:
+                        log(f"[job {job_id[:8]}] Warning: failed to push per-pose drape progress: {exc}")
+
+                def _on_pose_event(
+                    pose_name: str,
+                    status: str,
+                    idx: int,
+                    total: int,
+                    entry: Optional[Dict[str, Any]],
+                ) -> None:
+                    slot = live_poses[pose_index[pose_name]]
+                    slot["status"] = status
+                    label = slot["label"]
+                    if status == "running":
+                        _push_live_drape_progress(
+                            f"Draping {gate} ({body_source_for_drape} body): pose {idx + 1}/{total} ({label})..."
+                        )
+                    elif status == "complete" and entry:
+                        uploaded_url = self._maybe_upload(
+                            entry.get("draped_glb"),
+                            artifact_prefix,
+                            f"{gate.lower()}_{pose_name}_draped.glb",
+                        )
+                        drape_pose_urls[pose_name] = uploaded_url
+                        slot["glb_url"] = uploaded_url
+                        slot["elapsed_sec"] = entry.get("elapsed_sec")
+                        slot["sanity"] = entry.get("sanity")
+                        slot["error"] = None
+                        done_count = sum(1 for item in live_poses if item["status"] == "complete")
+                        sanity_flag = "OK" if (entry.get("sanity") or {}).get("passed") else "WARN"
+                        _push_live_drape_progress(
+                            f"Draping {gate}: {done_count}/{total} poses complete ({label}: sanity {sanity_flag})"
+                        )
+                    elif status == "failed" and entry:
+                        slot["error"] = entry.get("error")
+                        slot["elapsed_sec"] = entry.get("elapsed_sec")
+                        _push_live_drape_progress(
+                            f"Draping {gate}: pose {label} failed ({entry.get('error')})"
+                        )
+
+                _push_live_drape_progress(
+                    f"Starting {gate} 4-pose garment drape ({body_source_for_drape} Anny body)..."
+                )
                 m2_res = run_drape(
                     body_npz=body_npz_for_drape,
                     subject_id=subject_id,
                     garment_type="tee",
                     poses=poses,
+                    out_dir=self.out_dir,
+                    engine="pbd",
+                    force=self.force,
+                    on_pose_event=_on_pose_event,
+                )
+                if m2_res.get("metrics"):
+                    stage_timings.append({
+                        "stage": m2_res["metrics"].get("stage", "m2_drape"),
+                        "elapsed_sec": m2_res["metrics"].get("elapsed_sec", 0.0),
+                        "estimated_cost_usd": m2_res["metrics"].get("estimated_cost_usd", 0.0),
+                    })
+            elif gate == "M5":
+                self._set_progress(job_id, "Running physics garment drape (M5: a_pose)...")
+                m2_res = run_drape(
+                    body_npz=body_npz_for_drape,
+                    subject_id=subject_id,
+                    garment_type="tee",
+                    poses=["a_pose"],
                     out_dir=self.out_dir,
                     engine="pbd",
                     force=self.force,
@@ -472,16 +594,15 @@ class SpikeJobWorker:
                         "elapsed_sec": m2_res["metrics"].get("elapsed_sec", 0.0),
                         "estimated_cost_usd": m2_res["metrics"].get("estimated_cost_usd", 0.0),
                     })
-                if gate == "M5":
-                    run_drape(
-                        body_npz=body_npz_for_drape,
-                        subject_id=subject_id,
-                        garment_type="pants",
-                        poses=["a_pose"],
-                        out_dir=self.out_dir,
-                        engine="pbd",
-                        force=self.force,
-                    )
+                run_drape(
+                    body_npz=body_npz_for_drape,
+                    subject_id=subject_id,
+                    garment_type="pants",
+                    poses=["a_pose"],
+                    out_dir=self.out_dir,
+                    engine="pbd",
+                    force=self.force,
+                )
 
             if gate in ("M3a", "M3b", "M4b", "M5"):
                 layers = ["pants", "tee"] if gate in ("M3a", "M5") else ["pants", "tee", "jacket"]
@@ -536,30 +657,71 @@ class SpikeJobWorker:
             )
 
             drape_glb_url: Optional[str] = None
+            contact_sheet_url: Optional[str] = None
             if m2_res:
-                poses_out = (m2_res.get("outputs") or {}).get("poses") or {}
-                first_pose = next(iter(poses_out.values()), None)
-                if isinstance(first_pose, dict):
-                    draped_npz_path = first_pose.get("draped_npz")
-                    if draped_npz_path and Path(draped_npz_path).exists():
-                        import numpy as np
+                m2_out = m2_res.get("outputs") or {}
+                m2_metrics = m2_res.get("metrics") or {}
+                poses_out = m2_out.get("poses") or {}
+                ordered_pose_names = list(m2_metrics.get("poses") or poses_out.keys())
 
-                        d_data = np.load(draped_npz_path)
-                        combined_drape_glb = subject_dir / f"{gate.lower()}_body_with_drape.glb"
-                        export_glb(
-                            [
-                                ("anny_body", d_data["body_vertices"], d_data["body_faces"], (206, 178, 156, 255)),
-                                ("draped_garment", d_data["vertices"], d_data["faces"], (59, 130, 246, 255)),
-                            ],
-                            combined_drape_glb,
+                contact_sheet_url = self._maybe_upload(
+                    m2_out.get("contact_sheet_png") or m2_out.get("sheet_png"),
+                    artifact_prefix,
+                    f"{gate.lower()}_contact_sheet.png",
+                )
+                drape_metrics_url = self._maybe_upload(
+                    m2_out.get("metrics_json"),
+                    artifact_prefix,
+                    f"{gate.lower()}_drape_metrics.json",
+                )
+
+                pose_artifacts: List[Dict[str, Any]] = []
+                for pose_name in ordered_pose_names:
+                    pose_info = poses_out.get(pose_name) or {}
+                    pose_status = str(pose_info.get("status") or ("complete" if pose_info.get("draped_glb") else "failed"))
+                    glb_url = drape_pose_urls.get(pose_name)
+                    if not glb_url and pose_status == "complete":
+                        glb_url = self._maybe_upload(
+                            pose_info.get("draped_glb"),
+                            artifact_prefix,
+                            f"{gate.lower()}_{pose_name}_draped.glb",
                         )
-                        drape_glb_url = self._maybe_upload(
-                            str(combined_drape_glb), artifact_prefix, f"{gate.lower()}_draped.glb"
-                        )
-                    else:
-                        drape_glb_url = self._maybe_upload(
-                            first_pose.get("draped_glb"), artifact_prefix, f"{gate.lower()}_draped.glb"
-                        )
+                    if glb_url and drape_glb_url is None:
+                        drape_glb_url = glb_url
+                    pose_artifacts.append({
+                        "pose": pose_name,
+                        "label": pose_info.get("label") or get_pose_label(pose_name),
+                        "status": pose_status,
+                        "glb_url": glb_url,
+                        "elapsed_sec": pose_info.get("elapsed_sec"),
+                        "error": pose_info.get("error"),
+                        "sanity": pose_info.get("sanity"),
+                    })
+
+                completed_pose_count = sum(1 for p in pose_artifacts if p["status"] == "complete")
+                total_pose_count = len(pose_artifacts)
+                sanity_rollup = m2_metrics.get("sanity_check") or aggregate_drape_sanity(pose_artifacts)
+
+                drape_summary = {
+                    "gate": gate,
+                    "garment_type": m2_metrics.get("garment_type", "tee"),
+                    "garment_source": m2_metrics.get("garment_source", "bundled_standin_quad_tee"),
+                    "is_stand_in": bool(m2_metrics.get("is_stand_in", True)),
+                    "body_source": m2_metrics.get("body_source", body_source_for_drape),
+                    "engine": m2_metrics.get("engine", "pbd"),
+                    "contact_sheet_url": contact_sheet_url,
+                    "metrics_json_url": drape_metrics_url,
+                    "total_poses": total_pose_count,
+                    "completed_poses": completed_pose_count,
+                    "all_poses_complete": (
+                        completed_pose_count == total_pose_count and total_pose_count > 0
+                    ),
+                    "elapsed_sec": m2_metrics.get("elapsed_sec"),
+                    "estimated_cost_usd": m2_metrics.get("estimated_cost_usd"),
+                    "within_budget": m2_metrics.get("within_budget"),
+                    "sanity_check": sanity_rollup,
+                    "poses": pose_artifacts,
+                }
 
             dressed_glb_url: Optional[str] = None
             if m3_res:
@@ -580,10 +742,6 @@ class SpikeJobWorker:
                 ("M0c — Circumference Bands", m0c_out.get("m0c_preview_png"), "m0c_measurements.png"),
                 ("M1b — Tuning Overlay", m0c_out.get("m1b_preview_png"), "m1b_tuning_overlay.png"),
             ]
-            if m2_res:
-                overlay_candidates.append(
-                    (f"{gate} — Physics Drape", (m2_res.get("outputs") or {}).get("sheet_png"), f"{gate.lower()}_drape.png")
-                )
             if m3_res:
                 m3_out = m3_res.get("outputs") or {}
                 overlay_candidates.append(
@@ -597,6 +755,8 @@ class SpikeJobWorker:
                 url = self._maybe_upload(local_png, artifact_prefix, remote_png)
                 if url:
                     overlays.append({"label": label, "url": url})
+            if contact_sheet_url:
+                overlays.append({"label": f"{gate} — 4-Pose Drape Contact Sheet", "url": contact_sheet_url})
 
             measurements_json_url = self._maybe_upload(
                 str(measurements_json_path), artifact_prefix, "measurements.json"
@@ -627,7 +787,11 @@ class SpikeJobWorker:
                 primary_glb = tuned_glb_url or anny_glb_url or mhr_glb_url or dressed_glb_url
 
             # Choose thumbnail matching the requested gate (latest overlay is usually the target gate)
-            thumbnail_url = overlays[-1]["url"] if overlays else None
+            thumbnail_url = (
+                contact_sheet_url
+                if (gate in ("M2a", "M2b") and contact_sheet_url)
+                else (overlays[-1]["url"] if overlays else None)
+            )
             if gate == "M0a" and overlays:
                 thumbnail_url = overlays[0]["url"]
 
@@ -648,6 +812,7 @@ class SpikeJobWorker:
                 "tuned_glb": tuned_glb_url,
                 "drape_glb": drape_glb_url,
                 "dressed_glb": dressed_glb_url,
+                "contact_sheet_url": contact_sheet_url,
                 "thumbnail_url": thumbnail_url,
                 "overlays": overlays,
                 "measurements_json": measurements_json_url,
@@ -655,11 +820,28 @@ class SpikeJobWorker:
                 "determinism_json": determinism_json_url,
                 "measurements_summary": measurements_summary,
                 "determinism": determinism_summary,
+                "drape": drape_summary,
                 "timings": timings,
             }
 
             summary_parts = [f"Subject {subject_id}", f"{total_elapsed:.1f}s"]
-            if measurements_summary.get("mae_after_cm") is not None:
+            if drape_summary:
+                sanity_info = drape_summary.get("sanity_check") or {}
+                sanity_label = (
+                    f"Sanity PASS (clip={sanity_info.get('total_clipping_vertices', 0)}, "
+                    f"float={sanity_info.get('total_floating_vertices', 0)})"
+                    if sanity_info.get("passed")
+                    else (
+                        f"Sanity WARN (clip_poses={sanity_info.get('clipping_poses', 0)}, "
+                        f"float_poses={sanity_info.get('floating_poses', 0)})"
+                    )
+                )
+                summary_parts.append(
+                    f"Drape {drape_summary['completed_poses']}/{drape_summary['total_poses']} poses "
+                    f"({drape_summary['body_source']} body)"
+                )
+                summary_parts.append(sanity_label)
+            elif measurements_summary.get("mae_after_cm") is not None:
                 summary_parts.append(f"MAE {measurements_summary['mae_after_cm']:.2f}cm")
             elif measurements_summary.get("untuned"):
                 u = measurements_summary["untuned"]
@@ -672,6 +854,28 @@ class SpikeJobWorker:
                     "Diff SOLID BLACK" if determinism_summary.get("diff_frame_solid_black") else "Diff NON-ZERO"
                 )
             summary_text = " · ".join(summary_parts)
+
+            if gate in ("M2a", "M2b") and drape_summary and not drape_summary.get("all_poses_complete"):
+                failed_poses = [
+                    f"{p['label']}: {p.get('error') or 'failed'}"
+                    for p in drape_summary.get("poses", [])
+                    if p.get("status") != "complete"
+                ]
+                err_msg = (
+                    f"Incomplete M2 drape ({drape_summary['completed_poses']}/{drape_summary['total_poses']} poses): "
+                    + "; ".join(failed_poses)
+                )
+                self.client.update_job(
+                    job_id,
+                    {
+                        "status": "failed",
+                        "artifact_urls": artifact_urls,
+                        "progress_message": f"Incomplete ({summary_text})",
+                        "error": err_msg[:2000],
+                    },
+                )
+                log(f"!!! Job {job_id} ({gate}) incomplete: {err_msg}")
+                return
 
             self.client.update_job(
                 job_id,
@@ -690,6 +894,7 @@ class SpikeJobWorker:
                     "timings": timings,
                     "measurements": measurements_summary,
                     "determinism": determinism_summary,
+                    "drape": drape_summary,
                 },
                 summary=summary_text,
             )
