@@ -28,12 +28,50 @@ export interface OverlayArtifact {
   url: string;
 }
 
+export type HardGateVerdict = 'PASS' | 'FAIL';
+
+export type GoNoGoState = 'GO' | 'NO-GO';
+
 export interface MeasurementErrorRow {
   metric: string;
   predicted_cm: number;
   tape_cm: number;
   signed_error_cm: number;
   abs_error_cm: number;
+}
+
+export interface BeforeAfterMeasurementRow {
+  metric: string;
+  label?: string;
+  tape_cm: number;
+  before_cm: number;
+  before_error_cm: number;
+  before_abs_error_cm: number;
+  after_cm: number;
+  after_error_cm: number;
+  after_abs_error_cm: number;
+  improvement_cm: number;
+}
+
+export interface MultiSeedRunResult {
+  seed: number;
+  mae_cm: number;
+  passes_hard_gate_lt_2cm: boolean;
+  verdict: HardGateVerdict;
+  measurements_after?: Record<string, number>;
+  tuning_backend?: string;
+}
+
+export interface MultiSeedSummary {
+  seeds: number[];
+  num_seeds: number;
+  best_seed: number;
+  best_mae_cm: number;
+  mean_mae_cm: number;
+  std_mae_cm: number;
+  max_mae_cm: number;
+  all_seeds_passed: boolean;
+  per_seed?: MultiSeedRunResult[];
 }
 
 export interface MeasurementsSummary {
@@ -44,8 +82,17 @@ export interface MeasurementsSummary {
   targets?: TapeMeasurements | null;
   mae_before_cm?: number | null;
   mae_after_cm?: number | null;
+  mae_reduction_cm?: number | null;
+  hard_gate_threshold_cm?: number | null;
   passes_m1b_gate?: boolean | null;
+  verdict?: HardGateVerdict | null;
+  go_no_go?: GoNoGoState | null;
   rows?: MeasurementErrorRow[];
+  before_rows?: MeasurementErrorRow[];
+  before_after_table?: BeforeAfterMeasurementRow[];
+  multi_seed?: MultiSeedSummary | null;
+  tuning_backend?: string | null;
+  tuned_npz_generated?: boolean;
   synthetic?: boolean;
 }
 
@@ -78,11 +125,16 @@ export interface SpikeArtifactUrls {
   drape_glb?: string | null;
   dressed_glb?: string | null;
   thumbnail_url?: string | null;
+  tuning_overlay_png?: string | null;
+  mae_table_png?: string | null;
   overlays?: OverlayArtifact[];
   measurements_json?: string | null;
   accuracy_report_json?: string | null;
+  tuned_params_json?: string | null;
   determinism_json?: string | null;
   measurements_summary?: MeasurementsSummary | null;
+  hard_gate_verdict?: HardGateVerdict | null;
+  go_no_go?: GoNoGoState | null;
   determinism?: DeterminismSummary | null;
   timings?: TimingsSummary | null;
 }

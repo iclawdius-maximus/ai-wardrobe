@@ -1,5 +1,21 @@
 import * as Updates from 'expo-updates';
-import type { SpikeGateId } from './types';
+import type {
+  GoNoGoState,
+  MeasurementsSummary,
+  SpikeGateId,
+  SpikeGateRow,
+  SpikeJobRow,
+  TapeMeasurements,
+} from './types';
+
+export const M1B_HARD_GATE_MAE_CM = 2.0;
+
+export const M1_TEST_SUBJECTS = ['subject_01', 'subject_02', 'subject_03'] as const;
+
+export const DEFAULT_SUBJECT_PRESETS = [
+  'public_test',
+  ...M1_TEST_SUBJECTS,
+] as const;
 
 export interface GateDefinition {
   id: SpikeGateId;
@@ -149,4 +165,211 @@ export function isSpikeDevEnabled(): boolean {
     Updates.channel === 'preview' ||
     process.env.EXPO_PUBLIC_SPIKE_DEV === '1'
   );
+}
+
+export function sanitizeSpikeSubjectId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+export function suggestNextSubjectId(existingSubjects: readonly string[]): string {
+  const existing = new Set(existingSubjects.map((s) => s.toLowerCase()));
+  for (let i = 1; i <= 99; i++) {
+    const candidate = `subject_${String(i).padStart(2, '0')}`;
+    if (!existing.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `subject_${existingSubjects.length + 1}`;
+}
+
+export interface M1bHardGateEvaluation {
+  badge: GoNoGoState;
+  canConfirmPass: boolean;
+  hasReportedMae: boolean;
+  maeAfterCm: number | null;
+  maeBeforeCm: number | null;
+  thresholdCm: number;
+  verdict: 'PASS' | 'FAIL' | 'PENDING';
+  reason: string;
+}
+
+/**
+ * Evaluate the M1b hard GO/NO-GO gate from worker-reported accuracy metrics.
+ * Confirm PASS is ONLY allowed when the worker reports a finite MAE < 2.0 cm
+ * and does not mark the verdict as FAIL / NO-GO.
+ */
+export function evaluateM1bHardGate(params: {
+  job?: SpikeJobRow | null;
+  gateRow?: SpikeGateRow | null;
+  summary?: MeasurementsSummary | null;
+}): M1bHardGateEvaluation {
+  const { job, gateRow } = params;
+  const artifacts = job?.artifact_urls ?? gateRow?.artifact_urls ?? null;
+  const summary = params.summary ?? artifacts?.measurements_summary ?? null;
+  const thresholdCm = M1B_HARD_GATE_MAE_CM;
+
+  const maeBefore =
+    typeof summary?.mae_before_cm === 'number' && Number.isFinite(summary.mae_before_cm)
+      ? summary.mae_before_cm
+      : null;
+  const maeAfter =
+    typeof summary?.mae_after_cm === 'number' && Number.isFinite(summary.mae_after_cm)
+      ? summary.mae_after_cm
+      : null;
+
+  if (job && (job.status === 'pending' || job.status === 'running')) {
+    return {
+      badge: 'NO-GO',
+      canConfirmPass: false,
+      hasReportedMae: false,
+      maeAfterCm: null,
+      maeBeforeCm: maeBefore,
+      thresholdCm,
+      verdict: 'PENDING',
+      reason: 'M1b tuning job is still running — awaiting worker MAE < 2.0 cm.',
+    };
+  }
+
+  if (job && job.status === 'failed') {
+    return {
+      badge: 'NO-GO',
+      canConfirmPass: false,
+      hasReportedMae: false,
+      maeAfterCm: null,
+      maeBeforeCm: maeBefore,
+      thresholdCm,
+      verdict: 'FAIL',
+      reason: 'Latest M1b job failed — re-run with valid chest/waist/hips tape measurements.',
+    };
+  }
+
+  if (maeAfter === null) {
+    return {
+      badge: 'NO-GO',
+      canConfirmPass: false,
+      hasReportedMae: false,
+      maeAfterCm: null,
+      maeBeforeCm: maeBefore,
+      thresholdCm,
+      verdict: 'PENDING',
+      reason: 'No worker-reported tuned MAE yet. Run M1b with tape measurements (< 2.0 cm required).',
+    };
+  }
+
+  const workerRejected =
+    summary?.passes_m1b_gate === false ||
+    summary?.verdict === 'FAIL' ||
+    summary?.go_no_go === 'NO-GO' ||
+    artifacts?.hard_gate_verdict === 'FAIL' ||
+    artifacts?.go_no_go === 'NO-GO';
+
+  const passesNumeric = maeAfter < thresholdCm && !workerRejected;
+
+  if (passesNumeric) {
+    return {
+      badge: 'GO',
+      canConfirmPass: true,
+      hasReportedMae: true,
+      maeAfterCm: maeAfter,
+      maeBeforeCm: maeBefore,
+      thresholdCm,
+      verdict: 'PASS',
+      reason: `Worker reported tuned MAE ${maeAfter.toFixed(2)} cm (< ${thresholdCm.toFixed(1)} cm) — GO to Confirm PASS.`,
+    };
+  }
+
+  return {
+    badge: 'NO-GO',
+    canConfirmPass: false,
+    hasReportedMae: true,
+    maeAfterCm: maeAfter,
+    maeBeforeCm: maeBefore,
+    thresholdCm,
+    verdict: 'FAIL',
+    reason: `NO-GO: Worker reported tuned MAE ${maeAfter.toFixed(2)} cm (must be < ${thresholdCm.toFixed(1)} cm). Confirm PASS is blocked.`,
+  };
+}
+
+export interface M1SubjectProgress {
+  subjectId: string;
+  hasCapture: boolean;
+  hasTunedResult: boolean;
+  latestJob: SpikeJobRow | null;
+  latestTunedJob: SpikeJobRow | null;
+  maeBeforeCm: number | null;
+  maeAfterCm: number | null;
+  status: 'GO' | 'NO-GO' | 'CAPTURED' | 'RUNNING' | 'EMPTY';
+  latestMeasurements: TapeMeasurements | null;
+}
+
+export function summarizeM1Subjects(
+  jobs: readonly SpikeJobRow[],
+  subjectIds: readonly string[] = M1_TEST_SUBJECTS
+): M1SubjectProgress[] {
+  return subjectIds.map((subjectId) => {
+    const subjectJobs = jobs.filter((j) => j.subject_id === subjectId);
+    const latestJob = subjectJobs[0] ?? null;
+    const latestTunedJob =
+      subjectJobs.find(
+        (j) =>
+          j.status === 'complete' &&
+          typeof j.artifact_urls?.measurements_summary?.mae_after_cm === 'number'
+      ) ?? null;
+    const latestMeasurements =
+      subjectJobs.find(
+        (j) =>
+          j.measurements &&
+          (j.measurements.chest_cm || j.measurements.waist_cm || j.measurements.hips_cm)
+      )?.measurements ?? null;
+
+    const hasCapture = subjectJobs.some(
+      (j) => j.status === 'complete' && (j.gate === 'M1a' || j.gate === 'M1b' || Boolean(j.photo_url))
+    );
+    const isRunning = subjectJobs.some((j) => j.status === 'pending' || j.status === 'running');
+
+    if (latestTunedJob) {
+      const evalRes = evaluateM1bHardGate({ job: latestTunedJob });
+      return {
+        subjectId,
+        hasCapture: true,
+        hasTunedResult: true,
+        latestJob,
+        latestTunedJob,
+        maeBeforeCm: evalRes.maeBeforeCm,
+        maeAfterCm: evalRes.maeAfterCm,
+        status: evalRes.canConfirmPass ? 'GO' : 'NO-GO',
+        latestMeasurements,
+      };
+    }
+
+    if (isRunning) {
+      return {
+        subjectId,
+        hasCapture,
+        hasTunedResult: false,
+        latestJob,
+        latestTunedJob: null,
+        maeBeforeCm: null,
+        maeAfterCm: null,
+        status: 'RUNNING',
+        latestMeasurements,
+      };
+    }
+
+    return {
+      subjectId,
+      hasCapture,
+      hasTunedResult: false,
+      latestJob,
+      latestTunedJob: null,
+      maeBeforeCm: null,
+      maeAfterCm: null,
+      status: hasCapture ? 'CAPTURED' : 'EMPTY',
+      latestMeasurements,
+    };
+  });
 }
