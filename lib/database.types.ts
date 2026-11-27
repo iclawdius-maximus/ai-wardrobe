@@ -13,6 +13,7 @@ export type Garment = {
   user_id: string;
   image_url: string;
   segmented_url: string | null;
+  segmentation_status?: 'not_started' | 'processing' | 'complete' | 'failed';
   brand: string | null;
   nickname: string | null;
   type: 'top' | 'bottom' | 'dress' | 'outerwear' | 'shoes' | 'accessory';

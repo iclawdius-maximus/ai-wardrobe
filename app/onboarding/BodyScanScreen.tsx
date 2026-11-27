@@ -63,7 +63,6 @@ export default function BodyScanScreen() {
       setIsRecording(true);
       const video = await cameraRef.current.recordAsync({
         maxDuration: 30,
-        quality: '720p',
       });
       if (video?.uri) {
         setVideoUri(video.uri);

@@ -7,7 +7,7 @@ describe('Segmentation Service Unit Tests', () => {
 
   describe('SegmentationService', () => {
     it('should be instantiable', () => {
-      const segmentationService = new SegmentationService();
+      const segmentationService = SegmentationService.getInstance();
       expect(segmentationService).toBeDefined();
     });
   });

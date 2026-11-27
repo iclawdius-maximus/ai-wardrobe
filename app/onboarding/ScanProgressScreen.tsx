@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/authContext';
 import { useNavigation } from '@react-navigation/native';
 
-export default function ScanProgressScreen() {
+export default function ScanProgressScreen(_props?: { route?: unknown }) {
   const [status, setStatus] = useState<string>('uploading');
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState('Uploading your scan...');
