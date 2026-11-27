@@ -1,0 +1,446 @@
+"""Shared utilities for the AI Wardrobe feasibility spike (M0-M5).
+
+Provides:
+- Google Drive mount & persistent weight-cache setup for Colab
+- Idempotent, atomic checkpointing across ephemeral Colab sessions
+- Wall-clock & L4-class GPU cost instrumentation for SPIKE-REPORT.md
+- Deterministic seeding & SHA-256 hashing (M3b hard gate)
+- Headless matplotlib-based 3D mesh & overlay rendering (no EGL crashes)
+- Exports manifest updater consumed by the dev-only SpikeGateScreen
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import random
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+DEFAULT_DRIVE_CACHE = "/content/drive/MyDrive/ai-wardrobe-spike-cache"
+DEFAULT_EXPORTS_DIR = Path(__file__).resolve().parent / "exports"
+L4_HOURLY_USD = 0.80  # Reference Colab/RunPod L4-class rate (~$0.01 per 45s)
+
+
+def is_colab() -> bool:
+    """Return True when running inside a Google Colab runtime."""
+    try:
+        import google.colab  # type: ignore # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def ensure_drive_cache(
+    cache_dir: Optional[str] = None,
+    mount_if_colab: bool = True,
+) -> Path:
+    """Mount Google Drive (when in Colab) and point ML cache env vars at it.
+
+    Caching SAM 3D Body and Anny weights on Drive avoids ~66s cold downloads
+    per ephemeral Colab session (see MVP-PLAN.md Colab Operating Rules).
+    """
+    if is_colab() and mount_if_colab:
+        drive_root = Path("/content/drive")
+        if not (drive_root / "MyDrive").exists():
+            from google.colab import drive  # type: ignore
+
+            drive.mount(str(drive_root), force_remount=False)
+        target = Path(cache_dir or DEFAULT_DRIVE_CACHE)
+    else:
+        target = Path(
+            cache_dir
+            or os.environ.get("SPIKE_CACHE_DIR")
+            or (Path(__file__).resolve().parent / ".cache")
+        )
+
+    hf_dir = target / "huggingface"
+    torch_dir = target / "torch"
+    weights_dir = target / "weights"
+    for d in (target, hf_dir, torch_dir, weights_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    os.environ.setdefault("HF_HOME", str(hf_dir))
+    os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(hf_dir / "hub"))
+    os.environ.setdefault("TORCH_HOME", str(torch_dir))
+    os.environ.setdefault("SPIKE_WEIGHTS_DIR", str(weights_dir))
+    return target
+
+
+def set_deterministic(seed: int = 42) -> None:
+    """Lock down RNG seeds and PyTorch determinism flags (critical for M3b)."""
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    random.seed(seed)
+    np.random.seed(seed)
+    try:
+        import torch
+
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True, warn_only=True)
+    except ImportError:
+        pass
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def hash_inputs(payload: Dict[str, Any]) -> str:
+    canonical = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return sha256_bytes(canonical)[:16]
+
+
+def atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+class CheckpointManager:
+    """Idempotent, atomic JSON checkpoint store for ephemeral Colab sessions."""
+
+    def __init__(self, checkpoint_dir: Path):
+        self.checkpoint_dir = Path(checkpoint_dir)
+        self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+    def _ckpt_path(self, stage_id: str) -> Path:
+        safe = stage_id.replace("/", "_").replace(" ", "_")
+        return self.checkpoint_dir / f"{safe}.ckpt.json"
+
+    def is_done(
+        self,
+        stage_id: str,
+        input_hash: str,
+        required_files: Sequence[Path] = (),
+    ) -> bool:
+        ckpt_file = self._ckpt_path(stage_id)
+        if not ckpt_file.exists():
+            return False
+        try:
+            with open(ckpt_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return False
+        if data.get("status") != "complete" or data.get("input_hash") != input_hash:
+            return False
+        return all(Path(p).exists() for p in required_files)
+
+    def load(self, stage_id: str) -> Optional[Dict[str, Any]]:
+        ckpt_file = self._ckpt_path(stage_id)
+        if not ckpt_file.exists():
+            return None
+        with open(ckpt_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def save(
+        self,
+        stage_id: str,
+        input_hash: str,
+        outputs: Dict[str, Any],
+        metrics: Optional[Dict[str, Any]] = None,
+    ) -> Path:
+        ckpt_file = self._ckpt_path(stage_id)
+        payload = {
+            "stage_id": stage_id,
+            "status": "complete",
+            "input_hash": input_hash,
+            "completed_at": datetime.now(timezone.utc).isoformat(),
+            "outputs": outputs,
+            "metrics": metrics or {},
+        }
+        atomic_write_json(ckpt_file, payload)
+        return ckpt_file
+
+
+@dataclass
+class StageTimer:
+    """Context manager measuring wall-clock duration and estimated GPU cost."""
+
+    stage_name: str
+    gpu_hourly_usd: float = L4_HOURLY_USD
+    elapsed_sec: float = 0.0
+    estimated_cost_usd: float = 0.0
+    _start: float = field(default=0.0, init=False, repr=False)
+
+    def __enter__(self) -> "StageTimer":
+        self._start = time.perf_counter()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.elapsed_sec = time.perf_counter() - self._start
+        self.estimated_cost_usd = (self.elapsed_sec / 3600.0) * self.gpu_hourly_usd
+        print(
+            f"[{self.stage_name}] elapsed={self.elapsed_sec:.2f}s "
+            f"est_cost=${self.estimated_cost_usd:.5f} (@ ${self.gpu_hourly_usd:.2f}/hr)"
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "stage": self.stage_name,
+            "elapsed_sec": round(self.elapsed_sec, 3),
+            "estimated_cost_usd": round(self.estimated_cost_usd, 6),
+        }
+
+
+def update_exports_manifest(
+    gate_id: str,
+    status: str,
+    summary: str,
+    artifacts: Optional[Dict[str, str]] = None,
+    metrics: Optional[Dict[str, Any]] = None,
+    exports_dir: Path = DEFAULT_EXPORTS_DIR,
+) -> Path:
+    """Update spike/exports/manifest.json with the latest gate run result."""
+    exports_dir = Path(exports_dir)
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = exports_dir / "manifest.json"
+    if manifest_path.exists():
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+    else:
+        manifest = {"schema_version": 1, "updated_at": None, "gates": {}}
+
+    rel_artifacts: Dict[str, str] = {}
+    for key, raw_path in (artifacts or {}).items():
+        p = Path(raw_path)
+        try:
+            rel_artifacts[key] = str(p.resolve().relative_to(exports_dir.resolve()))
+        except ValueError:
+            rel_artifacts[key] = str(raw_path)
+
+    manifest["updated_at"] = datetime.now(timezone.utc).isoformat()
+    manifest.setdefault("gates", {})[gate_id] = {
+        "gate_id": gate_id,
+        "status": status,
+        "summary": summary,
+        "updated_at": manifest["updated_at"],
+        "artifacts": rel_artifacts,
+        "metrics": metrics or {},
+    }
+    atomic_write_json(manifest_path, manifest)
+    return manifest_path
+
+
+def create_synthetic_body_mesh(
+    height_m: float = 1.74,
+    chest_cm: float = 96.0,
+    waist_cm: float = 80.0,
+    hips_cm: float = 98.0,
+    n_rings: int = 48,
+    n_radial: int = 36,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Generate a clean parametric human torso+head+legs mannequin mesh.
+
+    Used ONLY when explicitly requested via --synthetic for local smoke testing
+    without Colab GPU model weights. Units: meters, Y-up, feet at y=0.
+    """
+    # Convert target circumferences (cm) to elliptical semi-axes (m)
+    # Ramanujan approx for ellipse with aspect ratio a/b = 1.32 (wider in X than Z)
+    def circ_to_radii(circ_cm: float, aspect: float = 1.32) -> Tuple[float, float]:
+        circ_m = circ_cm / 100.0
+        # C ≈ pi * (3(a+b) - sqrt((3a+b)(a+3b))) with a = aspect * b
+        k = np.pi * (3.0 * (aspect + 1.0) - np.sqrt((3.0 * aspect + 1.0) * (aspect + 3.0)))
+        rz = circ_m / k
+        rx = rz * aspect
+        return float(rx), float(rz)
+
+    chest_rx, chest_rz = circ_to_radii(chest_cm, 1.34)
+    waist_rx, waist_rz = circ_to_radii(waist_cm, 1.28)
+    hips_rx, hips_rz = circ_to_radii(hips_cm, 1.30)
+
+    # Normalized height profile (0 = ankle/floor, 1 = top of head)
+    profile_y = np.array([0.00, 0.05, 0.25, 0.45, 0.52, 0.62, 0.74, 0.82, 0.86, 0.93, 1.00])
+    profile_rx = np.array([
+        0.06, 0.08, 0.11, hips_rx * 0.88, hips_rx, waist_rx, chest_rx, chest_rx * 1.06, 0.06, 0.085, 0.015
+    ])
+    profile_rz = np.array([
+        0.05, 0.07, 0.09, hips_rz * 0.85, hips_rz, waist_rz, chest_rz, chest_rz * 0.82, 0.055, 0.095, 0.015
+    ])
+
+    ys = np.linspace(0.0, height_m, n_rings)
+    y_norm = ys / height_m
+    rxs = np.interp(y_norm, profile_y, profile_rx)
+    rzs = np.interp(y_norm, profile_y, profile_rz)
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_radial, endpoint=False)
+
+    verts: List[List[float]] = []
+    for y, rx, rz in zip(ys, rxs, rzs):
+        for th in thetas:
+            verts.append([float(rx * np.cos(th)), float(y), float(rz * np.sin(th))])
+
+    faces: List[List[int]] = []
+    for r in range(n_rings - 1):
+        for c in range(n_radial):
+            c_next = (c + 1) % n_radial
+            i0 = r * n_radial + c
+            i1 = r * n_radial + c_next
+            i2 = (r + 1) * n_radial + c
+            i3 = (r + 1) * n_radial + c_next
+            faces.append([i0, i1, i3])
+            faces.append([i0, i3, i2])
+
+    return np.asarray(verts, dtype=np.float32), np.asarray(faces, dtype=np.int32)
+
+
+def export_glb(
+    meshes: Sequence[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]],
+    out_path: Path,
+) -> Path:
+    """Export one or more named (vertices, faces, rgba) meshes to a single GLB."""
+    import trimesh
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    scene = trimesh.Scene()
+    for name, verts, faces, rgba in meshes:
+        mesh = trimesh.Trimesh(vertices=np.asarray(verts), faces=np.asarray(faces), process=False)
+        color = np.asarray(rgba, dtype=np.uint8)
+        mesh.visual.vertex_colors = np.tile(color, (len(mesh.vertices), 1))
+        scene.add_geometry(mesh, node_name=name, geom_name=name)
+    data = scene.export(file_type="glb")
+    with open(out_path, "wb") as f:
+        f.write(data)
+    return out_path
+
+
+def render_mesh_panels(
+    panels: Sequence[Dict[str, Any]],
+    out_path: Path,
+    suptitle: str = "",
+    figsize: Optional[Tuple[float, float]] = None,
+    dpi: int = 120,
+) -> Path:
+    """Deterministically render 1..N panels of 3D meshes (+ optional ring overlays).
+
+    Uses matplotlib Agg backend with fixed camera elevation/azimuth and sorted
+    Poly3DCollection depth ordering so outputs are 100% deterministic across runs
+    without requiring EGL/OpenGL drivers.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    n = len(panels)
+    if figsize is None:
+        figsize = (4.5 * n, 5.5)
+
+    fig = plt.figure(figsize=figsize, dpi=dpi, facecolor="#111318")
+    if suptitle:
+        fig.suptitle(suptitle, color="#F3F4F6", fontsize=12, fontweight="bold", y=0.98)
+
+    for idx, panel in enumerate(panels):
+        ax = fig.add_subplot(1, n, idx + 1, projection="3d", facecolor="#111318")
+        ax.set_title(panel.get("title", ""), color="#E5E7EB", fontsize=10, pad=8)
+
+        all_pts = []
+        for mesh_spec in panel.get("meshes", []):
+            verts = np.asarray(mesh_spec["vertices"], dtype=np.float64)
+            faces = np.asarray(mesh_spec["faces"], dtype=np.int64)
+            color = mesh_spec.get("color", "#D6C5B3")
+            alpha = float(mesh_spec.get("alpha", 1.0))
+
+            # Downsample faces deterministically if mesh is very dense (>8k faces)
+            max_faces = int(mesh_spec.get("max_faces", 4000))
+            if len(faces) > max_faces:
+                step = max(1, len(faces) // max_faces)
+                faces = faces[::step]
+
+            # Map Y-up (x, y, z) to matplotlib Z-up (x, z, y) for upright display
+            tris = verts[faces]
+            tris_mpl = tris[:, :, [0, 2, 1]]
+
+            # Deterministic Lambert shading from fixed directional key light
+            v0, v1, v2 = tris_mpl[:, 0], tris_mpl[:, 1], tris_mpl[:, 2]
+            normals = np.cross(v1 - v0, v2 - v0)
+            norms = np.linalg.norm(normals, axis=1, keepdims=True) + 1e-8
+            normals = normals / norms
+            light_dir = np.array([0.35, -0.75, 0.55], dtype=np.float64)
+            light_dir /= np.linalg.norm(light_dir)
+            shade = np.clip(0.35 + 0.65 * np.abs(normals @ light_dir), 0.2, 1.0)
+
+            base_rgb = np.array(matplotlib.colors.to_rgb(color), dtype=np.float64)
+            face_colors = np.zeros((len(faces), 4), dtype=np.float64)
+            face_colors[:, :3] = np.clip(base_rgb[None, :] * shade[:, None], 0.0, 1.0)
+            face_colors[:, 3] = alpha
+
+            poly = Poly3DCollection(
+                tris_mpl,
+                facecolors=face_colors,
+                edgecolors="none",
+                linewidths=0.0,
+            )
+            ax.add_collection3d(poly)
+            all_pts.append(verts[:, [0, 2, 1]])
+
+        for ring in panel.get("rings", []):
+            pts = np.asarray(ring["points"], dtype=np.float64)
+            if len(pts) >= 2:
+                pts_mpl = pts[:, [0, 2, 1]]
+                ax.plot(
+                    pts_mpl[:, 0],
+                    pts_mpl[:, 1],
+                    pts_mpl[:, 2],
+                    color=ring.get("color", "#22D3EE"),
+                    linewidth=2.4,
+                    label=ring.get("label"),
+                )
+
+        if all_pts:
+            stacked = np.vstack(all_pts)
+            mins = stacked.min(axis=0)
+            maxs = stacked.max(axis=0)
+            center = 0.5 * (mins + maxs)
+            span = float(max(maxs - mins)) * 0.55
+            ax.set_xlim(center[0] - span, center[0] + span)
+            ax.set_ylim(center[1] - span, center[1] + span)
+            ax.set_zlim(center[2] - span, center[2] + span)
+
+        elev = float(panel.get("elev", 10.0))
+        azim = float(panel.get("azim", -90.0))
+        ax.view_init(elev=elev, azim=azim)
+        ax.set_axis_off()
+        if panel.get("rings"):
+            ax.legend(
+                loc="lower center",
+                fontsize=7.5,
+                facecolor="#1F2430",
+                edgecolor="#374151",
+                labelcolor="#F9FAFB",
+            )
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.subplots_adjust(left=0.02, right=0.98, top=0.90, bottom=0.02, wspace=0.05)
+    # Fix PNG metadata timestamp so repeated renders are byte-identical
+    fig.savefig(
+        out_path,
+        dpi=dpi,
+        facecolor=fig.get_facecolor(),
+        metadata={"Software": "ai-wardrobe-spike-deterministic"},
+    )
+    plt.close(fig)
+    return out_path

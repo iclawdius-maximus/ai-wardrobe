@@ -41,3 +41,7 @@ yarn-error.*
 /android
 *.pyc
 __pycache__/
+
+# Feasibility spike ephemeral checkpoints & local weight cache (keep spike/exports/)
+spike/runs/
+spike/.cache/

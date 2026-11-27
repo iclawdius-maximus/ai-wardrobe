@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "updated_at": null,
+  "notes": "Populated automatically by spike/m0_reconstruct.py .. spike/m3_compose.py. Read by app/dev/SpikeGateScreen.tsx in __DEV__.",
+  "gates": {}
+}

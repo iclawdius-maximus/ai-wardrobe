@@ -1,0 +1,523 @@
+"""Gate M0c & M1b (HARD GO/NO-GO): clad-body ISO 8559-1 extraction + measurement tuning.
+
+Wraps `datar-psa/clad-body` to extract ISO 8559-1 circumferences (chest, waist,
+hips) on an Anny body mesh and optimizes Anny's semantic parameters + local
+blendshapes so the avatar matches real tape measurements within the M1b hard
+gate: MAE < 2.0 cm.
+
+Usage (M0c untuned extraction):
+    python spike/m0_measurements.py --anny-dir spike/runs/public_test --subject-id public_test
+
+Usage (M1b measurement tuning against tape ground truth):
+    python spike/m0_measurements.py --anny-dir spike/runs/subject_01 --subject-id subject_01 \
+        --target-chest 96.5 --target-waist 81.0 --target-hips 98.5
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from common import (
+    DEFAULT_EXPORTS_DIR,
+    CheckpointManager,
+    StageTimer,
+    atomic_write_json,
+    create_synthetic_body_mesh,
+    ensure_drive_cache,
+    export_glb,
+    hash_inputs,
+    render_mesh_panels,
+    set_deterministic,
+    update_exports_manifest,
+)
+
+# Relative vertical landmark levels (fraction of total height, Y-up) for
+# fallback cross-sectional extraction when clad-body is unavailable locally.
+LANDMARK_HEIGHT_RATIOS = {
+    "chest_cm": 0.74,
+    "waist_cm": 0.62,
+    "hips_cm": 0.52,
+}
+
+M1B_HARD_GATE_MAE_CM = 2.0
+
+
+def _convex_hull_perimeter_2d(pts_xz: np.ndarray) -> Tuple[float, np.ndarray]:
+    """Compute 2D convex hull perimeter (meters) and ordered hull loop (X, Z)."""
+    if len(pts_xz) < 3:
+        return 0.0, pts_xz
+
+    # Andrew's monotone chain (deterministic, zero external deps)
+    pts = np.unique(np.round(pts_xz, 6), axis=0)
+    if len(pts) < 3:
+        return 0.0, pts
+    order = np.lexsort((pts[:, 1], pts[:, 0]))
+    pts = pts[order]
+
+    def cross(o: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+        return float((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]))
+
+    lower: List[np.ndarray] = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+
+    upper: List[np.ndarray] = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+
+    hull = np.array(lower[:-1] + upper[:-1], dtype=np.float64)
+    closed = np.vstack([hull, hull[0]])
+    diffs = np.diff(closed, axis=0)
+    perim = float(np.sum(np.linalg.norm(diffs, axis=1)))
+    return perim, closed
+
+
+def extract_iso8559_measurements(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    prefer_clad_body: bool = True,
+) -> Dict[str, Any]:
+    """Extract ISO 8559-1 circumferences using clad-body (or cross-section fallback)."""
+    y_min = float(vertices[:, 1].min())
+    y_max = float(vertices[:, 1].max())
+    height_m = max(0.5, y_max - y_min)
+
+    if prefer_clad_body:
+        try:
+            import clad_body  # type: ignore
+
+            # clad-body provides ISO 8559-1 measurement extraction for Anny meshes
+            if hasattr(clad_body, "measure_anny"):
+                raw = clad_body.measure_anny(vertices)
+                measurements = {
+                    "height_cm": round(float(raw.get("stature", height_m * 100.0)), 2),
+                    "chest_cm": round(float(raw["chest_girth"]), 2),
+                    "waist_cm": round(float(raw["waist_girth"]), 2),
+                    "hips_cm": round(float(raw["hip_girth"]), 2),
+                }
+                return {
+                    "measurements": measurements,
+                    "rings": _compute_visual_rings(vertices, y_min, height_m, measurements),
+                    "backend": "clad-body",
+                }
+        except Exception as exc:
+            print(f"[m0c] clad-body unavailable or incompatible ({exc}); using ISO-band fallback.")
+
+    measurements: Dict[str, float] = {"height_cm": round(height_m * 100.0, 2)}
+    rings: List[Dict[str, Any]] = []
+    colors = {"chest_cm": "#38BDF8", "waist_cm": "#FACC15", "hips_cm": "#F472B6"}
+
+    for key, ratio in LANDMARK_HEIGHT_RATIOS.items():
+        y_level = y_min + ratio * height_m
+        band_half = 0.025 * height_m
+        mask = np.abs(vertices[:, 1] - y_level) <= band_half
+        slice_pts = vertices[mask]
+        if len(slice_pts) < 6:
+            # Expand band slightly if sparse
+            mask = np.abs(vertices[:, 1] - y_level) <= band_half * 2.5
+            slice_pts = vertices[mask]
+
+        perim_m, hull_xz = _convex_hull_perimeter_2d(slice_pts[:, [0, 2]])
+        circ_cm = round(perim_m * 100.0, 2)
+        measurements[key] = circ_cm
+
+        ring_pts = np.column_stack([hull_xz[:, 0], np.full(len(hull_xz), y_level), hull_xz[:, 1]])
+        label = f"{key.replace('_cm', '').title()}: {circ_cm:.1f} cm"
+        rings.append({"name": key, "points": ring_pts, "color": colors[key], "label": label})
+
+    return {
+        "measurements": measurements,
+        "rings": rings,
+        "backend": "iso8559-slice-fallback",
+    }
+
+
+def _compute_visual_rings(
+    vertices: np.ndarray,
+    y_min: float,
+    height_m: float,
+    measurements: Dict[str, float],
+) -> List[Dict[str, Any]]:
+    colors = {"chest_cm": "#38BDF8", "waist_cm": "#FACC15", "hips_cm": "#F472B6"}
+    rings = []
+    for key, ratio in LANDMARK_HEIGHT_RATIOS.items():
+        y_level = y_min + ratio * height_m
+        mask = np.abs(vertices[:, 1] - y_level) <= 0.03 * height_m
+        slice_pts = vertices[mask]
+        _, hull_xz = _convex_hull_perimeter_2d(slice_pts[:, [0, 2]])
+        ring_pts = np.column_stack([hull_xz[:, 0], np.full(len(hull_xz), y_level), hull_xz[:, 1]])
+        rings.append({
+            "name": key,
+            "points": ring_pts,
+            "color": colors[key],
+            "label": f"{key.replace('_cm', '').title()}: {measurements[key]:.1f} cm",
+        })
+    return rings
+
+
+def compute_mae_table(
+    predicted: Dict[str, float],
+    targets: Dict[str, float],
+) -> Dict[str, Any]:
+    rows = []
+    abs_errors = []
+    for key in ("chest_cm", "waist_cm", "hips_cm"):
+        if key not in targets or targets[key] is None:
+            continue
+        pred = float(predicted[key])
+        tgt = float(targets[key])
+        err = pred - tgt
+        abs_errors.append(abs(err))
+        rows.append({
+            "metric": key,
+            "predicted_cm": round(pred, 2),
+            "tape_cm": round(tgt, 2),
+            "signed_error_cm": round(err, 2),
+            "abs_error_cm": round(abs(err), 2),
+        })
+    mae = float(np.mean(abs_errors)) if abs_errors else 0.0
+    return {
+        "rows": rows,
+        "mae_cm": round(mae, 3),
+        "passes_hard_gate_lt_2cm": mae < M1B_HARD_GATE_MAE_CM,
+    }
+
+
+def tune_anny_to_measurements(
+    anny_vertices: np.ndarray,
+    anny_faces: np.ndarray,
+    anny_params: Dict[str, Any],
+    targets: Dict[str, float],
+    max_iters: int = 40,
+    synthetic: bool = False,
+) -> Dict[str, Any]:
+    """Optimize Anny semantic params & local blendshapes toward tape targets.
+
+    In Colab with `anny` + `clad-body` installed, uses PyTorch autograd through
+    Anny's differentiable mesh forward pass. In local/fallback mode, applies a
+    smooth localized radial deformation (mirroring Anny's chest/waist/hips
+    local blendshapes) and updates semantic weight/height/local delta params so
+    the tuning loop, error table, and overlay visuals can be validated end-to-end.
+    """
+    semantic = dict(anny_params.get("semantic_params", {}))
+    local_deltas = dict(anny_params.get("local_blendshapes", {}))
+
+    if not synthetic:
+        try:
+            import anny  # type: ignore
+            import torch
+
+            # Full differentiable PyTorch tuning path when Naver Anny is installed
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            model = anny.Anny(local_changes="default").to(device=device, dtype=torch.float32)
+            labels = list(getattr(model, "phenotype_labels", list(semantic.keys())))
+            init_vals = [float(np.clip(semantic.get(k, 0.5), 0.02, 0.98)) for k in labels]
+            init_logits = torch.logit(torch.tensor(init_vals, dtype=torch.float32, device=device))
+            pheno_logits = torch.nn.Parameter(init_logits)
+            pose_eye = torch.eye(4, device=device)[None, None].repeat(1, model.bone_count, 1, 1)
+
+            opt = torch.optim.Adam([pheno_logits], lr=0.04)
+            best_verts = anny_vertices
+            for _ in range(max_iters):
+                opt.zero_grad()
+                probs = torch.sigmoid(pheno_logits)
+                pheno_kwargs = {k: probs[i : i + 1] for i, k in enumerate(labels)}
+                out = model(pose_parameters=pose_eye, phenotype_kwargs=pheno_kwargs)
+                verts_t = out["vertices"].squeeze(0)
+                y_min = verts_t[:, 1].min()
+                y_span = (verts_t[:, 1].max() - y_min).clamp(min=0.5)
+
+                # Differentiable perimeter surrogate around chest/waist/hips bands
+                loss = torch.tensor(0.0, device=device)
+                for key, ratio in LANDMARK_HEIGHT_RATIOS.items():
+                    if key not in targets or targets[key] is None:
+                        continue
+                    y_lvl = y_min + ratio * y_span
+                    weights = torch.exp(-0.5 * ((verts_t[:, 1] - y_lvl) / (0.02 * y_span)) ** 2)
+                    weights = weights / (weights.sum() + 1e-8)
+                    xz = verts_t[:, [0, 2]]
+                    center_xz = (weights[:, None] * xz).sum(dim=0, keepdim=True)
+                    mean_r = (weights * torch.norm(xz - center_xz, dim=1)).sum()
+                    approx_circ_cm = 2.0 * np.pi * mean_r * 100.0
+                    loss = loss + (approx_circ_cm - float(targets[key])) ** 2
+
+                # Regularize stay-close to initial photo reconstruction
+                loss = loss + 0.25 * (pheno_logits - init_logits.detach()).pow(2).sum()
+                loss.backward()
+                opt.step()
+                best_verts = verts_t.detach().cpu().numpy().astype(np.float32)
+
+            with torch.no_grad():
+                probs = torch.sigmoid(pheno_logits).cpu().numpy()
+                for i, k in enumerate(labels):
+                    semantic[k] = round(float(probs[i]), 4)
+            best_verts[:, 1] -= float(best_verts[:, 1].min())
+            return {
+                "vertices": best_verts,
+                "faces": np.asarray(model.faces, dtype=np.int32),
+                "semantic_params": semantic,
+                "local_blendshapes": local_deltas,
+                "tuning_backend": "anny-autograd-adam",
+            }
+        except ImportError:
+            pass
+
+    # Smooth region-weighted radial blendshape optimization (deterministic fallback)
+    verts = anny_vertices.astype(np.float64).copy()
+    y_min = float(verts[:, 1].min())
+    y_span = max(0.5, float(verts[:, 1].max()) - y_min)
+
+    if targets.get("height_cm"):
+        target_h = float(targets["height_cm"]) / 100.0
+        scale_y = target_h / y_span
+        verts[:, 1] = y_min + (verts[:, 1] - y_min) * scale_y
+        y_span = target_h
+        semantic["height"] = round(float(np.clip((target_h - 1.45) / 0.60, 0.0, 1.0)), 4)
+
+    sigma = 0.065 * y_span
+    for _ in range(max_iters):
+        cur = extract_iso8559_measurements(verts.astype(np.float32), anny_faces, prefer_clad_body=False)
+        meas = cur["measurements"]
+        max_err = 0.0
+        for key, ratio in LANDMARK_HEIGHT_RATIOS.items():
+            if key not in targets or targets[key] is None:
+                continue
+            err_cm = float(targets[key]) - float(meas[key])
+            max_err = max(max_err, abs(err_cm))
+            if abs(err_cm) < 0.08:
+                continue
+            ratio_step = np.clip(1.0 + 0.55 * (err_cm / max(meas[key], 30.0)), 0.94, 1.06)
+            y_center = y_min + ratio * y_span
+            w = np.exp(-0.5 * ((verts[:, 1] - y_center) / sigma) ** 2)
+            band_scale = 1.0 + w * (ratio_step - 1.0)
+            verts[:, 0] *= band_scale
+            verts[:, 2] *= band_scale
+            delta_key = f"{key.replace('_cm', '')}_circumference"
+            local_deltas[delta_key] = round(float(local_deltas.get(delta_key, 0.0)) + float(ratio_step - 1.0), 4)
+        if max_err < 0.15:
+            break
+
+    return {
+        "vertices": verts.astype(np.float32),
+        "faces": anny_faces,
+        "semantic_params": semantic,
+        "local_blendshapes": local_deltas,
+        "tuning_backend": "local-blendshape-coord-opt",
+    }
+
+
+def run_measurements_and_tuning(
+    anny_dir: Path,
+    subject_id: str,
+    targets: Optional[Dict[str, float]] = None,
+    synthetic: bool = False,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """Run M0c extraction and (when targets provided) M1b measurement tuning."""
+    set_deterministic(42)
+    anny_npz = anny_dir / "anny_mesh.npz"
+    anny_params_path = anny_dir / "anny_params.json"
+    if not anny_npz.exists():
+        raise FileNotFoundError(f"M0b mesh not found: {anny_npz}. Run spike/m0_mhr_to_anny.py first.")
+
+    ckpt = CheckpointManager(anny_dir / "checkpoints")
+    m0c_img = DEFAULT_EXPORTS_DIR / f"m0c_measurements_{subject_id}.png"
+    m1b_img = DEFAULT_EXPORTS_DIR / f"m1b_tuning_overlay_{subject_id}.png"
+    tuned_glb = anny_dir / "anny_tuned.glb"
+    tuned_npz = anny_dir / "anny_tuned.npz"
+    tuned_params_path = anny_dir / "anny_tuned_params.json"
+    report_path = DEFAULT_EXPORTS_DIR / f"m1b_accuracy_{subject_id}.json"
+
+    has_targets = bool(targets and any(v is not None for v in targets.values()))
+    input_sig = hash_inputs({
+        "subject_id": subject_id,
+        "anny_npz": str(anny_npz.resolve()),
+        "targets": targets,
+        "synthetic": synthetic,
+    })
+    required = [m0c_img] + ([m1b_img, tuned_glb, report_path] if has_targets else [])
+    if not force and ckpt.is_done("m0c_m1b_measurements", input_sig, required):
+        print(f"[m0c/m1b:{subject_id}] Checkpoint hit — skipping.")
+        return ckpt.load("m0c_m1b_measurements") or {}
+
+    mesh_data = np.load(anny_npz)
+    verts = np.asarray(mesh_data["vertices"], dtype=np.float32)
+    faces = np.asarray(mesh_data["faces"], dtype=np.int32)
+    anny_params = json.loads(anny_params_path.read_text()) if anny_params_path.exists() else {}
+
+    with StageTimer(f"m0c_m1b:{subject_id}") as timer:
+        before = extract_iso8559_measurements(verts, faces, prefer_clad_body=not synthetic)
+        render_mesh_panels(
+            [
+                {
+                    "title": f"Untuned Anny ({before['backend']})",
+                    "meshes": [{"vertices": verts, "faces": faces, "color": "#CBD5E1", "alpha": 0.9}],
+                    "rings": before["rings"],
+                    "azim": -90.0,
+                },
+                {
+                    "title": "Side / 3-Quarter Bands",
+                    "meshes": [{"vertices": verts, "faces": faces, "color": "#CBD5E1", "alpha": 0.9}],
+                    "rings": before["rings"],
+                    "azim": -35.0,
+                },
+            ],
+            m0c_img,
+            suptitle=f"M0c — ISO 8559-1 Circumference Bands ({subject_id})",
+        )
+
+        update_exports_manifest(
+            gate_id="M0c",
+            status="synthetic_ok" if synthetic else "pass",
+            summary=(
+                f"{subject_id} untuned: chest={before['measurements']['chest_cm']}cm, "
+                f"waist={before['measurements']['waist_cm']}cm, hips={before['measurements']['hips_cm']}cm"
+            ),
+            artifacts={"preview_image": str(m0c_img)},
+            metrics={"measurements": before["measurements"], "backend": before["backend"]},
+        )
+
+        m1b_payload: Optional[Dict[str, Any]] = None
+        if has_targets and targets is not None:
+            before_eval = compute_mae_table(before["measurements"], targets)
+            tuned = tune_anny_to_measurements(
+                verts, faces, anny_params, targets, synthetic=synthetic
+            )
+            after = extract_iso8559_measurements(
+                tuned["vertices"], tuned["faces"], prefer_clad_body=not synthetic
+            )
+            after_eval = compute_mae_table(after["measurements"], targets)
+
+            np.savez_compressed(tuned_npz, vertices=tuned["vertices"], faces=tuned["faces"])
+            export_glb(
+                [("anny_tuned_body", tuned["vertices"], tuned["faces"], (208, 182, 160, 255))],
+                tuned_glb,
+            )
+            atomic_write_json(
+                tuned_params_path,
+                {
+                    "subject_id": subject_id,
+                    "semantic_params": tuned["semantic_params"],
+                    "local_blendshapes": tuned["local_blendshapes"],
+                    "measurements_before": before["measurements"],
+                    "measurements_after": after["measurements"],
+                    "targets": targets,
+                    "tuning_backend": tuned["tuning_backend"],
+                },
+            )
+            render_mesh_panels(
+                [
+                    {
+                        "title": f"Before Tuning (MAE {before_eval['mae_cm']:.2f} cm)",
+                        "meshes": [{"vertices": verts, "faces": faces, "color": "#94A3B8", "alpha": 0.85}],
+                        "rings": before["rings"],
+                        "azim": -90.0,
+                    },
+                    {
+                        "title": f"After Tuning (MAE {after_eval['mae_cm']:.2f} cm)",
+                        "meshes": [
+                            {"vertices": tuned["vertices"], "faces": tuned["faces"], "color": "#86EFAC", "alpha": 0.9}
+                        ],
+                        "rings": after["rings"],
+                        "azim": -90.0,
+                    },
+                ],
+                m1b_img,
+                suptitle=f"M1b — Measurement Tuning Overlay ({subject_id}) | Gate < 2.0 cm",
+            )
+
+            m1b_payload = {
+                "subject_id": subject_id,
+                "hard_gate_threshold_cm": M1B_HARD_GATE_MAE_CM,
+                "before_tuning": before_eval,
+                "after_tuning": after_eval,
+                "passed": after_eval["passes_hard_gate_lt_2cm"],
+                "tuning_backend": tuned["tuning_backend"],
+                "synthetic": synthetic,
+            }
+            atomic_write_json(report_path, m1b_payload)
+
+            gate_status = (
+                "synthetic_ok"
+                if (synthetic and m1b_payload["passed"])
+                else ("pass" if m1b_payload["passed"] else "fail")
+            )
+            update_exports_manifest(
+                gate_id="M1b",
+                status=gate_status,
+                summary=(
+                    f"{subject_id} MAE {before_eval['mae_cm']:.2f}cm -> {after_eval['mae_cm']:.2f}cm "
+                    f"(threshold < {M1B_HARD_GATE_MAE_CM:.1f}cm)"
+                ),
+                artifacts={
+                    "preview_image": str(m1b_img),
+                    "accuracy_report": str(report_path),
+                    "tuned_glb": str(tuned_glb),
+                },
+                metrics={
+                    "mae_before_cm": before_eval["mae_cm"],
+                    "mae_after_cm": after_eval["mae_cm"],
+                    "passed_hard_gate": m1b_payload["passed"],
+                    "rows_after": after_eval["rows"],
+                },
+            )
+
+    outputs = {
+        "m0c_preview_png": str(m0c_img),
+        "m1b_preview_png": str(m1b_img) if has_targets else None,
+        "tuned_glb": str(tuned_glb) if has_targets else None,
+        "accuracy_report_json": str(report_path) if has_targets else None,
+    }
+    metrics = {
+        **timer.to_dict(),
+        "untuned_measurements": before["measurements"],
+        "m1b": m1b_payload,
+    }
+    ckpt.save("m0c_m1b_measurements", input_sig, outputs, metrics)
+    return {"outputs": outputs, "metrics": metrics}
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Gate M0c & M1b: clad-body ISO 8559-1 extraction + tuning")
+    parser.add_argument("--anny-dir", type=Path, required=True, help="Directory containing anny_mesh.npz")
+    parser.add_argument("--subject-id", type=str, default="public_test")
+    parser.add_argument("--target-chest", type=float, default=None, help="Tape chest circumference (cm)")
+    parser.add_argument("--target-waist", type=float, default=None, help="Tape waist circumference (cm)")
+    parser.add_argument("--target-hips", type=float, default=None, help="Tape hips circumference (cm)")
+    parser.add_argument("--target-height", type=float, default=None, help="Tape height (cm)")
+    parser.add_argument("--cache-dir", type=str, default=None)
+    parser.add_argument("--synthetic", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    ensure_drive_cache(args.cache_dir)
+    targets = {
+        "chest_cm": args.target_chest,
+        "waist_cm": args.target_waist,
+        "hips_cm": args.target_hips,
+        "height_cm": args.target_height,
+    }
+    res = run_measurements_and_tuning(
+        anny_dir=args.anny_dir,
+        subject_id=args.subject_id,
+        targets={k: v for k, v in targets.items() if v is not None} or None,
+        synthetic=args.synthetic,
+        force=args.force,
+    )
+    print(json.dumps(res, indent=2))
+
+
+if __name__ == "__main__":
+    main()
