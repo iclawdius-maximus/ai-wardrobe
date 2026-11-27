@@ -798,4 +798,7 @@ Every try-on, save, and purchase event re-weights the routing → per-user preci
 **Gemini's stated blockers (all expected):** (1) M1 needs the 3-subject capture session (photos + tape); (2) real inference needs Colab GPU + HF creds for sam-3d-body/anny/clad-body weights; (3) M4 needs a native dev/preview build for expo-gl (new iPhone 18 now provisioned for it).
 **Colab first-run sequence (from Gemini's report):** open spike/m0_reconstruct.ipynb in Colab GPU (L4/A100) → Cell 1 nvidia-smi + Drive mount → Cell 2 clone spike/mvp-implementation + pip installs + HF login → upload public test photo → Cells 3–5 clear M0a→M0c visually → then subjects/measurements for M1b hard gate.
 
+## EAS iOS Preview Build — COMPLETE (17:50 EST)
+Build `dda1c923` finished in ~5 min (SDK 54, commit ae844d7 = spike/mvp-implementation incl. Gemini's AvatarScene + SpikeGateScreen). Built against the regenerated 8-device profile. IPA: https://expo.dev/artifacts/eas/H44-8EH7P4kZrVYkdwyOna9FRF-f13Mpt4ngT1VprwE.ipa — installable on all 8 registered devices incl. the iPhone 18. First launch on new device: Settings → General → VPN & Device Management → trust VoroTech.
+
 *This file is the running log for the 2026-11-27 session. Append new conclusions below as they arise.*
