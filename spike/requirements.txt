@@ -1,4 +1,4 @@
-# Core scientific & mesh stack for Colab GPU spike pipeline (M0-M5)
+# Core scientific, mesh, & Supabase worker stack for Colab GPU spike pipeline (M0-M5)
 numpy>=1.26.0
 scipy>=1.11.0
 pillow>=10.0.0
@@ -6,12 +6,13 @@ matplotlib>=3.8.0
 trimesh>=4.4.0
 huggingface-hub>=0.25.0
 opencv-python-headless>=4.9.0
+requests>=2.31.0
 
 # PyTorch is pre-installed on Google Colab GPU runtimes; uncomment if running locally:
 # torch>=2.4.0
 # torchvision>=0.19.0
 
-# Spike model dependencies (installed from GitHub in Colab Cell 2):
+# Spike model dependencies (installed from GitHub in Colab Setup Cell 1):
 # git+https://github.com/naver/anny.git
 # git+https://github.com/datar-psa/clad-body.git
 # git+https://github.com/facebookresearch/sam-3d-body.git

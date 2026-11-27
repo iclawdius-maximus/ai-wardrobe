@@ -1,0 +1,860 @@
+"""Headless Colab GPU Worker for the AI Wardrobe Feasibility Spike.
+
+Long-polling daemon designed to run inside Google Colab (Cell 2 of
+`spike/m0_reconstruct.ipynb`) or locally with `--synthetic` for dry-runs.
+
+Loop behavior:
+  1. Polls Supabase `spike_jobs` for `status = 'pending'` every `--poll-interval`
+     seconds (default: 15s).
+  2. Atomically claims a pending job (`status = 'running'`).
+  3. Downloads `photo_url` (if supplied) into a checkpointed subject workspace on
+     Google Drive cache (`<cache_dir>/runs/<subject_id>/`).
+  4. Executes the existing spike pipeline scripts in-process:
+       - `m0_reconstruct` -> `m0_mhr_to_anny` -> `m0_measurements`
+       - plus `m2_drape` (for M2a/M2b/M5) and `m3_compose` (for M3a/M3b/M4b/M5)
+  5. Uploads produced artifacts (`.glb` meshes, band/drape/compose PNG overlays,
+     and `measurements.json`) to Supabase Storage bucket `spike-artifacts`.
+  6. Updates `spike_jobs` (`status = 'complete'`, `artifact_urls`) and upserts
+     `spike_gates` (`ready_for_review` unless already `confirmed`).
+
+Environment variables required:
+  SUPABASE_URL              e.g. https://<project-ref>.supabase.co
+  SUPABASE_SERVICE_ROLE_KEY Supabase service role key (recommended for headless worker)
+                            (falls back to SUPABASE_KEY / EXPO_PUBLIC_SUPABASE_ANON_KEY)
+
+Usage:
+  python spike/worker.py --poll-interval 15
+  python spike/worker.py --once --synthetic
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import os
+import signal
+import sys
+import time
+import traceback
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote, urlparse
+
+import requests
+
+# Ensure `spike/` siblings are importable whether launched from repo root or `spike/`
+SPIKE_DIR = Path(__file__).resolve().parent
+if str(SPIKE_DIR) not in sys.path:
+    sys.path.insert(0, str(SPIKE_DIR))
+
+from common import (  # noqa: E402
+    atomic_write_json,
+    ensure_drive_cache,
+    export_glb,
+    is_colab,
+    set_deterministic,
+)
+from m0_measurements import run_measurements_and_tuning  # noqa: E402
+from m0_mhr_to_anny import convert_subject  # noqa: E402
+from m0_reconstruct import (  # noqa: E402
+    DEFAULT_HF_REPO,
+    load_sam_3d_body_estimator,
+    reconstruct_subject,
+)
+from m2_drape import STANDARD_POSES, run_drape  # noqa: E402
+from m3_compose import run_compose  # noqa: E402
+
+DEFAULT_BUCKET = "spike-artifacts"
+DEFAULT_POLL_INTERVAL = 15.0
+DEFAULT_STALE_MINUTES = 30
+
+CONTENT_TYPES = {
+    ".glb": "model/gltf-binary",
+    ".gltf": "model/gltf+json",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".json": "application/json",
+}
+
+_STOP_REQUESTED = False
+
+
+def _handle_signal(signum: int, _frame: Any) -> None:
+    global _STOP_REQUESTED
+    log(f"Received signal {signum}; finishing current step and shutting down cleanly...")
+    _STOP_REQUESTED = True
+
+
+def log(message: str) -> None:
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    print(f"[{ts}] [spike-worker] {message}", flush=True)
+
+
+def sanitize_segment(raw: str) -> str:
+    cleaned = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in raw.strip())
+    return cleaned or "subject"
+
+
+def normalize_measurements(raw: Any) -> Optional[Dict[str, float]]:
+    """Accept {chest, waist, hips, height} or {chest_cm, waist_cm, hips_cm, height_cm}."""
+    if not isinstance(raw, dict):
+        return None
+    mapping = {
+        "chest": "chest_cm",
+        "chest_cm": "chest_cm",
+        "waist": "waist_cm",
+        "waist_cm": "waist_cm",
+        "hips": "hips_cm",
+        "hips_cm": "hips_cm",
+        "height": "height_cm",
+        "height_cm": "height_cm",
+    }
+    normalized: Dict[str, float] = {}
+    for src_key, dst_key in mapping.items():
+        val = raw.get(src_key)
+        if val is None or val == "":
+            continue
+        try:
+            num = float(val)
+            if num > 0:
+                normalized[dst_key] = num
+        except (TypeError, ValueError):
+            continue
+    return normalized or None
+
+
+class SupabaseRestClient:
+    """Minimal, dependency-light Supabase PostgREST + Storage client using `requests`."""
+
+    def __init__(self, url: str, api_key: str, bucket: str = DEFAULT_BUCKET, timeout: int = 60):
+        self.url = url.rstrip("/")
+        self.api_key = api_key
+        self.bucket = bucket
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.headers.update({
+            "apikey": self.api_key,
+            "Authorization": f"Bearer {self.api_key}",
+        })
+
+    def _rest(self, path: str) -> str:
+        return f"{self.url}/rest/v1/{path.lstrip('/')}"
+
+    def recover_stale_running_jobs(self, stale_minutes: int) -> int:
+        """Reset jobs left in `running` from a crashed Colab runtime back to `pending`."""
+        if stale_minutes <= 0:
+            return 0
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
+        resp = self.session.patch(
+            self._rest("spike_jobs"),
+            params={
+                "status": "eq.running",
+                "updated_at": f"lt.{cutoff}",
+            },
+            headers={
+                "Content-Type": "application/json",
+                "Prefer": "return=representation",
+            },
+            json={
+                "status": "pending",
+                "progress_message": "Re-queued automatically after worker restart",
+            },
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return len(rows) if isinstance(rows, list) else 0
+
+    def fetch_next_pending_job(self) -> Optional[Dict[str, Any]]:
+        resp = self.session.get(
+            self._rest("spike_jobs"),
+            params={
+                "select": "*",
+                "status": "eq.pending",
+                "order": "created_at.asc",
+                "limit": "1",
+            },
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        return None
+
+    def claim_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """Atomically transition `pending -> running` to avoid double-processing."""
+        resp = self.session.patch(
+            self._rest("spike_jobs"),
+            params={
+                "id": f"eq.{job_id}",
+                "status": "eq.pending",
+            },
+            headers={
+                "Content-Type": "application/json",
+                "Prefer": "return=representation",
+            },
+            json={
+                "status": "running",
+                "progress_message": "Claimed by Colab GPU worker",
+                "error": None,
+            },
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        return None
+
+    def update_job(self, job_id: str, payload: Dict[str, Any]) -> None:
+        resp = self.session.patch(
+            self._rest("spike_jobs"),
+            params={"id": f"eq.{job_id}"},
+            headers={"Content-Type": "application/json", "Prefer": "return=minimal"},
+            json=payload,
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+
+    def get_gate_row(self, gate: str) -> Optional[Dict[str, Any]]:
+        resp = self.session.get(
+            self._rest("spike_gates"),
+            params={"select": "*", "gate": f"eq.{gate}", "limit": "1"},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return rows[0] if isinstance(rows, list) and rows else None
+
+    def sync_gate_ready(
+        self,
+        gate: str,
+        job_id: str,
+        artifact_urls: Dict[str, Any],
+        metrics: Dict[str, Any],
+        summary: str,
+    ) -> None:
+        """Update `spike_gates` with latest artifacts without un-confirming a confirmed gate."""
+        existing = self.get_gate_row(gate)
+        next_status = (
+            "confirmed"
+            if (existing and existing.get("status") == "confirmed")
+            else "ready_for_review"
+        )
+        payload = {
+            "gate": gate,
+            "status": next_status,
+            "latest_job_id": job_id,
+            "artifact_urls": artifact_urls,
+            "metrics": metrics,
+            "summary": summary,
+        }
+        resp = self.session.post(
+            self._rest("spike_gates"),
+            params={"on_conflict": "gate"},
+            headers={
+                "Content-Type": "application/json",
+                "Prefer": "resolution=merge-duplicates,return=minimal",
+            },
+            json=payload,
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+
+    def upload_file(self, local_path: Path, object_path: str) -> str:
+        """Upload a local file to `self.bucket` (upsert) and return its public URL."""
+        local_path = Path(local_path)
+        ext = local_path.suffix.lower()
+        content_type = CONTENT_TYPES.get(ext) or mimetypes.guess_type(str(local_path))[0] or "application/octet-stream"
+        encoded_path = "/".join(quote(seg, safe="") for seg in object_path.strip("/").split("/"))
+        upload_url = f"{self.url}/storage/v1/object/{self.bucket}/{encoded_path}"
+
+        with open(local_path, "rb") as f:
+            data = f.read()
+
+        resp = self.session.post(
+            upload_url,
+            headers={
+                "Content-Type": content_type,
+                "x-upsert": "true",
+            },
+            data=data,
+            timeout=max(self.timeout, 120),
+        )
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(
+                f"Storage upload failed ({resp.status_code}) for {object_path}: {resp.text[:300]}"
+            )
+        return f"{self.url}/storage/v1/object/public/{self.bucket}/{encoded_path}"
+
+    def download_photo(self, photo_url: str, dest_dir: Path) -> Path:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        parsed = urlparse(photo_url)
+        ext = Path(parsed.path).suffix.lower()
+        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+            ext = ".jpg"
+        dest_path = dest_dir / f"input_photo{ext}"
+        resp = requests.get(photo_url, timeout=self.timeout)
+        resp.raise_for_status()
+        with open(dest_path, "wb") as f:
+            f.write(resp.content)
+        return dest_path
+
+
+class SpikeJobWorker:
+    """Executes queued `spike_jobs` using the existing M0–M3 pipeline modules."""
+
+    def __init__(
+        self,
+        client: SupabaseRestClient,
+        out_dir: Path,
+        cache_dir: Path,
+        hf_repo_id: str = DEFAULT_HF_REPO,
+        synthetic: bool = False,
+        force: bool = False,
+    ):
+        self.client = client
+        self.out_dir = Path(out_dir)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_dir = Path(cache_dir)
+        self.hf_repo_id = hf_repo_id
+        self.synthetic = synthetic
+        self.force = force
+        self._estimator: Optional[Any] = None
+
+    def _get_estimator(self) -> Optional[Any]:
+        if self.synthetic:
+            return None
+        if self._estimator is None:
+            log(f"Loading SAM 3D Body estimator ({self.hf_repo_id}) from cache {self.cache_dir}...")
+            self._estimator = load_sam_3d_body_estimator(self.hf_repo_id, self.cache_dir)
+            log("SAM 3D Body estimator loaded and cached in GPU memory.")
+        return self._estimator
+
+    def _set_progress(self, job_id: str, message: str) -> None:
+        log(f"[job {job_id[:8]}] {message}")
+        try:
+            self.client.update_job(job_id, {"progress_message": message})
+        except Exception as exc:
+            log(f"[job {job_id[:8]}] Warning: failed to update progress_message: {exc}")
+
+    def _maybe_upload(
+        self,
+        local_path: Optional[str],
+        prefix: str,
+        remote_name: str,
+    ) -> Optional[str]:
+        if not local_path:
+            return None
+        p = Path(local_path)
+        if not p.exists():
+            return None
+        url = self.client.upload_file(p, f"{prefix}/{remote_name}")
+        log(f"  uploaded {p.name} -> {url}")
+        return url
+
+    def process_job(self, job: Dict[str, Any]) -> None:
+        job_id = str(job["id"])
+        gate = str(job.get("gate") or "M0a")
+        subject_id = sanitize_segment(str(job.get("subject_id") or f"subject_{job_id[:6]}"))
+        photo_url = job.get("photo_url")
+        targets = normalize_measurements(job.get("measurements"))
+
+        log(
+            f"=== Starting job {job_id} | gate={gate} | subject={subject_id} | "
+            f"photo={'yes' if photo_url else 'no'} | targets={targets or 'none'} ==="
+        )
+        set_deterministic(42)
+
+        subject_dir = self.out_dir / subject_id
+        subject_dir.mkdir(parents=True, exist_ok=True)
+        artifact_prefix = f"runs/{subject_id}/{job_id}"
+        stage_timings: List[Dict[str, Any]] = []
+        t0 = time.perf_counter()
+
+        try:
+            # 1. Download input photo when supplied
+            image_path: Optional[Path] = None
+            if photo_url:
+                self._set_progress(job_id, "Downloading subject photo...")
+                image_path = self.client.download_photo(str(photo_url), subject_dir / "inputs" / job_id)
+                log(f"[job {job_id[:8]}] Downloaded input photo to {image_path}")
+
+            # 2. M0a -> M0b -> M0c (+ M1b tuning when targets provided)
+            mhr_npz = subject_dir / "mhr_params.npz"
+            anny_npz = subject_dir / "anny_mesh.npz"
+            tuned_npz = subject_dir / "anny_tuned.npz"
+
+            need_reconstruct = bool(image_path) or not mhr_npz.exists() or gate in ("M0a", "M1a", "M5")
+            m0a_res: Optional[Dict[str, Any]] = None
+            if need_reconstruct:
+                if not self.synthetic and image_path is None and not mhr_npz.exists():
+                    raise ValueError(
+                        f"Gate {gate} requires a subject photo (`photo_url`) because no prior "
+                        f"reconstruction exists for subject '{subject_id}'."
+                    )
+                if image_path is not None or self.synthetic or not mhr_npz.exists():
+                    self._set_progress(job_id, "Stage 1/3: Running SAM 3D Body reconstruction (M0a)...")
+                    m0a_res = reconstruct_subject(
+                        subject_id=subject_id,
+                        image_path=image_path,
+                        out_dir=self.out_dir,
+                        cache_dir=self.cache_dir,
+                        hf_repo_id=self.hf_repo_id,
+                        synthetic=self.synthetic,
+                        force=self.force or (image_path is not None),
+                        estimator=self._get_estimator(),
+                    )
+                    if m0a_res.get("metrics"):
+                        stage_timings.append(m0a_res["metrics"])
+
+            need_anny = bool(m0a_res) or not anny_npz.exists() or gate in ("M0a", "M0b", "M0c", "M1a", "M1b", "M4a", "M5")
+            m0b_res: Optional[Dict[str, Any]] = None
+            if need_anny:
+                self._set_progress(job_id, "Stage 2/3: Converting Meta MHR -> Naver Anny (M0b)...")
+                m0b_res = convert_subject(
+                    mhr_npz=mhr_npz,
+                    subject_id=subject_id,
+                    out_dir=self.out_dir,
+                    cache_dir=self.cache_dir,
+                    synthetic=self.synthetic,
+                    force=self.force or bool(m0a_res),
+                )
+                if m0b_res.get("metrics"):
+                    stage_timings.append(m0b_res["metrics"])
+
+            self._set_progress(
+                job_id,
+                "Stage 3/3: Extracting ISO 8559-1 measurements & tuning (M0c/M1b)..."
+                if targets
+                else "Stage 3/3: Extracting ISO 8559-1 measurements (M0c)...",
+            )
+            m0c_res = run_measurements_and_tuning(
+                anny_dir=subject_dir,
+                subject_id=subject_id,
+                targets=targets,
+                synthetic=self.synthetic,
+                force=self.force or bool(m0b_res) or bool(targets),
+            )
+            if m0c_res.get("metrics"):
+                stage_timings.append({
+                    "stage": m0c_res["metrics"].get("stage", "m0c_m1b"),
+                    "elapsed_sec": m0c_res["metrics"].get("elapsed_sec", 0.0),
+                    "estimated_cost_usd": m0c_res["metrics"].get("estimated_cost_usd", 0.0),
+                })
+
+            body_npz_for_drape = tuned_npz if tuned_npz.exists() else anny_npz
+
+            # 3. Optional downstream M2 drape / M3 compose stages when requested by gate
+            m2_res: Optional[Dict[str, Any]] = None
+            m3_res: Optional[Dict[str, Any]] = None
+
+            if gate in ("M2a", "M2b", "M5"):
+                poses = ["a_pose"] if gate == "M2a" else (["a_pose"] if gate == "M5" else list(STANDARD_POSES))
+                self._set_progress(job_id, f"Running physics garment drape ({gate}: {', '.join(poses)})...")
+                m2_res = run_drape(
+                    body_npz=body_npz_for_drape,
+                    subject_id=subject_id,
+                    garment_type="tee",
+                    poses=poses,
+                    out_dir=self.out_dir,
+                    engine="pbd",
+                    force=self.force,
+                )
+                if m2_res.get("metrics"):
+                    stage_timings.append({
+                        "stage": m2_res["metrics"].get("stage", "m2_drape"),
+                        "elapsed_sec": m2_res["metrics"].get("elapsed_sec", 0.0),
+                        "estimated_cost_usd": m2_res["metrics"].get("estimated_cost_usd", 0.0),
+                    })
+                if gate == "M5":
+                    run_drape(
+                        body_npz=body_npz_for_drape,
+                        subject_id=subject_id,
+                        garment_type="pants",
+                        poses=["a_pose"],
+                        out_dir=self.out_dir,
+                        engine="pbd",
+                        force=self.force,
+                    )
+
+            if gate in ("M3a", "M3b", "M4b", "M5"):
+                layers = ["pants", "tee"] if gate in ("M3a", "M5") else ["pants", "tee", "jacket"]
+                self._set_progress(job_id, f"Running deterministic multi-garment composition ({' + '.join(layers)})...")
+                m3_res = run_compose(
+                    body_npz=body_npz_for_drape,
+                    subject_id=subject_id,
+                    layers=layers,
+                    tuck_mode="untucked",
+                    pose_name="a_pose",
+                    out_dir=self.out_dir,
+                    seed=42,
+                    force=self.force,
+                )
+                if m3_res.get("report", {}).get("timing"):
+                    stage_timings.append(m3_res["report"]["timing"])
+
+            # 4. Build consolidated measurements JSON and upload all artifacts to Supabase Storage
+            self._set_progress(job_id, "Uploading 3D meshes, overlays, and measurement JSON...")
+
+            m0c_metrics = m0c_res.get("metrics", {})
+            m1b_data = m0c_metrics.get("m1b") or {}
+            tuned_params_path = subject_dir / "anny_tuned_params.json"
+            tuned_measurements = None
+            if tuned_params_path.exists():
+                tuned_params = json.loads(tuned_params_path.read_text(encoding="utf-8"))
+                tuned_measurements = tuned_params.get("measurements_after")
+
+            measurements_summary: Dict[str, Any] = {
+                "subject_id": subject_id,
+                "gate": gate,
+                "untuned": m0c_metrics.get("untuned_measurements") or {},
+                "tuned": tuned_measurements,
+                "targets": targets,
+                "mae_before_cm": (m1b_data.get("before_tuning") or {}).get("mae_cm"),
+                "mae_after_cm": (m1b_data.get("after_tuning") or {}).get("mae_cm"),
+                "passes_m1b_gate": m1b_data.get("passed"),
+                "rows": (m1b_data.get("after_tuning") or {}).get("rows") or [],
+                "synthetic": self.synthetic,
+            }
+            measurements_json_path = subject_dir / f"measurements_{job_id}.json"
+            atomic_write_json(measurements_json_path, measurements_summary)
+
+            mhr_glb_url = self._maybe_upload(
+                str(subject_dir / "mhr_mesh.glb"), artifact_prefix, "mhr_mesh.glb"
+            )
+            anny_glb_url = self._maybe_upload(
+                str(subject_dir / "anny_mesh.glb"), artifact_prefix, "anny_mesh.glb"
+            )
+            tuned_glb_url = self._maybe_upload(
+                str(subject_dir / "anny_tuned.glb"), artifact_prefix, "anny_tuned.glb"
+            )
+
+            drape_glb_url: Optional[str] = None
+            if m2_res:
+                poses_out = (m2_res.get("outputs") or {}).get("poses") or {}
+                first_pose = next(iter(poses_out.values()), None)
+                if isinstance(first_pose, dict):
+                    draped_npz_path = first_pose.get("draped_npz")
+                    if draped_npz_path and Path(draped_npz_path).exists():
+                        import numpy as np
+
+                        d_data = np.load(draped_npz_path)
+                        combined_drape_glb = subject_dir / f"{gate.lower()}_body_with_drape.glb"
+                        export_glb(
+                            [
+                                ("anny_body", d_data["body_vertices"], d_data["body_faces"], (206, 178, 156, 255)),
+                                ("draped_garment", d_data["vertices"], d_data["faces"], (59, 130, 246, 255)),
+                            ],
+                            combined_drape_glb,
+                        )
+                        drape_glb_url = self._maybe_upload(
+                            str(combined_drape_glb), artifact_prefix, f"{gate.lower()}_draped.glb"
+                        )
+                    else:
+                        drape_glb_url = self._maybe_upload(
+                            first_pose.get("draped_glb"), artifact_prefix, f"{gate.lower()}_draped.glb"
+                        )
+
+            dressed_glb_url: Optional[str] = None
+            if m3_res:
+                dressed_glb_url = self._maybe_upload(
+                    (m3_res.get("outputs") or {}).get("dressed_glb"),
+                    artifact_prefix,
+                    f"{gate.lower()}_dressed_avatar.glb",
+                )
+
+            overlays: List[Dict[str, str]] = []
+            m0a_out = (m0a_res or {}).get("outputs") or {}
+            m0b_out = (m0b_res or {}).get("outputs") or {}
+            m0c_out = (m0c_res or {}).get("outputs") or {}
+
+            overlay_candidates: List[Tuple[str, Optional[str], str]] = [
+                ("M0a — SAM 3D Body MHR", m0a_out.get("preview_png"), "m0a_reconstruct.png"),
+                ("M0b — MHR vs Naver Anny", m0b_out.get("preview_png"), "m0b_mhr_vs_anny.png"),
+                ("M0c — Circumference Bands", m0c_out.get("m0c_preview_png"), "m0c_measurements.png"),
+                ("M1b — Tuning Overlay", m0c_out.get("m1b_preview_png"), "m1b_tuning_overlay.png"),
+            ]
+            if m2_res:
+                overlay_candidates.append(
+                    (f"{gate} — Physics Drape", (m2_res.get("outputs") or {}).get("sheet_png"), f"{gate.lower()}_drape.png")
+                )
+            if m3_res:
+                m3_out = m3_res.get("outputs") or {}
+                overlay_candidates.append(
+                    (f"{gate} — Multi-Garment Compose", m3_out.get("render_png"), f"{gate.lower()}_compose.png")
+                )
+                overlay_candidates.append(
+                    (f"{gate} — Determinism Diff Frame", m3_out.get("diff_png"), f"{gate.lower()}_diff.png")
+                )
+
+            for label, local_png, remote_png in overlay_candidates:
+                url = self._maybe_upload(local_png, artifact_prefix, remote_png)
+                if url:
+                    overlays.append({"label": label, "url": url})
+
+            measurements_json_url = self._maybe_upload(
+                str(measurements_json_path), artifact_prefix, "measurements.json"
+            )
+            accuracy_report_url = self._maybe_upload(
+                m0c_out.get("accuracy_report_json"), artifact_prefix, "accuracy_report.json"
+            )
+            determinism_json_url = (
+                self._maybe_upload(
+                    (m3_res.get("outputs") or {}).get("determinism_json"),
+                    artifact_prefix,
+                    "determinism.json",
+                )
+                if m3_res
+                else None
+            )
+
+            # Choose the most relevant primary GLB for the requested gate
+            if gate in ("M3a", "M3b", "M4b", "M5") and dressed_glb_url:
+                primary_glb = dressed_glb_url
+            elif gate in ("M2a", "M2b") and drape_glb_url:
+                primary_glb = drape_glb_url
+            elif gate in ("M1b", "M4a") and tuned_glb_url:
+                primary_glb = tuned_glb_url
+            elif gate == "M0a" and mhr_glb_url:
+                primary_glb = mhr_glb_url
+            else:
+                primary_glb = tuned_glb_url or anny_glb_url or mhr_glb_url or dressed_glb_url
+
+            # Choose thumbnail matching the requested gate (latest overlay is usually the target gate)
+            thumbnail_url = overlays[-1]["url"] if overlays else None
+            if gate == "M0a" and overlays:
+                thumbnail_url = overlays[0]["url"]
+
+            total_elapsed = round(time.perf_counter() - t0, 2)
+            total_cost = round(sum(float(s.get("estimated_cost_usd", 0.0)) for s in stage_timings), 6)
+            timings = {
+                "total_elapsed_sec": total_elapsed,
+                "total_estimated_cost_usd": total_cost,
+                "stages": stage_timings,
+            }
+
+            determinism_summary = (m3_res or {}).get("report", {}).get("determinism")
+
+            artifact_urls: Dict[str, Any] = {
+                "primary_glb": primary_glb,
+                "mhr_glb": mhr_glb_url,
+                "anny_glb": anny_glb_url,
+                "tuned_glb": tuned_glb_url,
+                "drape_glb": drape_glb_url,
+                "dressed_glb": dressed_glb_url,
+                "thumbnail_url": thumbnail_url,
+                "overlays": overlays,
+                "measurements_json": measurements_json_url,
+                "accuracy_report_json": accuracy_report_url,
+                "determinism_json": determinism_json_url,
+                "measurements_summary": measurements_summary,
+                "determinism": determinism_summary,
+                "timings": timings,
+            }
+
+            summary_parts = [f"Subject {subject_id}", f"{total_elapsed:.1f}s"]
+            if measurements_summary.get("mae_after_cm") is not None:
+                summary_parts.append(f"MAE {measurements_summary['mae_after_cm']:.2f}cm")
+            elif measurements_summary.get("untuned"):
+                u = measurements_summary["untuned"]
+                if "chest_cm" in u and "waist_cm" in u and "hips_cm" in u:
+                    summary_parts.append(
+                        f"C {u['chest_cm']} / W {u['waist_cm']} / H {u['hips_cm']} cm"
+                    )
+            if determinism_summary:
+                summary_parts.append(
+                    "Diff SOLID BLACK" if determinism_summary.get("diff_frame_solid_black") else "Diff NON-ZERO"
+                )
+            summary_text = " · ".join(summary_parts)
+
+            self.client.update_job(
+                job_id,
+                {
+                    "status": "complete",
+                    "artifact_urls": artifact_urls,
+                    "progress_message": f"Complete ({summary_text})",
+                    "error": None,
+                },
+            )
+            self.client.sync_gate_ready(
+                gate=gate,
+                job_id=job_id,
+                artifact_urls=artifact_urls,
+                metrics={
+                    "timings": timings,
+                    "measurements": measurements_summary,
+                    "determinism": determinism_summary,
+                },
+                summary=summary_text,
+            )
+            log(f"=== Completed job {job_id} ({gate}) in {total_elapsed:.2f}s ===")
+
+        except Exception as exc:
+            err_text = f"{type(exc).__name__}: {exc}"
+            log(f"!!! Job {job_id} FAILED: {err_text}")
+            traceback.print_exc()
+            try:
+                self.client.update_job(
+                    job_id,
+                    {
+                        "status": "failed",
+                        "progress_message": "Failed — see error details",
+                        "error": err_text[:2000],
+                    },
+                )
+            except Exception as update_exc:
+                log(f"Warning: failed to persist failure status for job {job_id}: {update_exc}")
+
+    def run_forever(
+        self,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
+        once: bool = False,
+        stale_minutes: int = DEFAULT_STALE_MINUTES,
+    ) -> None:
+        log(
+            f"Worker started | runtime={'colab' if is_colab() else 'local'} | "
+            f"mode={'synthetic' if self.synthetic else 'gpu'} | "
+            f"poll_interval={poll_interval}s | out_dir={self.out_dir}"
+        )
+
+        try:
+            recovered = self.client.recover_stale_running_jobs(stale_minutes)
+            if recovered:
+                log(f"Recovered {recovered} stale running job(s) older than {stale_minutes}m back to pending.")
+        except Exception as exc:
+            log(f"Warning: stale job recovery check failed: {exc}")
+
+        idle_polls = 0
+        while not _STOP_REQUESTED:
+            try:
+                candidate = self.client.fetch_next_pending_job()
+                if candidate is None:
+                    idle_polls += 1
+                    if once:
+                        log("No pending jobs found (--once). Exiting.")
+                        return
+                    if idle_polls == 1 or idle_polls % 12 == 0:
+                        log(f"Waiting for pending jobs in spike_jobs (poll #{idle_polls})...")
+                    time.sleep(poll_interval)
+                    continue
+
+                idle_polls = 0
+                claimed = self.client.claim_job(str(candidate["id"]))
+                if claimed is None:
+                    log(f"Job {candidate['id']} was claimed concurrently; continuing.")
+                    continue
+
+                self.process_job(claimed)
+                if once:
+                    log("Processed one job (--once). Exiting.")
+                    return
+
+            except KeyboardInterrupt:
+                log("Interrupted by user. Stopping worker.")
+                return
+            except Exception as exc:
+                log(f"Poll loop error (will retry in {poll_interval}s): {exc}")
+                if once:
+                    raise
+                time.sleep(poll_interval)
+
+        log("Worker shut down cleanly.")
+
+
+def resolve_supabase_credentials(
+    cli_url: Optional[str],
+    cli_key: Optional[str],
+) -> Tuple[str, str]:
+    url = (
+        cli_url
+        or os.environ.get("SUPABASE_URL")
+        or os.environ.get("EXPO_PUBLIC_SUPABASE_URL")
+        or ""
+    ).strip()
+    key = (
+        cli_key
+        or os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+        or os.environ.get("SUPABASE_KEY")
+        or os.environ.get("EXPO_PUBLIC_SUPABASE_ANON_KEY")
+        or ""
+    ).strip()
+
+    if not url or not key:
+        raise SystemExit(
+            "Missing Supabase credentials. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY "
+            "(or pass --supabase-url / --supabase-key)."
+        )
+    if not os.environ.get("SUPABASE_SERVICE_ROLE_KEY") and not cli_key:
+        log(
+            "Note: SUPABASE_SERVICE_ROLE_KEY not set; falling back to SUPABASE_KEY/ANON key. "
+            "For headless worker writes across RLS, set SUPABASE_SERVICE_ROLE_KEY in Colab Secrets."
+        )
+    return url, key
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Headless Colab GPU worker polling Supabase spike_jobs queue"
+    )
+    parser.add_argument("--supabase-url", type=str, default=None, help="Supabase project URL")
+    parser.add_argument("--supabase-key", type=str, default=None, help="Supabase service role key")
+    parser.add_argument("--bucket", type=str, default=DEFAULT_BUCKET, help="Supabase Storage bucket name")
+    parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=DEFAULT_POLL_INTERVAL,
+        help="Seconds between pending job polls (default: 15)",
+    )
+    parser.add_argument(
+        "--stale-minutes",
+        type=int,
+        default=DEFAULT_STALE_MINUTES,
+        help="Re-queue jobs stuck in 'running' longer than this many minutes on startup",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Working/checkpoint directory (defaults to <cache_dir>/runs for Colab resumability)",
+    )
+    parser.add_argument("--cache-dir", type=str, default=None, help="Google Drive cache root")
+    parser.add_argument("--hf-repo", type=str, default=DEFAULT_HF_REPO, help="Hugging Face SAM 3D Body repo")
+    parser.add_argument("--synthetic", action="store_true", help="Run synthetic CPU pipeline for testing")
+    parser.add_argument("--force", action="store_true", help="Ignore local stage checkpoints")
+    parser.add_argument("--once", action="store_true", help="Process at most one job and exit")
+    return parser.parse_args()
+
+
+def main() -> None:
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    args = parse_args()
+    cache_dir = ensure_drive_cache(args.cache_dir)
+    out_dir = args.out_dir or (cache_dir / "runs")
+    supabase_url, supabase_key = resolve_supabase_credentials(args.supabase_url, args.supabase_key)
+
+    client = SupabaseRestClient(url=supabase_url, api_key=supabase_key, bucket=args.bucket)
+    worker = SpikeJobWorker(
+        client=client,
+        out_dir=out_dir,
+        cache_dir=cache_dir,
+        hf_repo_id=args.hf_repo,
+        synthetic=args.synthetic,
+        force=args.force,
+    )
+    worker.run_forever(
+        poll_interval=args.poll_interval,
+        once=args.once,
+        stale_minutes=args.stale_minutes,
+    )
+
+
+if __name__ == "__main__":
+    main()
