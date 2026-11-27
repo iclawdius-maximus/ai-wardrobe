@@ -2,8 +2,8 @@
 
 Wraps `datar-psa/clad-body` to extract ISO 8559-1 circumferences (chest, waist,
 hips) on an Anny body mesh and optimizes Anny's semantic parameters + local
-blendshapes so the avatar matches real tape measurements within the M1b hard
-gate: MAE < 2.0 cm.
+blendshapes across multiple seeds so the avatar matches real tape measurements
+within the M1b hard gate: MAE < 2.0 cm.
 
 Usage (M0c untuned extraction):
     python spike/m0_measurements.py --anny-dir spike/runs/public_test --subject-id public_test
@@ -18,7 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -45,6 +45,8 @@ LANDMARK_HEIGHT_RATIOS = {
 }
 
 M1B_HARD_GATE_MAE_CM = 2.0
+DEFAULT_TUNING_SEEDS: Tuple[int, ...] = (42, 137, 2026)
+MIN_TUNING_SEEDS = 3
 
 
 def _convex_hull_perimeter_2d(pts_xz: np.ndarray) -> Tuple[float, np.ndarray]:
@@ -185,11 +187,63 @@ def compute_mae_table(
             "abs_error_cm": round(abs(err), 2),
         })
     mae = float(np.mean(abs_errors)) if abs_errors else 0.0
+    passes = bool(abs_errors) and (mae < M1B_HARD_GATE_MAE_CM)
     return {
         "rows": rows,
         "mae_cm": round(mae, 3),
-        "passes_hard_gate_lt_2cm": mae < M1B_HARD_GATE_MAE_CM,
+        "passes_hard_gate_lt_2cm": passes,
+        "verdict": "PASS" if passes else "FAIL",
     }
+
+
+def build_before_after_table(
+    before_eval: Dict[str, Any],
+    after_eval: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Combine before-tuning and after-tuning rows into a unified comparison table."""
+    before_by_metric = {row["metric"]: row for row in before_eval.get("rows", [])}
+    after_by_metric = {row["metric"]: row for row in after_eval.get("rows", [])}
+    table: List[Dict[str, Any]] = []
+    for key in ("chest_cm", "waist_cm", "hips_cm"):
+        b_row = before_by_metric.get(key)
+        a_row = after_by_metric.get(key)
+        if not b_row or not a_row:
+            continue
+        b_abs = float(b_row["abs_error_cm"])
+        a_abs = float(a_row["abs_error_cm"])
+        table.append({
+            "metric": key,
+            "label": key.replace("_cm", "").title(),
+            "tape_cm": float(a_row["tape_cm"]),
+            "before_cm": float(b_row["predicted_cm"]),
+            "before_error_cm": float(b_row["signed_error_cm"]),
+            "before_abs_error_cm": b_abs,
+            "after_cm": float(a_row["predicted_cm"]),
+            "after_error_cm": float(a_row["signed_error_cm"]),
+            "after_abs_error_cm": a_abs,
+            "improvement_cm": round(b_abs - a_abs, 2),
+        })
+    return table
+
+
+def _resolve_tuning_seeds(seeds: Optional[Sequence[int]] = None) -> List[int]:
+    """Guarantee at least MIN_TUNING_SEEDS (3) distinct deterministic seeds."""
+    resolved: List[int] = []
+    for s in (seeds or DEFAULT_TUNING_SEEDS):
+        si = int(s)
+        if si not in resolved:
+            resolved.append(si)
+    for fallback in DEFAULT_TUNING_SEEDS:
+        if len(resolved) >= MIN_TUNING_SEEDS:
+            break
+        if fallback not in resolved:
+            resolved.append(fallback)
+    next_seed = 3001
+    while len(resolved) < MIN_TUNING_SEEDS:
+        if next_seed not in resolved:
+            resolved.append(next_seed)
+        next_seed += 1
+    return resolved
 
 
 def tune_anny_to_measurements(
@@ -199,8 +253,10 @@ def tune_anny_to_measurements(
     targets: Dict[str, float],
     max_iters: int = 40,
     synthetic: bool = False,
+    seed: int = 42,
+    init_jitter_scale: float = 0.0,
 ) -> Dict[str, Any]:
-    """Optimize Anny semantic params & local blendshapes toward tape targets.
+    """Optimize Anny semantic params & local blendshapes toward tape targets for one seed.
 
     In Colab with `anny` + `clad-body` installed, uses PyTorch autograd through
     Anny's differentiable mesh forward pass. In local/fallback mode, applies a
@@ -208,6 +264,7 @@ def tune_anny_to_measurements(
     local blendshapes) and updates semantic weight/height/local delta params so
     the tuning loop, error table, and overlay visuals can be validated end-to-end.
     """
+    set_deterministic(seed)
     semantic = dict(anny_params.get("semantic_params", {}))
     local_deltas = dict(anny_params.get("local_blendshapes", {}))
 
@@ -222,16 +279,40 @@ def tune_anny_to_measurements(
             labels = list(getattr(model, "phenotype_labels", list(semantic.keys())))
             init_vals = [float(np.clip(semantic.get(k, 0.5), 0.02, 0.98)) for k in labels]
             init_logits = torch.logit(torch.tensor(init_vals, dtype=torch.float32, device=device))
-            pheno_logits = torch.nn.Parameter(init_logits)
+            start_logits = init_logits.clone()
+            if init_jitter_scale > 0.0:
+                gen = torch.Generator(device=device).manual_seed(seed)
+                start_logits = start_logits + torch.randn(
+                    start_logits.shape, generator=gen, device=device, dtype=torch.float32
+                ) * (init_jitter_scale * 2.5)
+            pheno_logits = torch.nn.Parameter(start_logits)
+
+            local_labels = list(getattr(model, "local_change_labels", []))
+            init_local = [float(np.clip(local_deltas.get(k, 0.0), -0.95, 0.95)) for k in local_labels]
+            local_param = (
+                torch.nn.Parameter(torch.atanh(torch.tensor(init_local, dtype=torch.float32, device=device)))
+                if local_labels
+                else None
+            )
             pose_eye = torch.eye(4, device=device)[None, None].repeat(1, model.bone_count, 1, 1)
 
-            opt = torch.optim.Adam([pheno_logits], lr=0.04)
+            opt_params = [pheno_logits] + ([local_param] if local_param is not None else [])
+            opt = torch.optim.Adam(opt_params, lr=0.04)
             best_verts = anny_vertices
             for _ in range(max_iters):
                 opt.zero_grad()
                 probs = torch.sigmoid(pheno_logits)
                 pheno_kwargs = {k: probs[i : i + 1] for i, k in enumerate(labels)}
-                out = model(pose_parameters=pose_eye, phenotype_kwargs=pheno_kwargs)
+                local_kwargs = (
+                    {k: torch.tanh(local_param[i : i + 1]) for i, k in enumerate(local_labels)}
+                    if local_param is not None
+                    else None
+                )
+                out = model(
+                    pose_parameters=pose_eye,
+                    phenotype_kwargs=pheno_kwargs,
+                    local_changes_kwargs=local_kwargs,
+                )
                 verts_t = out["vertices"].squeeze(0)
                 y_min = verts_t[:, 1].min()
                 y_span = (verts_t[:, 1].max() - y_min).clamp(min=0.5)
@@ -250,8 +331,13 @@ def tune_anny_to_measurements(
                     approx_circ_cm = 2.0 * np.pi * mean_r * 100.0
                     loss = loss + (approx_circ_cm - float(targets[key])) ** 2
 
+                if targets.get("height_cm"):
+                    loss = loss + 0.5 * (y_span * 100.0 - float(targets["height_cm"])) ** 2
+
                 # Regularize stay-close to initial photo reconstruction
                 loss = loss + 0.25 * (pheno_logits - init_logits.detach()).pow(2).sum()
+                if local_param is not None:
+                    loss = loss + 0.05 * local_param.pow(2).mean()
                 loss.backward()
                 opt.step()
                 best_verts = verts_t.detach().cpu().numpy().astype(np.float32)
@@ -260,6 +346,11 @@ def tune_anny_to_measurements(
                 probs = torch.sigmoid(pheno_logits).cpu().numpy()
                 for i, k in enumerate(labels):
                     semantic[k] = round(float(probs[i]), 4)
+                if local_param is not None:
+                    local_vals = torch.tanh(local_param).cpu().numpy()
+                    for i, k in enumerate(local_labels):
+                        if abs(float(local_vals[i])) > 0.01:
+                            local_deltas[k] = round(float(local_vals[i]), 4)
             best_verts[:, 1] -= float(best_verts[:, 1].min())
             return {
                 "vertices": best_verts,
@@ -267,11 +358,13 @@ def tune_anny_to_measurements(
                 "semantic_params": semantic,
                 "local_blendshapes": local_deltas,
                 "tuning_backend": "anny-autograd-adam",
+                "seed": seed,
             }
         except ImportError:
             pass
 
     # Smooth region-weighted radial blendshape optimization (deterministic fallback)
+    rng = np.random.default_rng(seed)
     verts = anny_vertices.astype(np.float64).copy()
     y_min = float(verts[:, 1].min())
     y_span = max(0.5, float(verts[:, 1].max()) - y_min)
@@ -284,18 +377,37 @@ def tune_anny_to_measurements(
         semantic["height"] = round(float(np.clip((target_h - 1.45) / 0.60, 0.0, 1.0)), 4)
 
     sigma = 0.065 * y_span
+
+    # Apply small seeded initial perturbation on non-canonical seeds to test convergence robustness
+    if init_jitter_scale > 0.0:
+        for ratio in LANDMARK_HEIGHT_RATIOS.values():
+            jitter_factor = float(np.clip(1.0 + rng.normal(0.0, init_jitter_scale), 0.94, 1.06))
+            y_center = y_min + ratio * y_span
+            w = np.exp(-0.5 * ((verts[:, 1] - y_center) / sigma) ** 2)
+            band_scale = 1.0 + w * (jitter_factor - 1.0)
+            verts[:, 0] *= band_scale
+            verts[:, 2] *= band_scale
+
+    landmark_items = list(LANDMARK_HEIGHT_RATIOS.items())
+    step_gain = 0.55 if init_jitter_scale == 0.0 else float(np.clip(0.55 + rng.uniform(-0.08, 0.08), 0.42, 0.65))
+
     for _ in range(max_iters):
         cur = extract_iso8559_measurements(verts.astype(np.float32), anny_faces, prefer_clad_body=False)
         meas = cur["measurements"]
         max_err = 0.0
-        for key, ratio in LANDMARK_HEIGHT_RATIOS.items():
+        iter_order = list(landmark_items)
+        if init_jitter_scale > 0.0:
+            perm = rng.permutation(len(iter_order))
+            iter_order = [iter_order[int(i)] for i in perm]
+
+        for key, ratio in iter_order:
             if key not in targets or targets[key] is None:
                 continue
             err_cm = float(targets[key]) - float(meas[key])
             max_err = max(max_err, abs(err_cm))
             if abs(err_cm) < 0.08:
                 continue
-            ratio_step = np.clip(1.0 + 0.55 * (err_cm / max(meas[key], 30.0)), 0.94, 1.06)
+            ratio_step = np.clip(1.0 + step_gain * (err_cm / max(meas[key], 30.0)), 0.94, 1.06)
             y_center = y_min + ratio * y_span
             w = np.exp(-0.5 * ((verts[:, 1] - y_center) / sigma) ** 2)
             band_scale = 1.0 + w * (ratio_step - 1.0)
@@ -306,13 +418,270 @@ def tune_anny_to_measurements(
         if max_err < 0.15:
             break
 
+    # Update semantic weight proxy smoothly based on average relative girth adjustment
+    girth_deltas = [
+        float(local_deltas.get(f"{k.replace('_cm', '')}_circumference", 0.0))
+        for k in LANDMARK_HEIGHT_RATIOS
+        if k in targets and targets[k] is not None
+    ]
+    if girth_deltas:
+        base_weight = float(semantic.get("weight", 0.5))
+        semantic["weight"] = round(float(np.clip(base_weight + float(np.mean(girth_deltas)), 0.05, 0.95)), 4)
+
     return {
         "vertices": verts.astype(np.float32),
         "faces": anny_faces,
         "semantic_params": semantic,
         "local_blendshapes": local_deltas,
         "tuning_backend": "local-blendshape-coord-opt",
+        "seed": seed,
     }
+
+
+def tune_anny_multi_seed(
+    anny_vertices: np.ndarray,
+    anny_faces: np.ndarray,
+    anny_params: Dict[str, Any],
+    targets: Dict[str, float],
+    seeds: Optional[Sequence[int]] = None,
+    max_iters: int = 40,
+    synthetic: bool = False,
+) -> Dict[str, Any]:
+    """Run Anny measurement tuning across >= 3 seeds and return best + robustness stats."""
+    seed_list = _resolve_tuning_seeds(seeds)
+    candidates: List[Dict[str, Any]] = []
+    per_seed_records: List[Dict[str, Any]] = []
+
+    for idx, seed in enumerate(seed_list):
+        jitter = 0.0 if idx == 0 else 0.025
+        tuned = tune_anny_to_measurements(
+            anny_vertices=anny_vertices,
+            anny_faces=anny_faces,
+            anny_params=anny_params,
+            targets=targets,
+            max_iters=max_iters,
+            synthetic=synthetic,
+            seed=seed,
+            init_jitter_scale=jitter,
+        )
+        after = extract_iso8559_measurements(
+            tuned["vertices"], tuned["faces"], prefer_clad_body=not synthetic
+        )
+        after_eval = compute_mae_table(after["measurements"], targets)
+        mae_cm = float(after_eval["mae_cm"])
+        passed = bool(after_eval["passes_hard_gate_lt_2cm"])
+        candidates.append({
+            "seed": seed,
+            "tuned": tuned,
+            "after": after,
+            "after_eval": after_eval,
+            "mae_cm": mae_cm,
+        })
+        per_seed_records.append({
+            "seed": seed,
+            "mae_cm": round(mae_cm, 3),
+            "passes_hard_gate_lt_2cm": passed,
+            "verdict": "PASS" if passed else "FAIL",
+            "measurements_after": after["measurements"],
+            "tuning_backend": tuned["tuning_backend"],
+        })
+
+    # Select lowest MAE deterministically (tie-break by seed list order)
+    best = min(candidates, key=lambda c: c["mae_cm"])
+    maes = [c["mae_cm"] for c in candidates]
+    all_passed = all(c["after_eval"]["passes_hard_gate_lt_2cm"] for c in candidates)
+
+    multi_seed_summary = {
+        "seeds": seed_list,
+        "num_seeds": len(seed_list),
+        "best_seed": int(best["seed"]),
+        "best_mae_cm": round(float(best["mae_cm"]), 3),
+        "mean_mae_cm": round(float(np.mean(maes)), 3),
+        "std_mae_cm": round(float(np.std(maes)), 3),
+        "max_mae_cm": round(float(np.max(maes)), 3),
+        "all_seeds_passed": bool(all_passed),
+        "per_seed": per_seed_records,
+    }
+    return {
+        "best_tuned": best["tuned"],
+        "best_after": best["after"],
+        "best_eval": best["after_eval"],
+        "multi_seed": multi_seed_summary,
+    }
+
+
+def render_mae_table_image(
+    subject_id: str,
+    before_after_table: Sequence[Dict[str, Any]],
+    mae_before_cm: float,
+    mae_after_cm: float,
+    verdict: str,
+    multi_seed: Dict[str, Any],
+    out_path: Path,
+    threshold_cm: float = M1B_HARD_GATE_MAE_CM,
+    dpi: int = 140,
+) -> Path:
+    """Render a deterministic matplotlib before/after circumference MAE table PNG."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    is_pass = verdict == "PASS"
+    go_no_go = "GO" if is_pass else "NO-GO"
+    badge_bg = "#14532D" if is_pass else "#7F1D1D"
+    badge_fg = "#86EFAC" if is_pass else "#FCA5A5"
+    badge_border = "#22C55E" if is_pass else "#EF4444"
+
+    fig = plt.figure(figsize=(9.2, 4.6), dpi=dpi, facecolor="#111318")
+    ax = fig.add_axes([0.03, 0.04, 0.94, 0.92], facecolor="#111318")
+    ax.set_axis_off()
+
+    # Title & Hard-Gate Badge
+    ax.text(
+        0.01,
+        0.94,
+        f"M1b Circumference Accuracy Table — {subject_id}",
+        color="#F8FAFC",
+        fontsize=13,
+        fontweight="bold",
+        va="top",
+        ha="left",
+        transform=ax.transAxes,
+    )
+    ax.text(
+        0.99,
+        0.94,
+        f" HARD GATE: {verdict} ({go_no_go}) ",
+        color=badge_fg,
+        fontsize=10.5,
+        fontweight="bold",
+        va="top",
+        ha="right",
+        transform=ax.transAxes,
+        bbox={
+            "boxstyle": "round,pad=0.35",
+            "facecolor": badge_bg,
+            "edgecolor": badge_border,
+            "linewidth": 1.4,
+        },
+    )
+
+    mae_delta = round(mae_before_cm - mae_after_cm, 2)
+    ax.text(
+        0.01,
+        0.83,
+        (
+            f"MAE Before: {mae_before_cm:.2f} cm   →   MAE After: {mae_after_cm:.2f} cm   "
+            f"(Δ {mae_delta:+.2f} cm improved | Hard Gate Threshold < {threshold_cm:.1f} cm)"
+        ),
+        color="#CBD5E1",
+        fontsize=9.5,
+        va="top",
+        ha="left",
+        transform=ax.transAxes,
+    )
+
+    col_labels = [
+        "Metric",
+        "Tape (cm)",
+        "Before (cm)",
+        "Before Err",
+        "After (cm)",
+        "After Err",
+        "Improved",
+    ]
+    cell_text: List[List[str]] = []
+    for row in before_after_table:
+        cell_text.append([
+            str(row.get("label") or row["metric"].replace("_cm", "").title()),
+            f"{float(row['tape_cm']):.1f}",
+            f"{float(row['before_cm']):.1f}",
+            f"{float(row['before_error_cm']):+.2f}",
+            f"{float(row['after_cm']):.1f}",
+            f"{float(row['after_error_cm']):+.2f}",
+            f"{float(row['improvement_cm']):+.2f}",
+        ])
+    cell_text.append([
+        "OVERALL MAE",
+        "—",
+        "—",
+        f"{mae_before_cm:.2f} cm",
+        "—",
+        f"{mae_after_cm:.2f} cm",
+        f"{mae_delta:+.2f} cm",
+    ])
+
+    table = ax.table(
+        cellText=cell_text,
+        colLabels=col_labels,
+        cellLoc="center",
+        colLoc="center",
+        bbox=[0.01, 0.22, 0.98, 0.54],
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(9.5)
+
+    n_data_rows = len(cell_text)
+    for (r, c), cell in table.get_celld().items():
+        cell.set_edgecolor("#334155")
+        cell.set_linewidth(0.8)
+        if r == 0:
+            cell.set_facecolor("#1E293B")
+            cell.set_text_props(color="#F8FAFC", fontweight="bold")
+        elif r == n_data_rows:
+            # Summary MAE row
+            cell.set_facecolor("#172554" if is_pass else "#450A0A")
+            text_color = badge_fg if c == 5 else "#F8FAFC"
+            cell.set_text_props(color=text_color, fontweight="bold")
+        else:
+            row_bg = "#0F172A" if r % 2 == 1 else "#161E2E"
+            cell.set_facecolor(row_bg)
+            if c == 0:
+                cell.set_text_props(color="#E2E8F0", fontweight="bold")
+            elif c == 5:
+                abs_err = float(before_after_table[r - 1]["after_abs_error_cm"])
+                cell.set_text_props(
+                    color="#86EFAC" if abs_err < threshold_cm else "#FCA5A5",
+                    fontweight="bold",
+                )
+            elif c == 6:
+                imp = float(before_after_table[r - 1]["improvement_cm"])
+                cell.set_text_props(color="#38BDF8" if imp >= 0 else "#FBBF24", fontweight="bold")
+            else:
+                cell.set_text_props(color="#CBD5E1")
+
+    seeds_str = ", ".join(str(s) for s in multi_seed.get("seeds", []))
+    all_ok_str = "YES" if multi_seed.get("all_seeds_passed") else "NO"
+    footer_line_1 = (
+        f"Multi-Seed Robustness ({multi_seed.get('num_seeds', 0)} seeds: {seeds_str})  |  "
+        f"Best: {float(multi_seed.get('best_mae_cm', mae_after_cm)):.2f} cm (seed {multi_seed.get('best_seed')})  |  "
+        f"Mean ± SD: {float(multi_seed.get('mean_mae_cm', mae_after_cm)):.2f} ± "
+        f"{float(multi_seed.get('std_mae_cm', 0.0)):.2f} cm  |  "
+        f"Max: {float(multi_seed.get('max_mae_cm', mae_after_cm)):.2f} cm  |  "
+        f"All < {threshold_cm:.1f} cm: {all_ok_str}"
+    )
+    ax.text(
+        0.01,
+        0.12,
+        footer_line_1,
+        color="#94A3B8",
+        fontsize=8.2,
+        va="center",
+        ha="left",
+        transform=ax.transAxes,
+    )
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(
+        out_path,
+        dpi=dpi,
+        facecolor=fig.get_facecolor(),
+        metadata={"Software": "ai-wardrobe-spike-deterministic"},
+    )
+    plt.close(fig)
+    return out_path
 
 
 def run_measurements_and_tuning(
@@ -321,8 +690,9 @@ def run_measurements_and_tuning(
     targets: Optional[Dict[str, float]] = None,
     synthetic: bool = False,
     force: bool = False,
+    seeds: Optional[Sequence[int]] = None,
 ) -> Dict[str, Any]:
-    """Run M0c extraction and (when targets provided) M1b measurement tuning."""
+    """Run M0c extraction and (when targets provided) M1b multi-seed measurement tuning."""
     set_deterministic(42)
     anny_npz = anny_dir / "anny_mesh.npz"
     anny_params_path = anny_dir / "anny_params.json"
@@ -332,19 +702,26 @@ def run_measurements_and_tuning(
     ckpt = CheckpointManager(anny_dir / "checkpoints")
     m0c_img = DEFAULT_EXPORTS_DIR / f"m0c_measurements_{subject_id}.png"
     m1b_img = DEFAULT_EXPORTS_DIR / f"m1b_tuning_overlay_{subject_id}.png"
+    m1b_table_img = DEFAULT_EXPORTS_DIR / f"m1b_mae_table_{subject_id}.png"
     tuned_glb = anny_dir / "anny_tuned.glb"
     tuned_npz = anny_dir / "anny_tuned.npz"
     tuned_params_path = anny_dir / "anny_tuned_params.json"
     report_path = DEFAULT_EXPORTS_DIR / f"m1b_accuracy_{subject_id}.json"
 
     has_targets = bool(targets and any(v is not None for v in targets.values()))
+    resolved_seeds = _resolve_tuning_seeds(seeds) if has_targets else []
     input_sig = hash_inputs({
         "subject_id": subject_id,
         "anny_npz": str(anny_npz.resolve()),
         "targets": targets,
+        "seeds": resolved_seeds,
         "synthetic": synthetic,
     })
-    required = [m0c_img] + ([m1b_img, tuned_glb, report_path] if has_targets else [])
+    required = [m0c_img] + (
+        [m1b_img, m1b_table_img, tuned_glb, tuned_npz, tuned_params_path, report_path]
+        if has_targets
+        else []
+    )
     if not force and ckpt.is_done("m0c_m1b_measurements", input_sig, required):
         print(f"[m0c/m1b:{subject_id}] Checkpoint hit — skipping.")
         return ckpt.load("m0c_m1b_measurements") or {}
@@ -389,15 +766,34 @@ def run_measurements_and_tuning(
         m1b_payload: Optional[Dict[str, Any]] = None
         if has_targets and targets is not None:
             before_eval = compute_mae_table(before["measurements"], targets)
-            tuned = tune_anny_to_measurements(
-                verts, faces, anny_params, targets, synthetic=synthetic
+            ms_result = tune_anny_multi_seed(
+                anny_vertices=verts,
+                anny_faces=faces,
+                anny_params=anny_params,
+                targets=targets,
+                seeds=resolved_seeds,
+                synthetic=synthetic,
             )
-            after = extract_iso8559_measurements(
-                tuned["vertices"], tuned["faces"], prefer_clad_body=not synthetic
-            )
-            after_eval = compute_mae_table(after["measurements"], targets)
+            tuned = ms_result["best_tuned"]
+            after = ms_result["best_after"]
+            after_eval = ms_result["best_eval"]
+            multi_seed = ms_result["multi_seed"]
 
-            np.savez_compressed(tuned_npz, vertices=tuned["vertices"], faces=tuned["faces"])
+            before_after_table = build_before_after_table(before_eval, after_eval)
+            mae_before = float(before_eval["mae_cm"])
+            mae_after = float(after_eval["mae_cm"])
+            mae_reduction = round(mae_before - mae_after, 3)
+            passed = bool(after_eval["passes_hard_gate_lt_2cm"])
+            verdict = "PASS" if passed else "FAIL"
+            go_no_go = "GO" if passed else "NO-GO"
+
+            np.savez_compressed(
+                tuned_npz,
+                vertices=tuned["vertices"],
+                faces=tuned["faces"],
+                best_seed=np.array(int(multi_seed["best_seed"]), dtype=np.int32),
+                mae_after_cm=np.array(mae_after, dtype=np.float32),
+            )
             export_glb(
                 [("anny_tuned_body", tuned["vertices"], tuned["faces"], (208, 182, 160, 255))],
                 tuned_glb,
@@ -412,35 +808,81 @@ def run_measurements_and_tuning(
                     "measurements_after": after["measurements"],
                     "targets": targets,
                     "tuning_backend": tuned["tuning_backend"],
+                    "best_seed": multi_seed["best_seed"],
+                    "multi_seed": multi_seed,
+                    "verdict": verdict,
+                    "go_no_go": go_no_go,
                 },
             )
+
+            # 3-panel visual confirmation: Before | After | Direct Overlay
+            before_overlay_rings = [
+                {
+                    "name": f"before_{r['name']}",
+                    "points": r["points"],
+                    "color": "#94A3B8",
+                    "label": f"Before {r['label']}",
+                }
+                for r in before["rings"]
+            ]
             render_mesh_panels(
                 [
                     {
-                        "title": f"Before Tuning (MAE {before_eval['mae_cm']:.2f} cm)",
+                        "title": f"Before Tuning (MAE {mae_before:.2f} cm)",
                         "meshes": [{"vertices": verts, "faces": faces, "color": "#94A3B8", "alpha": 0.85}],
                         "rings": before["rings"],
                         "azim": -90.0,
                     },
                     {
-                        "title": f"After Tuning (MAE {after_eval['mae_cm']:.2f} cm)",
+                        "title": f"After Tuning (MAE {mae_after:.2f} cm · {verdict})",
                         "meshes": [
                             {"vertices": tuned["vertices"], "faces": tuned["faces"], "color": "#86EFAC", "alpha": 0.9}
                         ],
                         "rings": after["rings"],
                         "azim": -90.0,
                     },
+                    {
+                        "title": "Before/After Overlay (3/4 View)",
+                        "meshes": [
+                            {"vertices": verts, "faces": faces, "color": "#94A3B8", "alpha": 0.32},
+                            {"vertices": tuned["vertices"], "faces": tuned["faces"], "color": "#86EFAC", "alpha": 0.72},
+                        ],
+                        "rings": before_overlay_rings + after["rings"],
+                        "azim": -45.0,
+                    },
                 ],
                 m1b_img,
-                suptitle=f"M1b — Measurement Tuning Overlay ({subject_id}) | Gate < 2.0 cm",
+                suptitle=(
+                    f"M1b — Measurement Tuning Overlay ({subject_id}) | "
+                    f"Gate < {M1B_HARD_GATE_MAE_CM:.1f} cm: {verdict} ({go_no_go})"
+                ),
+            )
+
+            render_mae_table_image(
+                subject_id=subject_id,
+                before_after_table=before_after_table,
+                mae_before_cm=mae_before,
+                mae_after_cm=mae_after,
+                verdict=verdict,
+                multi_seed=multi_seed,
+                out_path=m1b_table_img,
+                threshold_cm=M1B_HARD_GATE_MAE_CM,
             )
 
             m1b_payload = {
                 "subject_id": subject_id,
                 "hard_gate_threshold_cm": M1B_HARD_GATE_MAE_CM,
+                "verdict": verdict,
+                "hard_gate_verdict": verdict,
+                "go_no_go": go_no_go,
+                "passed": passed,
+                "mae_before_cm": mae_before,
+                "mae_after_cm": mae_after,
+                "mae_reduction_cm": mae_reduction,
                 "before_tuning": before_eval,
                 "after_tuning": after_eval,
-                "passed": after_eval["passes_hard_gate_lt_2cm"],
+                "before_after_table": before_after_table,
+                "multi_seed": multi_seed,
                 "tuning_backend": tuned["tuning_backend"],
                 "synthetic": synthetic,
             }
@@ -448,25 +890,33 @@ def run_measurements_and_tuning(
 
             gate_status = (
                 "synthetic_ok"
-                if (synthetic and m1b_payload["passed"])
-                else ("pass" if m1b_payload["passed"] else "fail")
+                if (synthetic and passed)
+                else ("pass" if passed else "fail")
             )
             update_exports_manifest(
                 gate_id="M1b",
                 status=gate_status,
                 summary=(
-                    f"{subject_id} MAE {before_eval['mae_cm']:.2f}cm -> {after_eval['mae_cm']:.2f}cm "
-                    f"(threshold < {M1B_HARD_GATE_MAE_CM:.1f}cm)"
+                    f"{subject_id} MAE {mae_before:.2f}cm -> {mae_after:.2f}cm "
+                    f"[{verdict}/{go_no_go}] ({multi_seed['num_seeds']} seeds, "
+                    f"threshold < {M1B_HARD_GATE_MAE_CM:.1f}cm)"
                 ),
                 artifacts={
                     "preview_image": str(m1b_img),
+                    "mae_table_image": str(m1b_table_img),
                     "accuracy_report": str(report_path),
                     "tuned_glb": str(tuned_glb),
+                    "tuned_npz": str(tuned_npz),
                 },
                 metrics={
-                    "mae_before_cm": before_eval["mae_cm"],
-                    "mae_after_cm": after_eval["mae_cm"],
-                    "passed_hard_gate": m1b_payload["passed"],
+                    "mae_before_cm": mae_before,
+                    "mae_after_cm": mae_after,
+                    "mae_reduction_cm": mae_reduction,
+                    "passed_hard_gate": passed,
+                    "verdict": verdict,
+                    "go_no_go": go_no_go,
+                    "multi_seed": multi_seed,
+                    "before_after_table": before_after_table,
                     "rows_after": after_eval["rows"],
                 },
             )
@@ -474,7 +924,10 @@ def run_measurements_and_tuning(
     outputs = {
         "m0c_preview_png": str(m0c_img),
         "m1b_preview_png": str(m1b_img) if has_targets else None,
+        "m1b_mae_table_png": str(m1b_table_img) if has_targets else None,
         "tuned_glb": str(tuned_glb) if has_targets else None,
+        "tuned_npz": str(tuned_npz) if has_targets else None,
+        "tuned_params_json": str(tuned_params_path) if has_targets else None,
         "accuracy_report_json": str(report_path) if has_targets else None,
     }
     metrics = {
@@ -486,6 +939,13 @@ def run_measurements_and_tuning(
     return {"outputs": outputs, "metrics": metrics}
 
 
+def _parse_seeds_arg(raw: Optional[str]) -> Optional[List[int]]:
+    if not raw:
+        return None
+    seeds = [int(tok.strip()) for tok in raw.split(",") if tok.strip()]
+    return seeds or None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Gate M0c & M1b: clad-body ISO 8559-1 extraction + tuning")
     parser.add_argument("--anny-dir", type=Path, required=True, help="Directory containing anny_mesh.npz")
@@ -494,6 +954,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--target-waist", type=float, default=None, help="Tape waist circumference (cm)")
     parser.add_argument("--target-hips", type=float, default=None, help="Tape hips circumference (cm)")
     parser.add_argument("--target-height", type=float, default=None, help="Tape height (cm)")
+    parser.add_argument(
+        "--seeds",
+        type=str,
+        default=None,
+        help="Comma-separated RNG seeds for multi-seed tuning (default: 42,137,2026; min 3)",
+    )
     parser.add_argument("--cache-dir", type=str, default=None)
     parser.add_argument("--synthetic", action="store_true")
     parser.add_argument("--force", action="store_true")
@@ -515,6 +981,7 @@ def main() -> None:
         targets={k: v for k, v in targets.items() if v is not None} or None,
         synthetic=args.synthetic,
         force=args.force,
+        seeds=_parse_seeds_arg(args.seeds),
     )
     print(json.dumps(res, indent=2))
 
