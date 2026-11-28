@@ -65,3 +65,56 @@ Complete error→solution log for the spike milestone. Ordered as encountered. A
 - The plausibility gate converted the worst silent failure (blob export) into a loud diagnostic that cracked root cause in one fire.
 - Colab image drift (py3.13/torch2.14) is now pre-hardened: py-version-aware setup + forced weights_only=False.
 - Corrupt weight files in the Drive cache = classic silent killer; test-load cell is the template for verifying any cached checkpoint.
+
+## 12:37 — v11: notebook.utils name collision fixed (loader rewritten)
+- Error: "SAM 3D Body is not installed" — chained ImportError shows `from notebook.utils import setup_sam_3d_body` resolved to SYSTEM Jupyter `notebook` package (dist-packages), not /content/sam-3d-body/notebook/utils.py. Regular package beats namespace dir.
+- Trigger context: runtime recycled overnight (wipes /content) — repo clone likely gone too.
+- Fix: loader builds estimator directly from sam_3d_body modules (SAM3DBodyEstimator + load_sam_3d_body_hf + HumanDetector(vitdet) + FOVEstimator(moge2)), explicit sys.path insert, actionable "re-run Cell 1" error when repo dir missing.
+- Deploy sequence for recycled runtime: Cell 1 (restores v10+weights from Drive cache) → upload v11 zip (patch cell) → Cell 2 → retry.
+
+---
+
+# ✅ M0a CONFIRMED — 2026-11-28 13:47 EST (J in Gate Dashboard)
+
+Milestone banked. Primary MHR reconstruction from single photo is PROVEN: upright human, 174.5cm, correct proportions, capture protocol validated (see below). The photo→3D-body bridge is real. M0b (MHR→Anny parametric conversion) is the active gate.
+
+---
+
+# M0b PICKUP STATE — for next session
+
+## Where the fit stands (latest run: job 1454b345, 13:34 EST, v10 pipeline)
+- **Surface error: 23.68mm** (progression tonight: 40.25mm → 23.68mm)
+- **Mesh bounds: MHR 88.3 × 174.5 × 40.2cm vs Anny 88.4 × 174.5 × 44.3cm** — height + width now near-exact; Anny reads ~4cm deeper (hips/torso bulk) and hips measurement inflated (206cm — hip-band slice catches abducted arms)
+- Anny is human-shaped, upright, correctly oriented — the blob/dwarf era is over
+- Trend of fixes working: v7 gate → v8 orientation (the big unlock) → v9 float fix → v10 arm-pose (40.25→23.68)
+
+## The pending decision (J to make next session)
+- **(a) Confirm M0b now:** 23.68mm = passing feasibility signal for spike purposes; residual is production-tier polish
+- **(b) One more hone (v12):** girth-weighted chamfer loss (weight torso slices higher) + exclude arm regions from loss (pose-dominated noise) + fix comparison render orientation (panels draw bodies upside-down — cosmetic but impairs visual judgment). My recommendation: (b) once, then confirm either way and move to M2 (garment draping). M0b must not eat M2's budget.
+
+## Why Anny matters (architecture, J asked 13:38)
+Primary MHR = one-pose snapshot, no skeleton, topology changes per capture, multi-MB blob. Anny = rigged+skinned (garments drape/move), fixed 14K topology (garments authored once), 11 semantic numbers per user (comparable, tiny, updatable), and IS the body-model IP for the B2B moat. Primary is the input; Anny is the product. M0b = proving the bridge.
+
+## Gate evaluation criteria (J was cross-comparing pills — clarified 13:44)
+- M0a: primary GLB ↔ your body in photo (PASS, confirmed)
+- M0b: Anny GLB ↔ primary GLB (same person? same height/width/girths within tolerance?)
+- ~10mm published benchmark; err is in job record + measurements.json artifact
+
+## Capture protocol (validated)
+Phone upright at chest height, rear camera, portrait, 2–3m, full body head-to-toe in frame, plain background, fitted clothing, **arms slightly abducted ~10–15°** (prevents arm-torso silhouette fusion + closest to Anny rest pose), legs shoulder-width, head level.
+
+## Deploy drill (Colab, current: v11)
+1. Cell 1 (Setup) — py3.13-aware; restores repo+weights from Drive cache (ai-wardrobe-spike-cache)
+2. Upload zip via patch cell (updates Drive cache too) — latest: ai-wardrobe-code-v11.zip (v10 fit + v11 loader)
+3. Cell 2 (Start Worker) — worker applies torch compat patch at startup
+4. Retry job from app
+Gotchas: Colab recycles runtime overnight (wipes /content — full sequence needed); midday GPU lockouts happen ("no backend with gpu available" = Colab capacity, not our bug; retry or switch T4↔premium); MoGe checkpoint can corrupt if worker killed mid-download (purge+test-load cell in TUI history).
+
+## Artifact access (for next-session debugging without Colab)
+- Supabase URL + anon key: project .env.local (bucket is PUBLIC-read: storage/v1/object/public/spike-artifacts/runs/public_test/<job_id>/)
+- Job folders: measurements.json, m0b_mhr_vs_anny.png (side-by-side), m0a_reconstruct.png, mhr_mesh.glb, anny_mesh.glb
+- GLB bounds parseable via header JSON accessors min/max (script pattern in this session, ~20 lines)
+- Job record error field carries FULL tracebacks since v5
+
+## Error ledger location
+Full 11-error table + lessons: top of this file ("MVP SPIKE ERROR LEDGER"). TL;DR of causes: Hermes polyfill, EXIF/orientation, missing scale, torch≥2.6 weights_only (2 rounds), corrupt cached checkpoint, path-hash checkpoints, pose parameterization, **rest orientation Z-up (the big one)**, float-into-torch.cos, notebook module collision, Colab capacity/runtime recycle.
