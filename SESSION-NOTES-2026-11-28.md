@@ -26,3 +26,10 @@ HF_TOKEN secret should still be added in Colab if the Drive weight cache is empt
 - Data: MHR 63.6x173.8x36.4cm (correct); Anny 124.6x173.8x127.1cm, chest 367.84cm (blob). First run's raw Anny output was a ~42cm near-cube — never human-shaped.
 - Root cause: anny.Anny default pose_parameterization='local-ref' — identity pose matrices don't render rest body; fit optimized against garbled base. AnnyInverter uses 'local-bone' (identity = rest). Verified in naver/anny source (phenotype.py:194, anny_inverter.py:585).
 - v7: parameterization auto-detect via plausibility gate, adult-age init, learnable yaw w/ eighth-turn brute init, hard final plausibility gate, stats into job record.
+
+## 03:23 — v7 gate fired (worked as designed): Anny rest body is Z-UP
+- Job record error: neutral base failed plausibility under ALL parameterizations with IDENTICAL stats: h=0.4643m, h/w=0.402 (w=1.155m), h/d=0.254 (d=1.828m).
+- Decode: that's a human LYING ALONG Z (body length 1.83m on Z, arm span 1.16m on X, torso thickness 0.46m on Y). Anny is Blender-rigged (Blender=Z-up); pipeline is Y-up. Blob/dwarf meshes were this lying body crushed into the standing target by scale+translation-only fits.
+- Parameterization was never the issue — rest ORIENTATION was. My v7 hypothesis (local-bone param) was wrong but the gate caught the real thing on its first live fire.
+- v8 (commit f715d84): enumerate 24 axis-aligned proper rotations of neutral base, keep plausible ones, pick best chamfer alignment to known-upright MHR target, apply rotation inside fit. Offline validation vs real gate data: exactly 4 plausible orientations, correct one maps Z(body length)->Y(up).
+- Zip: /tmp/ai-wardrobe-code-v8.zip + ~/Downloads/ai-wardrobe-code-v8.zip. Deploy: upload cell → restart Cell 2 → retry.

@@ -130,9 +130,16 @@ def _mesh_plausibility(verts: "torch.Tensor") -> Dict[str, Any]:
 
 
 def _yaw_rotate(verts: "torch.Tensor", theta) -> "torch.Tensor":
-    """Rotate vertices about the Y axis by theta radians (differentiable)."""
+    """Rotate vertices about the Y axis by theta radians (differentiable).
+
+    Accepts a Python float OR a torch tensor for theta. Floats are coerced:
+    torch 2.14's torch.cos/torch.sin require Tensor input (the v8 brute-force
+    yaw init passed `frac * 2.0 * torch.pi`, a float — crashed the job).
+    """
     import torch
 
+    if not torch.is_tensor(theta):
+        theta = torch.tensor(float(theta), device=verts.device, dtype=verts.dtype)
     c = torch.cos(theta)
     s = torch.sin(theta)
     zero = torch.zeros_like(c)
