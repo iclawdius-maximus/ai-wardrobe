@@ -14,6 +14,7 @@ import { Image as ExpoImage } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { useAuth } from '../../lib/authContext';
 import { AvatarScene, type FpsSample } from '../../lib/rendering3d';
+import ErrorBoundary from '../../lib/ota/ErrorBoundary';
 import {
   SPIKE_GATES,
   SPIKE_GATE_MAP,
@@ -110,6 +111,14 @@ function getJobBadge(status: SpikeJobRow['status']): { bg: string; fg: string; l
  * - Persists PASS / CONFIRMED states in Supabase `spike_gates`
  */
 export default function GateDashboardScreen() {
+  return (
+    <ErrorBoundary label="Gate Dashboard">
+      <GateDashboardScreenInner />
+    </ErrorBoundary>
+  );
+}
+
+function GateDashboardScreenInner() {
   const { session } = useAuth();
   const [activeTab, setActiveTab] = useState<DashboardTab>('gates');
 
@@ -211,9 +220,15 @@ export default function GateDashboardScreen() {
       return;
     }
     if (artifacts?.measurements_json) {
-      fetchMeasurementsJson(artifacts.measurements_json).then((data) => {
-        if (!cancelled) setRemoteMeasurements(data);
-      });
+      fetchMeasurementsJson(artifacts.measurements_json)
+        .then((data) => {
+          if (!cancelled) setRemoteMeasurements(data);
+        })
+        .catch((err) => {
+          // unhandled rejection here crashed the app on job-select taps
+          console.warn('measurements fetch failed:', err instanceof Error ? err.message : err);
+          if (!cancelled) setRemoteMeasurements(null);
+        });
     } else {
       setRemoteMeasurements(null);
     }
@@ -917,16 +932,18 @@ export default function GateDashboardScreen() {
               </View>
             )}
 
-            <AvatarScene
-              bodyMesh={{
-                uri: activeGlbUri,
-                label: selectedJob ? `${selectedJob.gate} (${selectedJob.subject_id})` : 'Placeholder',
-              }}
-              garmentMeshes={[]}
-              autoRotate={autoRotate}
-              wireframe={wireframe}
-              onFpsUpdate={setFpsSample}
-            />
+            <ErrorBoundary label="3D viewer" onReset={() => setMeshChoice('primary_glb')}>
+              <AvatarScene
+                bodyMesh={{
+                  uri: activeGlbUri,
+                  label: selectedJob ? `${selectedJob.gate} (${selectedJob.subject_id})` : 'Placeholder',
+                }}
+                garmentMeshes={[]}
+                autoRotate={autoRotate}
+                wireframe={wireframe}
+                onFpsUpdate={setFpsSample}
+              />
+            </ErrorBoundary>
 
             <View style={styles.viewerToggleRow}>
               <View style={styles.toggleItem}>

@@ -27,3 +27,27 @@ if (typeof process.nextTick !== 'function') {
     }
   };
 }
+
+// ── Hermes lacks ES2021 WeakRef/FinalizationRegistry; modern three.js
+//    references them (GPU resource disposal tracking). No-op polyfills are
+//    safe: we dispose three.js resources explicitly via disposeObject3D.
+if (typeof global.FinalizationRegistry === 'undefined') {
+  global.FinalizationRegistry = class FinalizationRegistry {
+    constructor(_callback) {}
+    register(_target, _heldValue, _unregisterToken) {}
+    unregister(_unregisterToken) {}
+    cleanupSome(_callback) {}
+  };
+}
+
+if (typeof global.WeakRef === 'undefined') {
+  // Strong-ref fallback: acceptable for the spike (explicit disposal covers cleanup)
+  global.WeakRef = class WeakRef {
+    constructor(target) {
+      this._target = target;
+    }
+    deref() {
+      return this._target;
+    }
+  };
+}

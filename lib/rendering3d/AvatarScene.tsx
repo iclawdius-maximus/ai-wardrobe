@@ -41,6 +41,13 @@ function TurntableRig({
   const elapsedRef = useRef(0);
 
   useFrame((state, delta) => {
+    // NaN guard: non-finite delta/rotation propagates into GL native layer
+    // and hard-crashes EXGL on device (uncatchable by JS). Sanitize first.
+    if (!Number.isFinite(delta)) delta = 0.016;
+    if (!Number.isFinite(rotationRef.current.rotY)) rotationRef.current.rotY = 0;
+    if (!Number.isFinite(rotationRef.current.rotX)) rotationRef.current.rotX = 0.08;
+    if (!Number.isFinite(state.camera.position.z)) state.camera.position.z = 2.7;
+
     if (autoRotate) {
       rotationRef.current.rotY += delta * 0.55;
     }
@@ -59,14 +66,18 @@ function TurntableRig({
     if (onFpsUpdate) {
       frameCountRef.current += 1;
       elapsedRef.current += delta;
-      if (elapsedRef.current >= 0.5) {
+      if (elapsedRef.current >= 0.5 && frameCountRef.current > 0) {
         const fps = Math.round(frameCountRef.current / elapsedRef.current);
-        const frameTimeMs = Number(((elapsedRef.current / frameCountRef.current) * 1000).toFixed(1));
-        onFpsUpdate({
-          fps,
-          frameTimeMs,
-          meetsM4bTarget: fps >= 28,
-        });
+        if (Number.isFinite(fps)) {
+          const frameTimeMs = Number(
+            ((elapsedRef.current / frameCountRef.current) * 1000).toFixed(1)
+          );
+          onFpsUpdate({
+            fps,
+            frameTimeMs,
+            meetsM4bTarget: fps >= 28,
+          });
+        }
         frameCountRef.current = 0;
         elapsedRef.current = 0;
       }
