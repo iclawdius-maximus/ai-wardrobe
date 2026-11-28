@@ -42,6 +42,7 @@ from common import (
     export_glb,
     hash_inputs,
     render_mesh_panels,
+    sha256_file,
     set_deterministic,
     update_exports_manifest,
 )
@@ -403,7 +404,8 @@ def run_drape(
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "body_npz": str(body_npz.resolve()),
+        # Content hash: body mesh is overwritten in place upstream
+        "body_npz": sha256_file(body_npz),
         "garment_type": garment_type,
         "garment_mesh": str(garment_mesh.resolve()) if garment_mesh else None,
         "poses": list(poses),

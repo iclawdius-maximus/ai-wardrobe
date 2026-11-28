@@ -36,6 +36,7 @@ from common import (
     export_glb,
     hash_inputs,
     render_mesh_panels,
+    sha256_file,
     set_deterministic,
     update_exports_manifest,
 )
@@ -263,7 +264,10 @@ def convert_subject(
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "mhr_npz": str(mhr_npz.resolve()),
+        # Hash the MHR mesh CONTENTS, not its path: M0a overwrites mhr_params.npz
+        # in place on re-runs, so a path-only signature served a stale Anny fit
+        # when a new photo regenerated the primary mesh (observed 2026-11-28).
+        "mhr_npz": sha256_file(mhr_npz),
         "synthetic": synthetic,
     })
 

@@ -216,7 +216,8 @@ def run_compose(
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "body_npz": str(body_npz.resolve()),
+        # Content hash: body mesh is overwritten in place upstream
+        "body_npz": sha256_file(body_npz),
         "ordered_layers": ordered,
         "tuck_mode": tuck_mode,
         "pose_name": pose_name,

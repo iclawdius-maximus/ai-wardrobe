@@ -32,6 +32,7 @@ from common import (
     export_glb,
     hash_inputs,
     render_mesh_panels,
+    sha256_file,
     set_deterministic,
     update_exports_manifest,
 )
@@ -340,7 +341,8 @@ def run_measurements_and_tuning(
     has_targets = bool(targets and any(v is not None for v in targets.values()))
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "anny_npz": str(anny_npz.resolve()),
+        # Content hash: Anny mesh is overwritten in place upstream
+        "anny_npz": sha256_file(anny_npz),
         "targets": targets,
         "synthetic": synthetic,
     })

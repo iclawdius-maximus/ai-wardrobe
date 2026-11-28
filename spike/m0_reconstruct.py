@@ -30,6 +30,7 @@ from common import (
     hash_inputs,
     patch_torch_load_compat,
     render_mesh_panels,
+    sha256_file,
     set_deterministic,
     update_exports_manifest,
 )
@@ -132,7 +133,10 @@ def reconstruct_subject(
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "image": str(image_path.resolve()) if image_path else None,
+        # Hash the image CONTENTS, not its path: same path + new photo must
+        # re-run inference (path-only hashing served stale checkpoints when
+        # photos were re-downloaded to the same job/subject path).
+        "image": sha256_file(image_path) if (image_path and image_path.exists()) else None,
         "hf_repo_id": hf_repo_id,
         "synthetic": synthetic,
     })
