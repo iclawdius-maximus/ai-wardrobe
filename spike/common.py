@@ -304,6 +304,69 @@ def create_synthetic_body_mesh(
     return np.asarray(verts, dtype=np.float32), np.asarray(faces, dtype=np.int32)
 
 
+def auto_upright_vertices(vertices: np.ndarray) -> np.ndarray:
+    """Orient a body mesh upright (head up, feet down) via extent heuristics.
+
+    Robust fix for ground-level / rotated-camera captures: the reconstruction
+    inherits the camera's frame, so the body's long axis can end up sideways or
+    inverted. Heuristic: align the longest extent axis with +Y; choose head-up
+    by comparing end cross-sections (the narrower end is the head).
+    """
+    verts = np.asarray(vertices, dtype=np.float64)
+    if verts.ndim == 3:
+        verts = verts[0]
+    if verts.shape[0] < 10:
+        return vertices
+
+    center = verts.mean(axis=0)
+    centered = verts - center
+
+    # Longest extent axis via bounding box (bodies: height > width > depth)
+    extents = centered.max(axis=0) - centered.min(axis=0)
+    long_axis = int(np.argmax(extents))
+
+    # Direction of the long axis in current frame
+    axis_vec = np.zeros(3)
+    axis_vec[long_axis] = 1.0
+
+    # Head detection: narrower end along the long axis is the head
+    lo_mask = centered[:, long_axis] < np.percentile(centered[:, long_axis], 20)
+    hi_mask = centered[:, long_axis] > np.percentile(centered[:, long_axis], 80)
+
+    def spread(mask: np.ndarray) -> float:
+        if not mask.any():
+            return 0.0
+        pts = centered[mask]
+        other = [i for i in range(3) if i != long_axis]
+        return float(np.linalg.norm(pts[:, other].max(axis=0) - pts[:, other].min(axis=0)))
+
+    lo_spread, hi_spread = spread(lo_mask), spread(hi_mask)
+    # head at the smaller-spread end; orient so head points +Y
+    head_is_hi = hi_spread < lo_spread
+    sign = -1.0 if head_is_hi else 1.0  # flip so head lands on +Y side
+
+    # Rotation: map (sign * axis_vec) -> +Y. Rodrigues rotation about the
+    # cross product of the two unit vectors.
+    target = np.array([0.0, 1.0, 0.0])
+    src = sign * axis_vec
+    cross = np.cross(src, target)
+    if np.linalg.norm(cross) < 1e-8:
+        rot = np.eye(3) if np.dot(src, target) > 0 else np.diag([1.0, -1.0, -1.0])
+    else:
+        cross = cross / np.linalg.norm(cross)
+        dot = float(np.clip(np.dot(src, target), -1.0, 1.0))
+        angle = np.arccos(dot)
+        K = np.array(
+            [[0, -cross[2], cross[1]], [cross[2], 0, -cross[0]], [-cross[1], cross[0], 0]]
+        )
+        rot = np.eye(3) + np.sin(angle) * K + (1 - np.cos(angle)) * (K @ K)
+
+    upright = verts @ rot.T
+    # Feet on the floor: shift so min-Y sits at 0
+    upright[:, 1] -= float(upright[:, 1].min())
+    return upright.astype(np.float32)
+
+
 def export_glb(
     meshes: Sequence[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]],
     out_path: Path,
@@ -315,6 +378,7 @@ def export_glb(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     scene = trimesh.Scene()
     for name, verts, faces, rgba in meshes:
+        verts = auto_upright_vertices(np.asarray(verts))
         mesh = trimesh.Trimesh(vertices=np.asarray(verts), faces=np.asarray(faces), process=False)
         color = np.asarray(rgba, dtype=np.uint8)
         mesh.visual.vertex_colors = np.tile(color, (len(mesh.vertices), 1))

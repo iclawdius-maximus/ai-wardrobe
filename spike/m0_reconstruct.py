@@ -59,9 +59,14 @@ def run_sam_3d_body_on_image(
     estimator: Any,
 ) -> Dict[str, Any]:
     """Run SAM 3D Body on a single RGB image and extract MHR parameters."""
-    from PIL import Image
+    from PIL import Image, ImageOps
 
-    img_rgb = np.asarray(Image.open(image_path).convert("RGB"))
+    # EXIF normalization: apply (then strip) the orientation tag so mirrored /
+    # rotated phone photos are upright pixels before inference. Fixes the
+    # upside-down meshes seen with ground-level + front-camera captures.
+    img = Image.open(image_path)
+    img = ImageOps.exif_transpose(img)
+    img_rgb = np.asarray(img.convert("RGB"))
     outputs = estimator.process_one_image(img_rgb)
     if not outputs:
         raise RuntimeError(f"SAM 3D Body detected no human subject in {image_path}")

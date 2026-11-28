@@ -287,8 +287,9 @@ export default function AvatarScene({
         },
         onPanResponderMove: (_evt, gestureState) => {
           rotationRef.current.rotY = dragStartRef.current.rotY + gestureState.dx * 0.012;
+          // Wider vertical range (full ±π) so flip controls and drag coexist
           const nextX = dragStartRef.current.rotX + gestureState.dy * 0.008;
-          rotationRef.current.rotX = Math.max(-0.55, Math.min(0.65, nextX));
+          rotationRef.current.rotX = Math.max(-Math.PI, Math.min(Math.PI, nextX));
         },
       }),
     []
@@ -300,6 +301,15 @@ export default function AvatarScene({
 
   const resetCamera = () => {
     rotationRef.current = { rotY: 0, rotX: 0.08, zoom: 2.7 };
+  };
+
+  // Manual orientation corrections (belt-and-suspenders for capture-geometry issues)
+  const flipVertical = () => {
+    rotationRef.current.rotX = rotationRef.current.rotX + Math.PI;
+  };
+
+  const yawQuarter = () => {
+    rotationRef.current.rotY = rotationRef.current.rotY + Math.PI / 2;
   };
 
   return (
@@ -369,6 +379,12 @@ export default function AvatarScene({
           </TouchableOpacity>
           <TouchableOpacity style={styles.ctrlBtn} onPress={resetCamera}>
             <Text style={styles.ctrlBtnText}>Reset</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.ctrlBtn} onPress={flipVertical}>
+            <Text style={styles.ctrlBtnText}>Flip</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.ctrlBtn} onPress={yawQuarter}>
+            <Text style={styles.ctrlBtnText}>Yaw</Text>
           </TouchableOpacity>
         </View>
       </View>
