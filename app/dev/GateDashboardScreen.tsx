@@ -38,12 +38,12 @@ type DashboardTab = 'gates' | 'capture' | 'results';
 type MeshChoiceKey = 'primary_glb' | 'mhr_glb' | 'anny_glb' | 'tuned_glb' | 'dressed_glb' | 'drape_glb';
 
 const MESH_CHOICES: Array<{ key: MeshChoiceKey; label: string }> = [
-  { key: 'primary_glb', label: 'Primary' },
   { key: 'mhr_glb', label: 'MHR' },
   { key: 'anny_glb', label: 'Anny' },
   { key: 'tuned_glb', label: 'Tuned' },
   { key: 'dressed_glb', label: 'Dressed' },
   { key: 'drape_glb', label: 'Drape' },
+  { key: 'primary_glb', label: 'Primary' },
 ];
 
 const SUBJECT_PRESETS = ['public_test', 'subject_01', 'subject_02', 'subject_03'];
@@ -206,10 +206,8 @@ function GateDashboardScreenInner() {
     [jobs, selectedJobId]
   );
 
-  // Reset mesh selection when switching jobs
-  useEffect(() => {
-    setMeshChoice('primary_glb');
-  }, [selectedJob?.id]);
+  // Reset mesh selection when switching jobs — the job's primary mesh is
+  // auto-selected once availableMeshes resolves (see below).
 
   // Fallback fetch of measurements_json if measurements_summary wasn't inlined
   useEffect(() => {
@@ -392,21 +390,35 @@ function GateDashboardScreenInner() {
     [latestJobByGate, session?.user?.id]
   );
 
-  // Resolve available GLB mesh URLs for the selected job
+  // Resolve available GLB mesh URLs for the selected job (keep real slot names;
+  // mark whichever matches primary_glb with ★ instead of hiding its name).
   const availableMeshes = useMemo(() => {
     const artifacts = selectedJob?.artifact_urls;
     if (!artifacts) return [];
+    const primaryUri = artifacts.primary_glb || null;
     const seen = new Set<string>();
-    const items: Array<{ key: MeshChoiceKey; label: string; uri: string }> = [];
+    const items: Array<{ key: MeshChoiceKey; label: string; uri: string; isPrimary: boolean }> = [];
     for (const choice of MESH_CHOICES) {
       const uri = artifacts[choice.key];
       if (typeof uri === 'string' && uri.length > 0 && !seen.has(uri)) {
         seen.add(uri);
-        items.push({ key: choice.key, label: choice.label, uri });
+        const isPrimary = primaryUri === uri;
+        items.push({
+          key: choice.key,
+          label: isPrimary ? `${choice.label} ★` : choice.label,
+          uri,
+          isPrimary,
+        });
       }
     }
     return items;
   }, [selectedJob?.artifact_urls]);
+
+  // Reset mesh selection to the job's primary slot when switching jobs
+  useEffect(() => {
+    const primaryItem = availableMeshes.find((m) => m.isPrimary);
+    setMeshChoice(primaryItem?.key ?? availableMeshes[0]?.key ?? 'mhr_glb');
+  }, [selectedJob?.id, availableMeshes]);
 
   const activeGlbUri = useMemo(() => {
     const chosen = availableMeshes.find((m) => m.key === meshChoice);
@@ -957,7 +969,9 @@ function GateDashboardScreenInner() {
             </View>
 
             <Text style={styles.helperText} numberOfLines={1}>
-              {activeGlbUri ? `Loaded: ${activeGlbUri}` : 'Showing built-in placeholder (no .glb returned yet)'}
+              {activeGlbUri
+                ? `Loaded: ${activeGlbUri.split('/').pop()}`
+                : 'Showing built-in placeholder (no .glb returned yet)'}
             </Text>
           </View>
 

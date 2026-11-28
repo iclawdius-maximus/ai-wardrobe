@@ -107,6 +107,10 @@ def _ellipse_inliers_ransac(
             continue
         if not np.all(np.isfinite(sol)):
             continue
+        # v13: enforce strict ellipse (b^2 - 4ac < 0) so RANSAC cannot fit a
+        # 2-branch hyperbola spanning torso + both abducted arms.
+        if sol[1] * sol[1] - 4.0 * sol[0] * sol[2] >= -1e-6:
+            continue
         resid = conic_resid(sol)
         inl = resid < resid_thr_m
         if inl.sum() >= min_inliers and inl.sum() > best_count:
@@ -118,7 +122,7 @@ def _ellipse_inliers_ransac(
     # One least-squares refinement pass on the consensus set
     try:
         sol, *_ = np.linalg.lstsq(A_full[best_inliers], np.ones(int(best_inliers.sum())), rcond=None)
-        if np.all(np.isfinite(sol)):
+        if np.all(np.isfinite(sol)) and (sol[1] * sol[1] - 4.0 * sol[0] * sol[2] < -1e-6):
             resid = conic_resid(sol)
             inl = resid < resid_thr_m
             if inl.sum() >= min_inliers:
@@ -129,29 +133,29 @@ def _ellipse_inliers_ransac(
 
 
 def _refine_band_perimeter(
-    pts_xz: np.ndarray, raw_perim_m: float, fallback_halfwidth: float
-) -> Tuple[float, str]:
-    """v12 band perimeter: RANSAC-ellipse inlier hull with anatomical gates.
+    pts_xz: np.ndarray, raw_perim_m: float, raw_hull_xz: np.ndarray, fallback_halfwidth: float
+) -> Tuple[float, np.ndarray, str]:
+    """v12/v13 band perimeter: RANSAC-ellipse inlier hull with anatomical gates.
 
-    Returns (perimeter_m, backend_note). Gates:
-      - ellipse-inlier hull must be at least 55% of raw (can't discard half the
-        body); and within anatomical bounds; and not LARGER than raw.
-      - any failure => keep the raw hull value, note "raw-hull (refinement
-        rejected)".
+    Returns (perimeter_m, hull_xz, backend_note).
+    v13: lowered min ratio from 0.55 to 0.35 so a slim ~100cm torso with
+    widely abducted arms (raw hull ~210cm -> ratio ~0.48) is NOT falsely
+    rejected; anatomical bounds [0.55m, 1.60m] + strict ellipse check guard
+    against degenerate fits.
     """
     inliers = _ellipse_inliers_ransac(pts_xz)
     if inliers is None:
-        return raw_perim_m, "raw-hull (too few points)"
-    perim, _ = _convex_hull_perimeter_2d(inliers)
+        return raw_perim_m, raw_hull_xz, "raw-hull (too few points)"
+    perim, hull_xz = _convex_hull_perimeter_2d(inliers)
     if perim <= 0.0:
-        return raw_perim_m, "raw-hull (degenerate fit)"
+        return raw_perim_m, raw_hull_xz, "raw-hull (degenerate fit)"
     if perim > raw_perim_m:
-        return raw_perim_m, "raw-hull (fit larger than raw)"
-    if perim < 0.55 * raw_perim_m:
-        return raw_perim_m, "raw-hull (fit discarded too much)"
+        return raw_perim_m, raw_hull_xz, "raw-hull (fit larger than raw)"
+    if perim < 0.35 * raw_perim_m:
+        return raw_perim_m, raw_hull_xz, "raw-hull (fit discarded too much)"
     if not (_TORSO_CIRC_MIN_M <= perim <= _TORSO_CIRC_MAX_M):
-        return raw_perim_m, "raw-hull (fit outside anatomical bounds)"
-    return perim, "ellipse-inlier hull"
+        return raw_perim_m, raw_hull_xz, "raw-hull (fit outside anatomical bounds)"
+    return perim, hull_xz, "ellipse-inlier hull"
 
 
 def _convex_hull_perimeter_2d(pts_xz: np.ndarray) -> Tuple[float, np.ndarray]:
@@ -238,12 +242,12 @@ def extract_iso8559_measurements(
         raw_perim_m, hull_xz = _convex_hull_perimeter_2d(pts_xz)
         # v12: RANSAC-ellipse refinement strips arm points from the band
         # before measuring (raw hull caught abducted arms: hips 206cm).
-        perim_m, refine_note = _refine_band_perimeter(pts_xz, raw_perim_m, band_half)
+        perim_m, refined_hull_xz, refine_note = _refine_band_perimeter(pts_xz, raw_perim_m, hull_xz, band_half)
         circ_cm = round(perim_m * 100.0, 2)
         measurements[key] = circ_cm
         refine_notes[key] = refine_note
 
-        ring_pts = np.column_stack([hull_xz[:, 0], np.full(len(hull_xz), y_level), hull_xz[:, 1]])
+        ring_pts = np.column_stack([refined_hull_xz[:, 0], np.full(len(refined_hull_xz), y_level), refined_hull_xz[:, 1]])
         label = f"{key.replace('_cm', '').title()}: {circ_cm:.1f} cm"
         rings.append({"name": key, "points": ring_pts, "color": colors[key], "label": label})
 
@@ -454,6 +458,7 @@ def run_measurements_and_tuning(
     has_targets = bool(targets and any(v is not None for v in targets.values()))
     input_sig = hash_inputs({
         "subject_id": subject_id,
+        "algo_version": "m0c_v13",
         # Content hash: Anny mesh is overwritten in place upstream
         "anny_npz": sha256_file(anny_npz),
         "targets": targets,
@@ -595,6 +600,7 @@ def run_measurements_and_tuning(
     metrics = {
         **timer.to_dict(),
         "untuned_measurements": before["measurements"],
+        "refinement": before.get("refinement"),
         "m1b": m1b_payload,
     }
     ckpt.save("m0c_m1b_measurements", input_sig, outputs, metrics)

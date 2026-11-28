@@ -424,7 +424,7 @@ class SpikeJobWorker:
                     out_dir=self.out_dir,
                     cache_dir=self.cache_dir,
                     synthetic=self.synthetic,
-                    force=self.force or bool(m0a_res),
+                    force=self.force or bool(m0a_res) or gate == "M0b",
                 )
                 if m0b_res.get("metrics"):
                     stage_timings.append(m0b_res["metrics"])
@@ -526,6 +526,10 @@ class SpikeJobWorker:
             measurements_json_path = subject_dir / f"measurements_{job_id}.json"
             atomic_write_json(measurements_json_path, measurements_summary)
 
+            m0a_out = (m0a_res or {}).get("outputs") or {}
+            m0b_out = (m0b_res or {}).get("outputs") or {}
+            m0c_out = (m0c_res or {}).get("outputs") or {}
+
             mhr_glb_url = self._maybe_upload(
                 str(subject_dir / "mhr_mesh.glb"), artifact_prefix, "mhr_mesh.glb"
             )
@@ -533,7 +537,7 @@ class SpikeJobWorker:
                 str(subject_dir / "anny_mesh.glb"), artifact_prefix, "anny_mesh.glb"
             )
             tuned_glb_url = self._maybe_upload(
-                str(subject_dir / "anny_tuned.glb"), artifact_prefix, "anny_tuned.glb"
+                m0c_out.get("tuned_glb"), artifact_prefix, "anny_tuned.glb"
             )
 
             drape_glb_url: Optional[str] = None
@@ -571,9 +575,6 @@ class SpikeJobWorker:
                 )
 
             overlays: List[Dict[str, str]] = []
-            m0a_out = (m0a_res or {}).get("outputs") or {}
-            m0b_out = (m0b_res or {}).get("outputs") or {}
-            m0c_out = (m0c_res or {}).get("outputs") or {}
 
             overlay_candidates: List[Tuple[str, Optional[str], str]] = [
                 ("M0a — SAM 3D Body MHR", m0a_out.get("preview_png"), "m0a_reconstruct.png"),
@@ -622,7 +623,7 @@ class SpikeJobWorker:
                 primary_glb = drape_glb_url
             elif gate in ("M1b", "M4a") and tuned_glb_url:
                 primary_glb = tuned_glb_url
-            elif gate == "M0a" and mhr_glb_url:
+            elif gate in ("M0a", "M0b") and mhr_glb_url:
                 primary_glb = mhr_glb_url
             else:
                 primary_glb = tuned_glb_url or anny_glb_url or mhr_glb_url or dressed_glb_url

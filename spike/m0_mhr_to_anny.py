@@ -111,9 +111,9 @@ def chamfer_distance_torch(
 
 def _detect_arm_indices(
     verts_np: np.ndarray,
-    y_frac_lo: float = 0.58,
+    y_frac_lo: float = 0.38,
     y_frac_hi: float = 0.90,
-    x_gap_m: float = 0.03,
+    x_gap_m: float = 0.025,
     slice_m: float = 0.02,
     max_cluster_frac: float = 0.30,
 ) -> np.ndarray:
@@ -128,8 +128,10 @@ def _detect_arm_indices(
     lateral clusters are arm points. Anny's fixed 14K topology means the
     detected indices stay valid for every pose the fit predicts.
 
-    Corridor starts above thigh level so separated thighs can't be flagged;
-    cluster-size cap keeps a whole leg from ever being flagged.
+    v13: corridor lowered to 0.38H so forearms/wrists/hands at hip level
+    (0.49-0.55H) are inspected; separated thighs below 0.54H are protected
+    by requiring the cluster centroid to sit well outside the torso
+    centerline (> 0.145 * height laterally).
     Returns a boolean mask (True = arm-region point).
     """
     v = np.asarray(verts_np, dtype=np.float64)
@@ -142,6 +144,10 @@ def _detect_arm_indices(
         return mask
     y0 = ymin + y_frac_lo * height
     y1 = ymin + y_frac_hi * height
+    thigh_guard_y = ymin + 0.54 * height
+    # Median torso centerline from upper-chest/waist core (immune to asymmetric arms)
+    core_sel = (v[:, 1] >= ymin + 0.58 * height) & (v[:, 1] <= ymin + 0.80 * height)
+    body_cx = float(np.median(v[core_sel, 0])) if core_sel.any() else float(np.median(v[:, 0]))
     step = slice_m
     edges = np.arange(y0, y1 + step, step)
     for e0, e1 in zip(edges[:-1], edges[1:]):
@@ -166,15 +172,148 @@ def _detect_arm_indices(
         for c in clusters:
             if c is torso:
                 continue
-            if len(c) <= max_cluster_frac * len(sel):
-                mask[sel[c]] = True
+            if len(c) > max_cluster_frac * len(sel):
+                continue
+            # Below hip level, separated legs can form 2 clusters; only flag
+            # a lateral cluster there if its centroid is well outside thigh
+            # width (|x - body_cx| > 0.145 * height, ~25cm on a 1.75m body).
+            if e1 <= thigh_guard_y:
+                c_cx = float(np.mean(pts[c, 0]))
+                if abs(c_cx - body_cx) <= 0.145 * height:
+                    continue
+            mask[sel[c]] = True
     return mask
+
+
+def _torso_ellipse_inliers_2d(
+    pts_xz: np.ndarray,
+    body_cx: float,
+    height_m: float,
+    resid_thr_m: float = 0.022,
+    n_iter: int = 1200,
+    rng_seed: int = 42,
+) -> np.ndarray:
+    """Return boolean mask of torso-core points in a 2D (X, Z) girth slice.
+
+    v13: MHR hip/waist slices can have arms FUSED with zero x-gap (raw hull
+    210cm). Fits a strict ellipse (b^2 - 4ac < 0) centered near body_cx via
+    RANSAC; points outside the ellipse (or beyond the lateral envelope) are
+    marked False so arm-contaminated target points NEVER receive girth-band
+    upweighting in the fit loss.
+    """
+    n = len(pts_xz)
+    if n < 24:
+        return np.abs(pts_xz[:, 0] - body_cx) <= 0.14 * height_m
+
+    # Lateral plausibility envelope: even broad hips/chest sit within ~26cm
+    # half-width on a 1.75m adult; abducted arms extend 25-45cm laterally.
+    max_half_x = 0.15 * height_m
+    near_core = np.abs(pts_xz[:, 0] - body_cx) <= max_half_x
+    cand_idx = np.where(near_core)[0]
+    if len(cand_idx) < 16:
+        return near_core
+
+    rng = np.random.default_rng(rng_seed)
+    A_full = np.column_stack(
+        [
+            pts_xz[:, 0] ** 2,
+            pts_xz[:, 0] * pts_xz[:, 1],
+            pts_xz[:, 1] ** 2,
+            pts_xz[:, 0],
+            pts_xz[:, 1],
+        ]
+    )
+    best_inl: Optional[np.ndarray] = None
+    best_cnt = 0
+    sample_pool = cand_idx
+    for _ in range(n_iter):
+        idx = rng.choice(sample_pool, 8, replace=False)
+        try:
+            sol, *_ = np.linalg.lstsq(A_full[idx], np.ones(8), rcond=None)
+        except Exception:
+            continue
+        if not np.all(np.isfinite(sol)):
+            continue
+        a, b, c, d, e = sol
+        # Strict ellipse check: b^2 - 4ac < 0 (rejects 2-branch hyperbolas!)
+        disc = b * b - 4.0 * a * c
+        if disc >= -1e-6:
+            continue
+        # Ellipse center must sit near the torso centerline
+        cx = (2.0 * c * d - b * e) / disc
+        if abs(cx - body_cx) > 0.08 * height_m:
+            continue
+        r = A_full @ sol - 1.0
+        gx = 2.0 * a * pts_xz[:, 0] + b * pts_xz[:, 1] + d
+        gy = b * pts_xz[:, 0] + 2.0 * c * pts_xz[:, 1] + e
+        dist = np.abs(r) / (np.sqrt(gx * gx + gy * gy) + 1e-9)
+        inl = (dist < resid_thr_m) & near_core
+        cnt = int(inl.sum())
+        if cnt >= 12 and cnt > best_cnt:
+            best_inl, best_cnt = inl, cnt
+            if best_cnt >= int(0.80 * len(sample_pool)):
+                break
+
+    return best_inl if best_inl is not None else near_core
+
+
+def _build_target_weights_and_arm_mask(
+    target_verts_np: np.ndarray,
+    target_height_m: float,
+    girth_band_weight: float = 2.0,
+    arm_region_weight: float = 0.25,
+    half_width_frac: float = 0.03,
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, float]]:
+    """Build v13 torso-clean target weights and arm mask on feet-at-zero verts.
+
+    1. Detect separated arms across [0.38H, 0.90H] via _detect_arm_indices.
+    2. In each girth band (0.52H, 0.62H, 0.74H), fit a strict torso ellipse:
+       - Verified torso inliers get girth_band_weight.
+       - Band outliers (arm-fused hips/waist points!) are added to arm_mask
+         and downweighted to arm_region_weight, NEVER upweighted.
+    3. In the rest of the arm corridor [0.40H, 0.84H], any point laterally
+       beyond 0.165 * height_m from the torso centerline is also marked arm.
+    """
+    v = np.asarray(target_verts_np, dtype=np.float64)
+    n = len(v)
+    arm_mask = _detect_arm_indices(v, y_frac_lo=0.38, y_frac_hi=0.90)
+    core_sel = (v[:, 1] >= 0.58 * target_height_m) & (v[:, 1] <= 0.80 * target_height_m)
+    body_cx = float(np.median(v[core_sel, 0])) if core_sel.any() else float(np.median(v[:, 0]))
+
+    # Catch fused/wide lateral arm points anywhere in arm corridor [0.40H, 0.84H]
+    corridor = (v[:, 1] >= 0.40 * target_height_m) & (v[:, 1] <= 0.84 * target_height_m)
+    arm_mask |= corridor & (np.abs(v[:, 0] - body_cx) > 0.165 * target_height_m)
+
+    w = np.ones(n, dtype=np.float32)
+    band_inlier_count = 0
+    band_outlier_count = 0
+    half = half_width_frac * target_height_m
+    for ratio in (0.52, 0.62, 0.74):
+        level = ratio * target_height_m
+        sel = np.where(np.abs(v[:, 1] - level) <= half)[0]
+        if len(sel) < 8:
+            continue
+        inl = _torso_ellipse_inliers_2d(v[sel][:, [0, 2]], body_cx, target_height_m)
+        # Also exclude points already flagged as separated arms
+        inl = inl & (~arm_mask[sel])
+        w[sel[inl]] = girth_band_weight
+        arm_mask[sel[~inl]] = True
+        band_inlier_count += int(inl.sum())
+        band_outlier_count += int((~inl).sum())
+
+    w[arm_mask] = arm_region_weight
+    stats = {
+        "target_arm_frac": round(float(arm_mask.mean()), 4),
+        "target_band_inliers": band_inlier_count,
+        "target_band_outliers_masked": band_outlier_count,
+    }
+    return w, arm_mask, stats
 
 
 def _girth_band_weights_torch(
     y: "torch.Tensor",
     height_m: float,
-    band_weight: float = 3.0,
+    band_weight: float = 2.0,
     half_width_frac: float = 0.03,
 ) -> "torch.Tensor":
     """Per-point loss weights emphasizing torso girth bands (v12).
@@ -305,9 +444,11 @@ def convert_mhr_to_anny_pytorch(
     lr_stage1: float = 0.03,
     lr_stage2: float = 0.01,
     lr_stage3: float = 0.002,
-    local_reg_weight: float = 0.002,
-    girth_band_weight: float = 3.0,
+    local_reg_weight: float = 0.008,
+    girth_band_weight: float = 2.0,
     arm_region_weight: float = 0.25,
+    arm_reg_weight: float = 0.015,
+    max_arm_rad: float = 0.75,
 ) -> Dict[str, Any]:
     """Fit Naver Anny semantic + local blendshape params to an MHR mesh.
 
@@ -343,22 +484,20 @@ def convert_mhr_to_anny_pytorch(
     # Target height (meters, feet at y=0)
     target_height_m = float(target_verts[:, 1].max().item())
 
-    # --- v12: body-shape-focused loss weighting ---
-    # (1) Girth-band upweighting: the v10 fit left the Anny torso ~4cm deeper
-    #     than the MHR target; uniform chamfer averages that residual away.
-    # (2) Arm-region downweighting: arm points are pose-dominated noise (Anny
-    #     rest pose abducts the arms; the MHR capture protocol asks for slight
-    #     abduction). They must not steal fit budget from torso shape.
+    # --- v13: torso-clean girth-band weighting + full-corridor arm masking ---
+    # v12 weighted the raw hips band (0.52H) by 3.0x while _detect_arm_indices
+    # started at 0.58H — so arm-fused MHR hip points (210cm hull) received 3.0x
+    # weight and inflated Anny waist/hips to 140-154cm. v13 fits a strict torso
+    # ellipse per band so ONLY verified torso points get girth_band_weight (2.0),
+    # and all arm/hand points across [0.38H, 0.90H] get arm_region_weight (0.25).
     with torch.no_grad():
-        target_arm_mask = _detect_arm_indices(target_verts.detach().cpu().numpy())
-        target_w = _girth_band_weights_torch(
-            target_verts[:, 1], target_height_m, band_weight=girth_band_weight
+        target_w_np, target_arm_mask, target_mask_stats = _build_target_weights_and_arm_mask(
+            target_verts.detach().cpu().numpy(),
+            target_height_m,
+            girth_band_weight=girth_band_weight,
+            arm_region_weight=arm_region_weight,
         )
-        target_w = torch.where(
-            torch.from_numpy(target_arm_mask).to(device),
-            torch.full_like(target_w, arm_region_weight),
-            target_w,
-        )
+        target_w = torch.from_numpy(target_w_np).to(device=device, dtype=torch.float32)
 
     labels = list(getattr(model, "phenotype_labels", ANNY_SEMANTIC_PARAM_NAMES))
     bone_count = int(getattr(model, "bone_count", 163))
@@ -455,31 +594,14 @@ def convert_mhr_to_anny_pytorch(
     )
 
     def _pose() -> "torch.Tensor":
-        """pose_eye + learnable arm-bone local rotations (rest pose at identity)."""
+        """pose_eye + bounded learnable arm-bone local rotations (<= max_arm_rad)."""
         if arm_rotvecs is None:
             return pose_eye
         pose = pose_eye.clone()
         for j, bi in enumerate(arm_idx):
-            pose[0, bi, :3, :3] = _rotvec_to_rotmat(arm_rotvecs[j])
+            bounded = max_arm_rad * torch.tanh(arm_rotvecs[j])
+            pose[0, bi, :3, :3] = _rotvec_to_rotmat(bounded)
         return pose
-
-    # v12: Anny's fixed 14K topology — arm indices detected ONCE on the chosen
-    # upright base mesh remain valid for every phenotype/pose the fit predicts.
-    anny_arm_mask = _detect_arm_indices(base_verts_chosen.detach().cpu().numpy())
-    anny_arm_t = torch.from_numpy(anny_arm_mask).to(device)
-    target_arm_t = torch.from_numpy(target_arm_mask).to(device)
-
-    def _pred_weights(pred: "torch.Tensor") -> "torch.Tensor":
-        """Girth-band weights x arm-region downweight for predicted vertices.
-
-        Y is re-normalized feet-at-zero before band lookup: the fit's
-        translation is learnable, so pred y-min can drift off 0 mid-stage.
-        """
-        y = pred[:, 1].detach()
-        ymin = float(y.min().item())
-        h = max(1e-4, float(y.max().item()) - ymin)
-        w = _girth_band_weights_torch(y - ymin, h, band_weight=girth_band_weight)
-        return torch.where(anny_arm_t, torch.full_like(w, arm_region_weight), w)
 
     # Yaw init: brute-force the best eighth-turn alignment of the base to the
     # target (Anny rest facing vs MHR camera-frame facing are unknown relative).
@@ -493,6 +615,46 @@ def convert_mhr_to_anny_pytorch(
             cd = float(chamfer_distance_torch(v, target_verts))
             if cd < best_cd:
                 best_cd, best_yaw = cd, float(theta)
+
+        # v13: compute Anny's fixed-topology arm mask AFTER applying best_yaw
+        # (so X is guaranteed left-right) AND across the full [0.38H, 0.90H]
+        # corridor + torso-ellipse exclusion, so Anny's forearms/hands NEVER
+        # receive girth-band upweight.
+        base_aligned = _yaw_rotate(base_verts_chosen, best_yaw) * scale_init
+        base_aligned = base_aligned - base_aligned.mean(dim=0, keepdim=True)
+        base_aligned[:, 1] -= base_aligned[:, 1].min()
+        base_aligned_h = float(base_aligned[:, 1].max().item())
+        _, anny_arm_mask, _ = _build_target_weights_and_arm_mask(
+            base_aligned.detach().cpu().numpy(),
+            base_aligned_h,
+            girth_band_weight=girth_band_weight,
+            arm_region_weight=arm_region_weight,
+        )
+        # Also leverage Anny skinning weights if exposed on the model object
+        for attr in ("blend_weights", "lbs_weights", "weights"):
+            bw = getattr(model, attr, None)
+            if bw is not None and hasattr(bw, "shape") and bw.shape[0] == len(anny_arm_mask) and bw.shape[-1] == bone_count:
+                arm_hand_idx = [
+                    i for i, b in enumerate(bone_labels)
+                    if any(tok in str(b).lower() for tok in ("arm", "shoulder", "wrist", "hand", "finger", "thumb", "elbow"))
+                ]
+                if arm_hand_idx:
+                    bw_np = bw.detach().cpu().numpy() if torch.is_tensor(bw) else np.asarray(bw)
+                    anny_arm_mask |= (bw_np[:, arm_hand_idx].sum(axis=1) > 0.35)
+                break
+
+    anny_arm_t = torch.from_numpy(anny_arm_mask).to(device)
+    target_arm_t = torch.from_numpy(target_arm_mask).to(device)
+    y_unit = torch.tensor([0.0, 1.0, 0.0], device=device)
+
+    def _pred_weights(pred: "torch.Tensor") -> "torch.Tensor":
+        """Girth-band weights x arm-region downweight in the shared feet-at-zero target frame.
+
+        pred is floor-pinned to y=0 by every stage (v13), so band levels can
+        be evaluated directly against target_height_m.
+        """
+        w = _girth_band_weights_torch(pred[:, 1].detach(), target_height_m, band_weight=girth_band_weight)
+        return torch.where(anny_arm_t, torch.full_like(w, arm_region_weight), w)
 
     # Stage 1: optimize semantic phenotypes in unconstrained logit space -> sigmoid [0, 1]
     pheno_logits = torch.nn.Parameter(torch.zeros(len(labels), device=device))
@@ -510,8 +672,10 @@ def convert_mhr_to_anny_pytorch(
         pheno_kwargs = {k: probs[i : i + 1] for i, k in enumerate(labels)}
         out = model(pose_parameters=_pose(), phenotype_kwargs=pheno_kwargs, **pp_kwargs)
         pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
-        pred_verts = pred_verts - pred_verts[:, 1].min() * torch.tensor([0.0, 1.0, 0.0], device=device)
+        pred_verts = pred_verts - pred_verts[:, 1].min() * y_unit
         loss = chamfer_distance_torch(pred_verts, target_verts, w_src=_pred_weights(pred_verts), w_tgt=target_w)
+        if arm_rotvecs is not None:
+            loss = loss + arm_reg_weight * arm_rotvecs.pow(2).mean()
         loss.backward()
         opt1.step()
 
@@ -539,8 +703,11 @@ def convert_mhr_to_anny_pytorch(
             **pp_kwargs,
         )
         pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
+        pred_verts = pred_verts - pred_verts[:, 1].min() * y_unit
         chamfer_m = chamfer_distance_torch(pred_verts, target_verts, w_src=_pred_weights(pred_verts), w_tgt=target_w)
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
+        if arm_rotvecs is not None:
+            reg = reg + arm_reg_weight * arm_rotvecs.pow(2).mean()
         (chamfer_m + reg).backward()
         opt2.step()
         final_chamfer_m = float(chamfer_m.detach().cpu().item())
@@ -569,8 +736,11 @@ def convert_mhr_to_anny_pytorch(
             **pp_kwargs,
         )
         pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
+        pred_verts = pred_verts - pred_verts[:, 1].min() * y_unit
         chamfer_m = chamfer_distance_torch(pred_verts, target_verts, w_src=_pred_weights(pred_verts), w_tgt=target_w)
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
+        if arm_rotvecs is not None:
+            reg = reg + arm_reg_weight * arm_rotvecs.pow(2).mean()
         (chamfer_m + reg).backward()
         opt3.step()
         final_chamfer_m = float(chamfer_m.detach().cpu().item())
@@ -588,7 +758,8 @@ def convert_mhr_to_anny_pytorch(
         arm_pose_out = (
             {
                 str(bone_labels[bi]): [
-                    round(float(x), 4) for x in arm_rotvecs[j].detach().cpu().tolist()
+                    round(float(x), 4)
+                    for x in (max_arm_rad * torch.tanh(arm_rotvecs[j])).detach().cpu().tolist()
                 ]
                 for j, bi in enumerate(arm_idx)
             }
@@ -602,19 +773,12 @@ def convert_mhr_to_anny_pytorch(
         # BOTH meshes and upweights girth bands — the body-shape quality signal
         # the M0b gate actually cares about (arm pose is pose, not shape).
         full_err_m = float(chamfer_distance_torch(pred_verts, target_verts).item())
-        pred_arm_mask = _detect_arm_indices(verts_np)
-        pred_keep_t = torch.from_numpy(~pred_arm_mask).to(device)
+        pred_keep_t = ~anny_arm_t
         if bool(pred_keep_t.any()) and bool((~target_arm_t).any()):
-            pred_y = pred_verts[:, 1].detach()
-            pred_ymin = float(pred_y.min().item())
-            pred_h = max(1e-4, float(pred_y.max().item()) - pred_ymin)
             w_src = _girth_band_weights_torch(
-                pred_y[pred_keep_t] - pred_ymin, pred_h, band_weight=girth_band_weight
+                pred_verts[pred_keep_t, 1].detach(), target_height_m, band_weight=girth_band_weight
             )
-            tgt_y = target_verts[~target_arm_t, 1].detach()
-            w_tgt = _girth_band_weights_torch(
-                tgt_y, target_height_m, band_weight=girth_band_weight
-            )
+            w_tgt = target_w[~target_arm_t]
             torso_err_m = float(
                 chamfer_distance_torch(
                     pred_verts[pred_keep_t],
@@ -662,6 +826,10 @@ def convert_mhr_to_anny_pytorch(
         "height_rescale": round(height_rescale, 4),
         "pose_parameterization": chosen_param or "class-default",
         "arm_pose": arm_pose_out,
+        "arm_mask_stats": {
+            **target_mask_stats,
+            "anny_arm_frac": round(float(anny_arm_mask.mean()), 4),
+        },
         "rest_rotation": "axis-aligned" if base_stats.get(chosen_param or "class-default", {}).get("rest_rotation") == "axis-aligned" else "identity",
         "base_mesh_stats": base_stats,
         "final_mesh_stats": final_stats,
@@ -714,6 +882,7 @@ def convert_subject(
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
+        "algo_version": "m0b_v13",
         # Hash the MHR mesh CONTENTS, not its path: M0a overwrites mhr_params.npz
         # in place on re-runs, so a path-only signature served a stale Anny fit
         # when a new photo regenerated the primary mesh (observed 2026-11-28).
@@ -756,6 +925,7 @@ def convert_subject(
                 "semantic_params": converted["semantic_params"],
                 "local_blendshapes": converted["local_blendshapes"],
                 "arm_pose": converted.get("arm_pose", {}),
+                "arm_mask_stats": converted.get("arm_mask_stats", {}),
                 "surface_error_mm": converted["surface_error_mm"],
                 "torso_surface_error_mm": converted.get("torso_surface_error_mm"),
                 "backend": converted["backend"],
