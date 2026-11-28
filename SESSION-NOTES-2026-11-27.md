@@ -816,6 +816,8 @@ Build `dda1c923` finished in ~5 min (SDK 54, commit ae844d7 = spike/mvp-implemen
 - `spike/m5-slice` (3 commits): run_slice.py end-to-end pass (7 timed stages, 14 artifacts), native Share sheet + Save to Photos, timing/cost table, B2B demo share images
 All branches fork from df6272d. TSC green on all. **Merge note:** GateDashboardScreen.tsx, worker.py, spike_jobs.sql touched by multiple branches — expect small reconciliation when folding into spike/mvp-implementation. **Not yet merged** — awaiting J's go (or merge after M0a field test passes).
 
+**Colab milestone (20:29 EST):** J's v6 notebook Cell 1 setup completed clean (verification green), Cell 2 worker running and polling. Next: J went to the app to run M0a — reported missing dashboard entry → fixed + OTA banner shipped (see below). M0a in-app run is the next pending step.
+
 ## Dashboard Missing + OTA Indicator Fix (J report 20:30 EST — shipped 20:33 EST)
 **J's report:** no "Spike Gate Dashboard" on Profile tab; also requested an in-app OTA received/updated indicator.
 **Root causes found:**
