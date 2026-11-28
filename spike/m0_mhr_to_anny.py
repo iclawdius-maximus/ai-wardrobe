@@ -73,21 +73,126 @@ def default_semantic_params() -> Dict[str, float]:
     }
 
 
-def chamfer_distance_torch(src: "torch.Tensor", tgt: "torch.Tensor", subsample: int = 4096) -> "torch.Tensor":
-    """Bidirectional Chamfer distance between two 3D point clouds (meters)."""
+def chamfer_distance_torch(
+    src: "torch.Tensor",
+    tgt: "torch.Tensor",
+    subsample: int = 4096,
+    w_src: Optional["torch.Tensor"] = None,
+    w_tgt: Optional["torch.Tensor"] = None,
+) -> "torch.Tensor":
+    """Bidirectional Chamfer distance between two 3D point clouds (meters).
+
+    Optional per-point weights (v12): w_src weights the src->tgt mean, w_tgt
+    the tgt->src mean. Weights are subsampled with the same deterministic
+    linspace indices as their point clouds. None = uniform (v<=11 behavior).
+    """
     import torch
 
     if src.shape[0] > subsample:
         idx_s = torch.linspace(0, src.shape[0] - 1, subsample, device=src.device).long()
         src = src[idx_s]
+        if w_src is not None:
+            w_src = w_src[idx_s]
     if tgt.shape[0] > subsample:
         idx_t = torch.linspace(0, tgt.shape[0] - 1, subsample, device=tgt.device).long()
         tgt = tgt[idx_t]
+        if w_tgt is not None:
+            w_tgt = w_tgt[idx_t]
 
     dists = torch.cdist(src, tgt, p=2.0)  # (N_s, N_t)
     d_s2t = dists.min(dim=1).values
     d_t2s = dists.min(dim=0).values
-    return 0.5 * (d_s2t.mean() + d_t2s.mean())
+    ws = w_src if w_src is not None else torch.ones_like(d_s2t)
+    wt = w_tgt if w_tgt is not None else torch.ones_like(d_t2s)
+    s2t = (ws * d_s2t).sum() / ws.sum().clamp(min=1e-8)
+    t2s = (wt * d_t2s).sum() / wt.sum().clamp(min=1e-8)
+    return 0.5 * (s2t + t2s)
+
+
+def _detect_arm_indices(
+    verts_np: np.ndarray,
+    y_frac_lo: float = 0.58,
+    y_frac_hi: float = 0.90,
+    x_gap_m: float = 0.03,
+    slice_m: float = 0.02,
+    max_cluster_frac: float = 0.30,
+) -> np.ndarray:
+    """Geometric arm-region detection on an UPRIGHT (Y-up, feet~0) body mesh.
+
+    v12: arm points are pose-dominated noise for body-shape fitting (v10 data:
+    Anny rest pose abducts the arms; the 23.68mm residual is concentrated in
+    arm/torso silhouette mismatch, and the MHR hips-band measurement reads
+    206cm because the band catches the abducted arms). Per 2cm height slice in
+    the arm corridor (above the legs, below the head), split points into x-gap
+    clusters; the cluster containing the slice's median-x is the torso, small
+    lateral clusters are arm points. Anny's fixed 14K topology means the
+    detected indices stay valid for every pose the fit predicts.
+
+    Corridor starts above thigh level so separated thighs can't be flagged;
+    cluster-size cap keeps a whole leg from ever being flagged.
+    Returns a boolean mask (True = arm-region point).
+    """
+    v = np.asarray(verts_np, dtype=np.float64)
+    mask = np.zeros(len(v), dtype=bool)
+    if len(v) < 50:
+        return mask
+    ymin = float(v[:, 1].min())
+    height = float(v[:, 1].max() - ymin)
+    if height < 0.5:
+        return mask
+    y0 = ymin + y_frac_lo * height
+    y1 = ymin + y_frac_hi * height
+    step = slice_m
+    edges = np.arange(y0, y1 + step, step)
+    for e0, e1 in zip(edges[:-1], edges[1:]):
+        sel = np.where((v[:, 1] >= e0) & (v[:, 1] < e1))[0]
+        if len(sel) < 8:
+            continue
+        pts = v[sel]
+        order = np.argsort(pts[:, 0])
+        xs = pts[order, 0]
+        breaks = [0] + [i for i in range(1, len(xs)) if xs[i] - xs[i - 1] > x_gap_m] + [len(xs)]
+        clusters = [order[b0:b1] for b0, b1 in zip(breaks[:-1], breaks[1:])]
+        if len(clusters) <= 1:
+            continue
+        med_x = float(np.median(pts[:, 0]))
+        torso = None
+        for c in clusters:
+            if pts[c, 0].min() <= med_x <= pts[c, 0].max():
+                torso = c
+                break
+        if torso is None:
+            torso = max(clusters, key=len)
+        for c in clusters:
+            if c is torso:
+                continue
+            if len(c) <= max_cluster_frac * len(sel):
+                mask[sel[c]] = True
+    return mask
+
+
+def _girth_band_weights_torch(
+    y: "torch.Tensor",
+    height_m: float,
+    band_weight: float = 3.0,
+    half_width_frac: float = 0.03,
+) -> "torch.Tensor":
+    """Per-point loss weights emphasizing torso girth bands (v12).
+
+    `y` must be feet-at-zero (normalize before calling). Points inside the
+    chest/waist/hips landmark bands (same levels the M0c slicer uses) get
+    band_weight; everything else 1.0. The v10 fit left the Anny torso ~4cm
+    deeper than the MHR target — uniform chamfer averages the residual away,
+    girth weighting makes the optimizer pay for it.
+    """
+    import torch
+
+    w = torch.ones_like(y)
+    for ratio in (0.52, 0.62, 0.74):
+        level = ratio * height_m
+        half = half_width_frac * height_m
+        w = torch.where((y - level).abs() <= half, torch.full_like(w, band_weight), w)
+    return w
 
 
 def _anny_base_mesh(
@@ -201,6 +306,8 @@ def convert_mhr_to_anny_pytorch(
     lr_stage2: float = 0.01,
     lr_stage3: float = 0.002,
     local_reg_weight: float = 0.002,
+    girth_band_weight: float = 3.0,
+    arm_region_weight: float = 0.25,
 ) -> Dict[str, Any]:
     """Fit Naver Anny semantic + local blendshape params to an MHR mesh.
 
@@ -235,6 +342,23 @@ def convert_mhr_to_anny_pytorch(
 
     # Target height (meters, feet at y=0)
     target_height_m = float(target_verts[:, 1].max().item())
+
+    # --- v12: body-shape-focused loss weighting ---
+    # (1) Girth-band upweighting: the v10 fit left the Anny torso ~4cm deeper
+    #     than the MHR target; uniform chamfer averages that residual away.
+    # (2) Arm-region downweighting: arm points are pose-dominated noise (Anny
+    #     rest pose abducts the arms; the MHR capture protocol asks for slight
+    #     abduction). They must not steal fit budget from torso shape.
+    with torch.no_grad():
+        target_arm_mask = _detect_arm_indices(target_verts.detach().cpu().numpy())
+        target_w = _girth_band_weights_torch(
+            target_verts[:, 1], target_height_m, band_weight=girth_band_weight
+        )
+        target_w = torch.where(
+            torch.from_numpy(target_arm_mask).to(device),
+            torch.full_like(target_w, arm_region_weight),
+            target_w,
+        )
 
     labels = list(getattr(model, "phenotype_labels", ANNY_SEMANTIC_PARAM_NAMES))
     bone_count = int(getattr(model, "bone_count", 163))
@@ -339,6 +463,24 @@ def convert_mhr_to_anny_pytorch(
             pose[0, bi, :3, :3] = _rotvec_to_rotmat(arm_rotvecs[j])
         return pose
 
+    # v12: Anny's fixed 14K topology — arm indices detected ONCE on the chosen
+    # upright base mesh remain valid for every phenotype/pose the fit predicts.
+    anny_arm_mask = _detect_arm_indices(base_verts_chosen.detach().cpu().numpy())
+    anny_arm_t = torch.from_numpy(anny_arm_mask).to(device)
+    target_arm_t = torch.from_numpy(target_arm_mask).to(device)
+
+    def _pred_weights(pred: "torch.Tensor") -> "torch.Tensor":
+        """Girth-band weights x arm-region downweight for predicted vertices.
+
+        Y is re-normalized feet-at-zero before band lookup: the fit's
+        translation is learnable, so pred y-min can drift off 0 mid-stage.
+        """
+        y = pred[:, 1].detach()
+        ymin = float(y.min().item())
+        h = max(1e-4, float(y.max().item()) - ymin)
+        w = _girth_band_weights_torch(y - ymin, h, band_weight=girth_band_weight)
+        return torch.where(anny_arm_t, torch.full_like(w, arm_region_weight), w)
+
     # Yaw init: brute-force the best eighth-turn alignment of the base to the
     # target (Anny rest facing vs MHR camera-frame facing are unknown relative).
     with torch.no_grad():
@@ -369,7 +511,7 @@ def convert_mhr_to_anny_pytorch(
         out = model(pose_parameters=_pose(), phenotype_kwargs=pheno_kwargs, **pp_kwargs)
         pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
         pred_verts = pred_verts - pred_verts[:, 1].min() * torch.tensor([0.0, 1.0, 0.0], device=device)
-        loss = chamfer_distance_torch(pred_verts, target_verts)
+        loss = chamfer_distance_torch(pred_verts, target_verts, w_src=_pred_weights(pred_verts), w_tgt=target_w)
         loss.backward()
         opt1.step()
 
@@ -397,7 +539,7 @@ def convert_mhr_to_anny_pytorch(
             **pp_kwargs,
         )
         pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
-        chamfer_m = chamfer_distance_torch(pred_verts, target_verts)
+        chamfer_m = chamfer_distance_torch(pred_verts, target_verts, w_src=_pred_weights(pred_verts), w_tgt=target_w)
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
         (chamfer_m + reg).backward()
         opt2.step()
@@ -427,7 +569,7 @@ def convert_mhr_to_anny_pytorch(
             **pp_kwargs,
         )
         pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
-        chamfer_m = chamfer_distance_torch(pred_verts, target_verts)
+        chamfer_m = chamfer_distance_torch(pred_verts, target_verts, w_src=_pred_weights(pred_verts), w_tgt=target_w)
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
         (chamfer_m + reg).backward()
         opt3.step()
@@ -453,6 +595,36 @@ def convert_mhr_to_anny_pytorch(
             if arm_rotvecs is not None
             else {}
         )
+
+        # v12: dual error metrics. surface_error_mm stays the FULL-mesh
+        # bidirectional chamfer (comparable with the v10 23.68mm figure);
+        # torso_surface_error_mm excludes geometrically-detected arm regions on
+        # BOTH meshes and upweights girth bands — the body-shape quality signal
+        # the M0b gate actually cares about (arm pose is pose, not shape).
+        full_err_m = float(chamfer_distance_torch(pred_verts, target_verts).item())
+        pred_arm_mask = _detect_arm_indices(verts_np)
+        pred_keep_t = torch.from_numpy(~pred_arm_mask).to(device)
+        if bool(pred_keep_t.any()) and bool((~target_arm_t).any()):
+            pred_y = pred_verts[:, 1].detach()
+            pred_ymin = float(pred_y.min().item())
+            pred_h = max(1e-4, float(pred_y.max().item()) - pred_ymin)
+            w_src = _girth_band_weights_torch(
+                pred_y[pred_keep_t] - pred_ymin, pred_h, band_weight=girth_band_weight
+            )
+            tgt_y = target_verts[~target_arm_t, 1].detach()
+            w_tgt = _girth_band_weights_torch(
+                tgt_y, target_height_m, band_weight=girth_band_weight
+            )
+            torso_err_m = float(
+                chamfer_distance_torch(
+                    pred_verts[pred_keep_t],
+                    target_verts[~target_arm_t],
+                    w_src=w_src,
+                    w_tgt=w_tgt,
+                ).item()
+            )
+        else:
+            torso_err_m = full_err_m
         verts_np[:, 1] -= float(verts_np[:, 1].min())
         faces_np = np.asarray(model.faces, dtype=np.int32)
 
@@ -483,7 +655,8 @@ def convert_mhr_to_anny_pytorch(
         "faces": faces_np,
         "semantic_params": semantic_params,
         "local_blendshapes": local_blendshapes,
-        "surface_error_mm": round(final_chamfer_m * 1000.0, 2),
+        "surface_error_mm": round(full_err_m * 1000.0, 2),
+        "torso_surface_error_mm": round(torso_err_m * 1000.0, 2),
         "target_height_m": round(target_height_m, 4),
         "fit_height_m_before_rescale": round(fit_height_m, 4),
         "height_rescale": round(height_rescale, 4),
@@ -584,6 +757,7 @@ def convert_subject(
                 "local_blendshapes": converted["local_blendshapes"],
                 "arm_pose": converted.get("arm_pose", {}),
                 "surface_error_mm": converted["surface_error_mm"],
+                "torso_surface_error_mm": converted.get("torso_surface_error_mm"),
                 "backend": converted["backend"],
             },
         )
@@ -601,6 +775,24 @@ def convert_subject(
                     ],
                     "azim": -90.0,
                 },
+                {
+                    "title": "Overlay — MHR vs Anny (shape diff)",
+                    "meshes": [
+                        {
+                            "vertices": mhr_verts,
+                            "faces": mhr_faces,
+                            "color": "#C9B39B",
+                            "alpha": 0.35,
+                        },
+                        {
+                            "vertices": converted["vertices"],
+                            "faces": converted["faces"],
+                            "color": "#93C5FD",
+                            "alpha": 0.45,
+                        },
+                    ],
+                    "azim": -35.0,
+                },
             ],
             preview_path,
             suptitle=f"M0b — MHR to Anny Side-by-Side ({subject_id})",
@@ -615,6 +807,7 @@ def convert_subject(
     metrics = {
         **timer.to_dict(),
         "surface_error_mm": converted["surface_error_mm"],
+        "torso_surface_error_mm": converted.get("torso_surface_error_mm"),
         "benchmark_target_mm": 10.0,
         "backend": converted["backend"],
         "synthetic": synthetic,

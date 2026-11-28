@@ -47,6 +47,112 @@ LANDMARK_HEIGHT_RATIOS = {
 
 M1B_HARD_GATE_MAE_CM = 2.0
 
+# Anatomical validity bounds for torso cross-sections (meters; adult range).
+# Guards the v12 ellipse-inlier refinement: a "fit" that lands outside these
+# is rejected and the raw hull value is kept instead.
+_TORSO_CIRC_MIN_M = 0.55
+_TORSO_CIRC_MAX_M = 1.60
+
+
+def _ellipse_inliers_ransac(
+    pts_xz: np.ndarray,
+    resid_thr_m: float = 0.015,
+    n_iter: int = 4000,
+    min_inliers: int = 12,
+    rng_seed: int = 42,
+) -> Optional[np.ndarray]:
+    """RANSAC conic fit; returns the inlier subset or None.
+
+    v12: the raw convex-hull perimeter of a chest/waist/hips band catches
+    ABDUCTED ARMS (observed 2026-11-28: Anny hips read 206cm because the hip
+    band slice included both arms; chest read 144cm for the same reason). The
+    torso cross-section is approximately elliptical; arm points are gross
+    geometric outliers (25-40cm off the torso ellipse). We RANSAC a general
+    conic ax^2+bxy+cy^2+dx+ey=1 over 8-point samples, keep the consensus set,
+    and return the inlier points for hull measurement.
+
+    4000 iterations: sparse Anny bands carry only ~64-190 slice points with a
+    ~40% torso inlier fraction, so an all-torso 8-point sample is rare
+    (300-iteration runs plateaued on arm-contaminated fits, hips stayed 198cm
+    vs the 129cm torso hull found at 2000+).
+    """
+    if len(pts_xz) < max(24, min_inliers):
+        return None
+    rng = np.random.default_rng(rng_seed)
+    n = len(pts_xz)
+    A_full = np.column_stack(
+        [pts_xz[:, 0] ** 2, pts_xz[:, 0] * pts_xz[:, 1], pts_xz[:, 1] ** 2, pts_xz[:, 0], pts_xz[:, 1]]
+    )
+
+    def conic_resid(sol: np.ndarray) -> np.ndarray:
+        r = A_full @ sol - 1.0
+        # approximate geometric distance: |conic| / |gradient|
+        a, b, c, d, e = sol
+        x, y = pts_xz[:, 0], pts_xz[:, 1]
+        gx = 2 * a * x + b * y + d
+        gy = b * x + 2 * c * y + e
+        grad = np.sqrt(gx * gx + gy * gy) + 1e-9
+        return np.abs(r) / grad
+
+    best_inliers: Optional[np.ndarray] = None
+    best_count = 0
+    # Early-exit when the consensus set is clearly the torso: >=70% of points
+    # inside 1.5cm of a conic is a shape-class win, further samples add little.
+    early_exit_count = max(min_inliers, int(0.70 * n))
+    for _ in range(n_iter):
+        idx = rng.choice(n, 8, replace=False)
+        try:
+            sol, *_ = np.linalg.lstsq(A_full[idx], np.ones(8), rcond=None)
+        except Exception:
+            continue
+        if not np.all(np.isfinite(sol)):
+            continue
+        resid = conic_resid(sol)
+        inl = resid < resid_thr_m
+        if inl.sum() >= min_inliers and inl.sum() > best_count:
+            best_inliers, best_count = inl, int(inl.sum())
+            if best_count >= early_exit_count:
+                break
+    if best_inliers is None:
+        return None
+    # One least-squares refinement pass on the consensus set
+    try:
+        sol, *_ = np.linalg.lstsq(A_full[best_inliers], np.ones(int(best_inliers.sum())), rcond=None)
+        if np.all(np.isfinite(sol)):
+            resid = conic_resid(sol)
+            inl = resid < resid_thr_m
+            if inl.sum() >= min_inliers:
+                best_inliers = inl
+    except Exception:
+        pass
+    return pts_xz[best_inliers]
+
+
+def _refine_band_perimeter(
+    pts_xz: np.ndarray, raw_perim_m: float, fallback_halfwidth: float
+) -> Tuple[float, str]:
+    """v12 band perimeter: RANSAC-ellipse inlier hull with anatomical gates.
+
+    Returns (perimeter_m, backend_note). Gates:
+      - ellipse-inlier hull must be at least 55% of raw (can't discard half the
+        body); and within anatomical bounds; and not LARGER than raw.
+      - any failure => keep the raw hull value, note "raw-hull (refinement
+        rejected)".
+    """
+    inliers = _ellipse_inliers_ransac(pts_xz)
+    if inliers is None:
+        return raw_perim_m, "raw-hull (too few points)"
+    perim, _ = _convex_hull_perimeter_2d(inliers)
+    if perim <= 0.0:
+        return raw_perim_m, "raw-hull (degenerate fit)"
+    if perim > raw_perim_m:
+        return raw_perim_m, "raw-hull (fit larger than raw)"
+    if perim < 0.55 * raw_perim_m:
+        return raw_perim_m, "raw-hull (fit discarded too much)"
+    if not (_TORSO_CIRC_MIN_M <= perim <= _TORSO_CIRC_MAX_M):
+        return raw_perim_m, "raw-hull (fit outside anatomical bounds)"
+    return perim, "ellipse-inlier hull"
+
 
 def _convex_hull_perimeter_2d(pts_xz: np.ndarray) -> Tuple[float, np.ndarray]:
     """Compute 2D convex hull perimeter (meters) and ordered hull loop (X, Z)."""
@@ -113,9 +219,10 @@ def extract_iso8559_measurements(
         except Exception as exc:
             print(f"[m0c] clad-body unavailable or incompatible ({exc}); using ISO-band fallback.")
 
-    measurements: Dict[str, float] = {"height_cm": round(height_m * 100.0, 2)}
-    rings: List[Dict[str, Any]] = []
     colors = {"chest_cm": "#38BDF8", "waist_cm": "#FACC15", "hips_cm": "#F472B6"}
+    measurements: Dict[str, float] = {"height_cm": round(height_m * 100.0, 2)}
+    rings = []
+    refine_notes: Dict[str, str] = {}
 
     for key, ratio in LANDMARK_HEIGHT_RATIOS.items():
         y_level = y_min + ratio * height_m
@@ -127,9 +234,14 @@ def extract_iso8559_measurements(
             mask = np.abs(vertices[:, 1] - y_level) <= band_half * 2.5
             slice_pts = vertices[mask]
 
-        perim_m, hull_xz = _convex_hull_perimeter_2d(slice_pts[:, [0, 2]])
+        pts_xz = slice_pts[:, [0, 2]]
+        raw_perim_m, hull_xz = _convex_hull_perimeter_2d(pts_xz)
+        # v12: RANSAC-ellipse refinement strips arm points from the band
+        # before measuring (raw hull caught abducted arms: hips 206cm).
+        perim_m, refine_note = _refine_band_perimeter(pts_xz, raw_perim_m, band_half)
         circ_cm = round(perim_m * 100.0, 2)
         measurements[key] = circ_cm
+        refine_notes[key] = refine_note
 
         ring_pts = np.column_stack([hull_xz[:, 0], np.full(len(hull_xz), y_level), hull_xz[:, 1]])
         label = f"{key.replace('_cm', '').title()}: {circ_cm:.1f} cm"
@@ -139,6 +251,7 @@ def extract_iso8559_measurements(
         "measurements": measurements,
         "rings": rings,
         "backend": "iso8559-slice-fallback",
+        "refinement": refine_notes,
     }
 
 
