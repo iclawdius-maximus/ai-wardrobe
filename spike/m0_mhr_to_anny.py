@@ -90,6 +90,63 @@ def chamfer_distance_torch(src: "torch.Tensor", tgt: "torch.Tensor", subsample: 
     return 0.5 * (d_s2t.mean() + d_t2s.mean())
 
 
+def _anny_base_mesh(
+    model: Any,
+    pose_eye: "torch.Tensor",
+    pheno_kwargs: Dict[str, "torch.Tensor"],
+    parameterization: str,
+) -> "torch.Tensor":
+    """Render the model's neutral-pose base mesh under a pose parameterization.
+
+    parameterization=None uses the model's class-default parameterization.
+    """
+    extra = {} if parameterization is None else {"pose_parameterization": parameterization}
+    out = model(pose_parameters=pose_eye, phenotype_kwargs=pheno_kwargs, **extra)
+    return out["vertices"].squeeze(0).detach()
+
+
+def _mesh_plausibility(verts: "torch.Tensor") -> Dict[str, Any]:
+    """Human-plausibility stats for a standing Y-up mesh (feet near y=0).
+
+    A standing human (arms at sides or T-pose) has height/depth >= ~2.5 and
+    height/width >= ~0.9 (T-pose). A garbled skinned mesh collapses toward a
+    blob with all ratios near 1. The first Anny fit produced a ~42cm
+    near-cubic mesh (h/w 1.2, h/d 1.0) — exactly what this check rejects.
+    """
+    v = verts.detach().clone()
+    v = v - v.mean(dim=0, keepdim=True)
+    v[:, 1] -= v[:, 1].min()
+    h = float(v[:, 1].max().item())
+    w = float((v[:, 0].max() - v[:, 0].min()).item())
+    d = float((v[:, 2].max() - v[:, 2].min()).item())
+    h_over_w = h / max(w, 1e-6)
+    h_over_d = h / max(d, 1e-6)
+    return {
+        "height_m": round(h, 4),
+        "h_over_w": round(h_over_w, 3),
+        "h_over_d": round(h_over_d, 3),
+        "plausible": bool(0.8 <= h <= 3.0 and h_over_d >= 2.0 and h_over_w >= 0.7),
+    }
+
+
+def _yaw_rotate(verts: "torch.Tensor", theta) -> "torch.Tensor":
+    """Rotate vertices about the Y axis by theta radians (differentiable)."""
+    import torch
+
+    c = torch.cos(theta)
+    s = torch.sin(theta)
+    zero = torch.zeros_like(c)
+    one = torch.ones_like(c)
+    R = torch.stack(
+        [
+            torch.stack([c, zero, s]),
+            torch.stack([zero, one, zero]),
+            torch.stack([-s, zero, c]),
+        ]
+    )
+    return verts @ R.transpose(0, 1)
+
+
 def convert_mhr_to_anny_pytorch(
     mhr_vertices: np.ndarray,
     stage1_steps: int = 120,
@@ -98,7 +155,16 @@ def convert_mhr_to_anny_pytorch(
     lr_stage2: float = 0.01,
     local_reg_weight: float = 0.002,
 ) -> Dict[str, Any]:
-    """Fit Naver Anny semantic + local blendshape params to an MHR mesh."""
+    """Fit Naver Anny semantic + local blendshape params to an MHR mesh.
+
+    Anny accepts several pose parameterizations, and only the correct one
+    renders identity pose as a valid human base body. Every prior run fit
+    against a garbled base mesh (data 2026-11-28: Anny 124.6x173.8x127.1cm
+    blob vs MHR 63.6x173.8x36.4cm human). The parameterization is now
+    auto-detected via a human-plausibility check on the neutral base mesh,
+    mirroring AnnyInverter's proven neutral init, and both the base mesh and
+    the final fitted mesh are gated — garbled geometry can never ship silently.
+    """
     import torch
 
     try:
@@ -122,34 +188,82 @@ def convert_mhr_to_anny_pytorch(
     target_height_m = float(target_verts[:, 1].max().item())
 
     labels = list(getattr(model, "phenotype_labels", ANNY_SEMANTIC_PARAM_NAMES))
-    pose_eye = torch.eye(4, device=device)[None, None].repeat(1, model.bone_count, 1, 1)
+    bone_count = int(getattr(model, "bone_count", 163))
+    pose_eye = torch.eye(4, device=device)[None, None].repeat(1, bone_count, 1, 1)
 
-    # Global scale parameter: Anny's canonical body height can sit below the
-    # MHR target (units/parameterization gap). Without a scale knob the chamfer
-    # fit cannot stretch Anny past its phenotype height ceiling, producing
-    # wide-but-short "dwarf" meshes (observed 2026-11-27). Init from ratio.
+    # --- Pose parameterization auto-detect + human-plausibility gate ---
+    # Anny's class default is pose_parameterization='local-ref', under which
+    # identity pose matrices do NOT render the rest body (bones get identity
+    # local transforms where they need their reference orientations). The
+    # official fitter (AnnyInverter._fit_iterative) calls the model with
+    # pose_parameterization='local-bone', under which identity = rest pose.
+    # Every prior run fitted phenotypes against a garbled base (2026-11-28
+    # data: neutral base rendered as a ~42cm near-cube, later a
+    # 124.6 x 127.1 cm blob). Render the neutral base under each candidate
+    # parameterization and keep the human-plausible one; if none passes, fail
+    # loudly instead of shipping a blob.
     with torch.no_grad():
-        half = torch.tensor(0.5, device=device)
-        default_kwargs = {k: half for k in labels}
-        default_out = model(pose_parameters=pose_eye, phenotype_kwargs=default_kwargs)
-        default_verts = default_out["vertices"].squeeze(0)
-        anny_height_m = float((default_verts[:, 1].max() - default_verts[:, 1].min()).item())
+        default_kwargs = {k: torch.tensor(0.5, device=device) for k in labels}
+        # Adult age init, per AnnyInverter._init_pose_macro_local
+        default_kwargs["age"] = torch.tensor(0.8, device=device)
+        base_stats = {}
+        chosen_param = None
+        base_verts_chosen = None
+        for param in ("local-bone", "local-ref", "local-bone-world", None):
+            key = param or "class-default"
+            try:
+                cand_verts = _anny_base_mesh(model, pose_eye, default_kwargs, param)
+            except Exception as exc:  # unsupported parameterization in this anny build
+                base_stats[key] = {"error": str(exc)[:200]}
+                continue
+            stats = _mesh_plausibility(cand_verts)
+            base_stats[key] = stats
+            if stats["plausible"]:
+                chosen_param = param
+                base_verts_chosen = cand_verts
+                break
+        if base_verts_chosen is None:
+            raise RuntimeError(
+                "Anny neutral base mesh failed the human-plausibility check "
+                f"under every pose parameterization: {base_stats}. Refusing to "
+                "fit a garbled base body (this produced the blob/dwarf meshes "
+                "of 2026-11-28); check the installed naver/anny version."
+            )
+        anny_height_m = float(
+            (base_verts_chosen[:, 1].max() - base_verts_chosen[:, 1].min()).item()
+        )
+    # Global scale knob (Anny canonical height vs MHR target gap)
     scale_init = 1.0
     if anny_height_m > 1e-4 and target_height_m > 1e-4:
         scale_init = max(0.1, min(10.0, target_height_m / anny_height_m))
+    pp_kwargs = {"pose_parameterization": chosen_param} if chosen_param is not None else {}
+
+    # Yaw init: brute-force the best eighth-turn alignment of the base to the
+    # target (Anny rest facing vs MHR camera-frame facing are unknown relative).
+    with torch.no_grad():
+        best_yaw, best_cd = 0.0, float("inf")
+        for frac in (0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875):
+            theta = frac * 2.0 * torch.pi
+            v = _yaw_rotate(base_verts_chosen, theta) * scale_init
+            v = v - v.mean(dim=0, keepdim=True)
+            v[:, 1] -= v[:, 1].min()
+            cd = float(chamfer_distance_torch(v, target_verts))
+            if cd < best_cd:
+                best_cd, best_yaw = cd, float(theta)
 
     # Stage 1: optimize semantic phenotypes in unconstrained logit space -> sigmoid [0, 1]
     pheno_logits = torch.nn.Parameter(torch.zeros(len(labels), device=device))
     translation = torch.nn.Parameter(torch.zeros(3, device=device))
     scale = torch.nn.Parameter(torch.tensor(scale_init, device=device))
+    yaw = torch.nn.Parameter(torch.tensor(best_yaw, device=device))
 
-    opt1 = torch.optim.Adam([pheno_logits, translation, scale], lr=lr_stage1)
+    opt1 = torch.optim.Adam([pheno_logits, translation, scale, yaw], lr=lr_stage1)
     for _ in range(stage1_steps):
         opt1.zero_grad()
         probs = torch.sigmoid(pheno_logits)
         pheno_kwargs = {k: probs[i : i + 1] for i, k in enumerate(labels)}
-        out = model(pose_parameters=pose_eye, phenotype_kwargs=pheno_kwargs)
-        pred_verts = out["vertices"].squeeze(0) * scale + translation
+        out = model(pose_parameters=pose_eye, phenotype_kwargs=pheno_kwargs, **pp_kwargs)
+        pred_verts = _yaw_rotate(out["vertices"].squeeze(0), yaw) * scale + translation
         pred_verts = pred_verts - pred_verts[:, 1].min() * torch.tensor([0.0, 1.0, 0.0], device=device)
         loss = chamfer_distance_torch(pred_verts, target_verts)
         loss.backward()
@@ -158,7 +272,7 @@ def convert_mhr_to_anny_pytorch(
     # Stage 2: refine local blendshapes (256 regions) with L2 regularization
     local_labels = list(getattr(model, "local_change_labels", []))
     local_deltas = torch.nn.Parameter(torch.zeros(len(local_labels), device=device))
-    opt2 = torch.optim.Adam([pheno_logits, translation, scale, local_deltas], lr=lr_stage2)
+    opt2 = torch.optim.Adam([pheno_logits, translation, scale, yaw, local_deltas], lr=lr_stage2)
     final_chamfer_m = float("nan")
     for _ in range(stage2_steps):
         opt2.zero_grad()
@@ -173,8 +287,9 @@ def convert_mhr_to_anny_pytorch(
             pose_parameters=pose_eye,
             phenotype_kwargs=pheno_kwargs,
             local_changes_kwargs=local_kwargs,
+            **pp_kwargs,
         )
-        pred_verts = out["vertices"].squeeze(0) * scale + translation
+        pred_verts = _yaw_rotate(out["vertices"].squeeze(0), yaw) * scale + translation
         chamfer_m = chamfer_distance_torch(pred_verts, target_verts)
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
         (chamfer_m + reg).backward()
@@ -206,6 +321,16 @@ def convert_mhr_to_anny_pytorch(
                 verts_np = (verts_np * height_rescale).astype(np.float32)
                 verts_np[:, 1] -= float(verts_np[:, 1].min())
 
+        # Final human-plausibility gate — a fitted blob can never ship silently.
+        final_stats = _mesh_plausibility(torch.from_numpy(verts_np))
+        if not final_stats["plausible"]:
+            raise RuntimeError(
+                "Fitted Anny mesh failed the human-plausibility gate: "
+                f"{final_stats} (target height {target_height_m} m, base under "
+                f"{chosen_param or 'class-default'}: {base_stats.get(chosen_param or 'class-default')}). "
+                "Refusing to export a garbled body — see full traceback in job record."
+            )
+
     return {
         "vertices": verts_np,
         "faces": faces_np,
@@ -215,6 +340,9 @@ def convert_mhr_to_anny_pytorch(
         "target_height_m": round(target_height_m, 4),
         "fit_height_m_before_rescale": round(fit_height_m, 4),
         "height_rescale": round(height_rescale, 4),
+        "pose_parameterization": chosen_param or "class-default",
+        "base_mesh_stats": base_stats,
+        "final_mesh_stats": final_stats,
         "backend": "naver-anny-pytorch",
     }
 
