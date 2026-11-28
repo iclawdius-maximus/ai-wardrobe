@@ -118,3 +118,30 @@ Gotchas: Colab recycles runtime overnight (wipes /content — full sequence need
 
 ## Error ledger location
 Full 11-error table + lessons: top of this file ("MVP SPIKE ERROR LEDGER"). TL;DR of causes: Hermes polyfill, EXIF/orientation, missing scale, torch≥2.6 weights_only (2 rounds), corrupt cached checkpoint, path-hash checkpoints, pose parameterization, **rest orientation Z-up (the big one)**, float-into-torch.cos, notebook module collision, Colab capacity/runtime recycle.
+
+---
+
+# 14:20 — v12 SHIPPED (commit 8655553): girth-weighted loss + arm-aware measurements
+
+## What changed (validated on real run-1454b345 artifacts before writing)
+- **Weighted bidirectional chamfer** in the M0b fit: chest/waist/hips girth bands ×3, geometrically-detected arm points ×0.25 on BOTH meshes. Arm indices detected once on Anny's fixed 14K topology (valid for every predicted pose).
+- **Dual error metrics**: `surface_error_mm` (full-mesh, comparable to v10's 23.68mm) + new `torso_surface_error_mm` (arm-excluded, girth-weighted) — both in job record + anny_params.json.
+- **M0c slicer arm-contamination fix**: RANSAC conic (ellipse) inlier refinement per band, with anatomical gates (55–160cm, ≥55% of raw, never larger than raw). Validated on real meshes: Anny hips 206.1→128.9cm, chest 144.4→129.0cm; MHR hips keeps raw 210.1 (arms fused at hip level — gate correctly rejects the fit rather than false-fixing). Refinement notes recorded per measurement.
+- **Overlay render panel** (MHR+Anny superimposed, alpha blend) added to m0b preview for shape-diff judgment.
+
+## Render-orientation AUDIT — the "upside-down panels" note does NOT reproduce
+Ground-truth cone test (red cone glued at Y-max end, rendered through production `render_mesh_panels` with real camera args): head lands at TOP of image for both real meshes. GLB accessor bounds upright (1.745m on Y), no node transforms, `auto_upright_vertices` is identity on upright meshes, and the `[x,z,y]` mpl mapping is correct (mpl Z-up). Earlier session's observation was a viewer-side/app-side impression or has since been fixed; no code change made. Do not re-chase this unless it reproduces in a fresh v12 render.
+
+## RANSAC tuning note
+Bands are sparse on Anny (64–190 pts, ~40% torso inliers): 300 iterations plateau on arm-contaminated fits (hips stayed 198cm). 4000 iterations + early-exit at ≥70% consensus finds the torso ellipse (hips → 128.9cm).
+
+## Deploy (v12)
+- Zip: `~/Downloads/ai-wardrobe-code-v12.zip` (same layout as v11)
+- Colab sequence unchanged: Cell 1 → upload v12 zip via patch cell (updates Drive cache) → Cell 2 → retry job from app
+- Expected readouts in the new job: both error metrics, per-measurement refinement notes, 3-panel preview
+
+## Branches
+- `spike/m0-confirmation` created at 8655553 — the M0 milestone branch (M1–M5 pattern). LOCAL only: `iclawdius-maximus` is 403-denied on vorousjames/ai-wardrobe (no spike/* branch has ever been on origin; deploys went via zips). J: grant iclawdius-maximus collab access or reconnect GitHub auth if you want spike branches pushed.
+
+## M0b gate numbers to expect (v10-fit mesh, v12 measurements)
+- MHR vs Anny torso girths after arm-stripping: chest 103.9 vs 129.0, waist 107.2 vs 148.8, hips 210.1(arms fused, raw) vs 128.9 — the waist/chest gap is exactly what the v12 girth-weighted loss attacks on the Colab re-fit. Height 174.5cm both (near-exact).
