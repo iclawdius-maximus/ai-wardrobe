@@ -816,4 +816,11 @@ Build `dda1c923` finished in ~5 min (SDK 54, commit ae844d7 = spike/mvp-implemen
 - `spike/m5-slice` (3 commits): run_slice.py end-to-end pass (7 timed stages, 14 artifacts), native Share sheet + Save to Photos, timing/cost table, B2B demo share images
 All branches fork from df6272d. TSC green on all. **Merge note:** GateDashboardScreen.tsx, worker.py, spike_jobs.sql touched by multiple branches — expect small reconciliation when folding into spike/mvp-implementation. **Not yet merged** — awaiting J's go (or merge after M0a field test passes).
 
+## Dashboard Missing + OTA Indicator Fix (J report 20:30 EST — shipped 20:33 EST)
+**J's report:** no "Spike Gate Dashboard" on Profile tab; also requested an in-app OTA received/updated indicator.
+**Root causes found:**
+1. Dashboard entry was gated by `isSpikeDevEnabled()` (__DEV__ / Updates.channel==='preview'). In the installed release binary the gate evaluated false (channel not resolved at runtime as expected) → button hidden. Fix: gating removed — dashboard always visible on internal builds (documented in gates.ts for future store-build gating).
+2. App had NO programmatic OTA check or indicator (July cleanup removed it) → the 18:13 OTA (GateDashboard flow) likely never reached the phone; the 17:44 embedded bundle was what J was running. Fix: `OTAStatusBanner` component in App.tsx — on launch: "Checking for updates…" → "Downloading OTA update…" → "✅ Update installed — tap to restart" (or "✔ Up to date"); errors surfaced in-banner.
+**Shipped:** commit b4da5a3, OTA group 12fa674c on preview (ios+android), TSC green. Note for J: existing installed bundle lacks the banner, so the update applies on the second cold restart (first restart downloads, second applies; thereafter banner shows status every launch).
+
 *This file is the running log for the 2026-11-27 session. Append new conclusions below as they arise.*
