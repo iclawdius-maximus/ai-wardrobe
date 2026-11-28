@@ -145,3 +145,29 @@ Bands are sparse on Anny (64–190 pts, ~40% torso inliers): 300 iterations plat
 
 ## M0b gate numbers to expect (v10-fit mesh, v12 measurements)
 - MHR vs Anny torso girths after arm-stripping: chest 103.9 vs 129.0, waist 107.2 vs 148.8, hips 210.1(arms fused, raw) vs 128.9 — the waist/chest gap is exactly what the v12 girth-weighted loss attacks on the Colab re-fit. Height 174.5cm both (near-exact).
+
+---
+
+# 14:50 — v13 SHIPPED (commit 40457dd): Neon-audited fix for fat-Anny + slot reversal
+
+## Root causes (Gemini 4 Neon forensic audit via agy CLI)
+1. v12 girth-band 3.0x weighting hit arm-fused MHR hips points (detector corridor started 0.58H; hips band = 0.49-0.55H) -> Anny inflated to 135-154cm chasing the 210cm silhouette.
+2. Unbounded/unregularized arm_rotvecs + stage 2/3 floor-pin drop -> contorted poses, run-to-run divergence.
+3. worker M0b primary_glb = Anny + app URL dedup hid the "Anny" pill -> "Primary" appeared to swap identity between gates. MHR mesh was NEVER corrupted.
+
+## v13 changes (P1-P4 all applied)
+- P1 fit: strict-ellipse torso-core gating (2.0x only on verified torso inliers; real-mesh check: 2899/3109 arm-fused hips pts downweighted to 0.25), arm corridor [0.38H,0.90H] with thigh guard, post-yaw Anny arm mask + skinning-weight hook, bounded (0.75 rad tanh) + regularized (0.015) arm rotvecs, floor pin all 3 stages, m0b_v13 checkpoint busting, arm_mask_stats in record.
+- P2 measurements: strict ellipse discriminant (b²-4ac<0), ratio floor 0.55->0.35, refined-hull rings, m0c_v13 busting.
+- P3 worker: M0a+M0b primary_glb = mhr_mesh, force re-fit on M0b gate, tuned GLB only when current job produced it.
+- P4 app: named pills + ★ on primary, auto-select primary on job switch, filename-only footer. tsc green.
+
+## Shipped
+- Commit 40457dd on main; spike/m0-confirmation synced. GitHub push still 403 (credential deleted during 14:09 debugging; J must restore auth or push himself).
+- Zip: ~/Downloads/ai-wardrobe-code-v13.zip
+- OTA group 0bb4ec08 on preview (ios+android, runtime 1.0.0)
+
+## Colab deploy drill (J) — CRITICAL GOTCHA
+- Do NOT re-run Cell 1 on a live runtime (skips extraction if /content/ai-wardrobe exists).
+- Interrupt Cell 2 -> delete ONLY /content/ai-wardrobe (keep /content/sam-3d-body, detectron2) -> upload v13 zip -> extract to /content/ai-wardrobe -> refresh Drive backup zip.
+- Pre-gate validation in Colab before worker restart: run m0_mhr_to_anny.py --force on Drive's public_test/mhr_params.npz into /tmp/v13_check; PASS = arm_mask_stats outliers>0, max arm <=0.75 rad, waist 100-122cm, hips 95-118cm, all bands "ellipse-inlier hull", torso_surface_error_mm < 20.
+- Then restart Cell 2, re-run M0b from app: Primary pill = MHR (clean), Anny pill = v13 fit.
