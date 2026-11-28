@@ -18,6 +18,7 @@ import { AuthProvider, useAuth } from './lib/authContext';
 import { supabase } from './lib/supabase';
 import { LoRAService } from './lib/rendering/LoRAService';
 import { RenderPipeline } from './lib/rendering/RenderPipeline';
+import AutoUpdateOverlay from './lib/ota/AutoUpdateOverlay';
 
 const Tab = createBottomTabNavigator();
 
@@ -168,6 +169,7 @@ function RootNavigator() {
           <AuthStack />
         )}
       </NavigationContainer>
+      <AutoUpdateOverlay />
     </View>
   );
 }
