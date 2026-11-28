@@ -171,3 +171,10 @@ Bands are sparse on Anny (64–190 pts, ~40% torso inliers): 300 iterations plat
 - Interrupt Cell 2 -> delete ONLY /content/ai-wardrobe (keep /content/sam-3d-body, detectron2) -> upload v13 zip -> extract to /content/ai-wardrobe -> refresh Drive backup zip.
 - Pre-gate validation in Colab before worker restart: run m0_mhr_to_anny.py --force on Drive's public_test/mhr_params.npz into /tmp/v13_check; PASS = arm_mask_stats outliers>0, max arm <=0.75 rad, waist 100-122cm, hips 95-118cm, all bands "ellipse-inlier hull", torso_surface_error_mm < 20.
 - Then restart Cell 2, re-run M0b from app: Primary pill = MHR (clean), Anny pill = v13 fit.
+
+## 15:33 — M0b v13 RUN RESULT: BEST ANNY GLB YET (J-confirmed)
+- v13 (commit 40457dd, algo_version m0b_v13) run on Colab after CWD-fix deploy saga (V1/V2/V3 cells, ghost-CWD root cause).
+- J verdict: "this run for anny glb was the best." Tagged `spike-v13-best` at 40457dd.
+- Job metrics not pulled (Supabase spike_jobs not readable via anon key from iMac) — capture numbers from app/worker log next session.
+- v13 changes recap: strict-ellipse torso gating (2.0× only on inliers), full-corridor arm mask [0.38H,0.90H], bounded+regularized arm rotvecs (0.75 rad tanh, 0.015 reg), floor pin all stages, primary_glb=mhr_mesh, named mesh pills in viewer.
+- Next accuracy ideas (J asked): multi-angle photos (needs M1a multi-photo pipeline — currently single photo_url), tight-fitting clothes (free win, no code), capture protocol (arms away from torso, 3m distance, chest-height camera).
