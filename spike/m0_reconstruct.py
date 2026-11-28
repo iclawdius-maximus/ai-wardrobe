@@ -28,6 +28,7 @@ from common import (
     ensure_drive_cache,
     export_glb,
     hash_inputs,
+    patch_torch_load_compat,
     render_mesh_panels,
     set_deterministic,
     update_exports_manifest,
@@ -222,6 +223,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    patch_torch_load_compat()  # torch>=2.6 weights_only compat (see common.py)
     cache_dir = ensure_drive_cache(args.cache_dir)
     res = reconstruct_subject(
         subject_id=args.subject_id,

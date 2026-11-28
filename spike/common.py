@@ -37,6 +37,39 @@ def is_colab() -> bool:
         return False
 
 
+def patch_torch_load_compat() -> None:
+    """Restore torch<=2.5 loading semantics for trusted spike checkpoints.
+
+    torch>=2.6 flipped torch.load's default to weights_only=True. MoGe2's FOV
+    estimator checkpoint (loaded internally by SAM 3D Body via
+    MoGeModel.from_pretrained) contains pickled objects the restricted
+    unpickler cannot handle, raising IndexError: pop from empty list inside
+    torch's weights_only unpickler (observed 2026-11-28, job f462a564, fresh
+    Colab runtime with torch 2.6+). All checkpoints in this spike are our own
+    or from the SAM/MoGe/Anny upstream repos (trusted), so we restore the
+    legacy behavior. Idempotent; explicit weights_only=True calls are kept.
+    """
+    import functools
+
+    try:
+        import torch
+    except ImportError:
+        return
+
+    if getattr(torch.load, "_aiw_patched", False):
+        return
+
+    orig_load = torch.load
+
+    @functools.wraps(orig_load)
+    def _load_compat(*args, **kwargs):
+        kwargs.setdefault("weights_only", False)
+        return orig_load(*args, **kwargs)
+
+    _load_compat._aiw_patched = True
+    torch.load = _load_compat
+
+
 def ensure_drive_cache(
     cache_dir: Optional[str] = None,
     mount_if_colab: bool = True,

@@ -54,6 +54,7 @@ from common import (  # noqa: E402
     ensure_drive_cache,
     export_glb,
     is_colab,
+    patch_torch_load_compat,
     set_deterministic,
 )
 from m0_measurements import run_measurements_and_tuning  # noqa: E402
@@ -834,6 +835,11 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
+
+    # Must run before any model checkpoint loads: torch>=2.6 flipped
+    # torch.load to weights_only=True, which breaks MoGe2 FOV checkpoint
+    # loading inside SAM 3D Body (IndexError in the weights_only unpickler).
+    patch_torch_load_compat()
 
     args = parse_args()
     cache_dir = ensure_drive_cache(args.cache_dir)
