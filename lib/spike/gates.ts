@@ -140,13 +140,12 @@ export const SPIKE_GATE_MAP: Record<SpikeGateId, GateDefinition> = SPIKE_GATES.r
 
 /**
  * Dev-only gate for spike dashboard & confirmation UI.
- * Enabled in local `__DEV__` builds and internal EAS `preview` channel builds,
- * disabled in production store builds.
+ * INTERNAL BUILD DECISION (2026-11-27): always enabled. Previously gated on
+ * __DEV__ / Updates.channel — but Updates.channel is undefined in a fresh
+ * release install until the first OTA check completes, which silently hid
+ * the dashboard entry on the installed iPhone build.
+ * Revisit gating only if/when there is a public store build.
  */
 export function isSpikeDevEnabled(): boolean {
-  return (
-    __DEV__ ||
-    Updates.channel === 'preview' ||
-    process.env.EXPO_PUBLIC_SPIKE_DEV === '1'
-  );
+  return true;
 }

@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { Text } from 'react-native';
+import { Text, View, TouchableOpacity, StyleSheet } from 'react-native';
+import * as Updates from 'expo-updates';
 import LoginScreen from './app/auth/LoginScreen';
 import SignUpScreen from './app/auth/SignUpScreen';
 import WardrobeScreen from './app/tabs/WardrobeScreen';
@@ -15,7 +16,6 @@ import ScanProgressScreen from './app/onboarding/ScanProgressScreen';
 import RenderResultScreen from './app/outfit/RenderResultScreen';
 import GateDashboardScreen from './app/dev/GateDashboardScreen';
 import { AuthProvider, useAuth } from './lib/authContext';
-import { isSpikeDevEnabled } from './lib/spike';
 import { supabase } from './lib/supabase';
 import { LoRAService } from './lib/rendering/LoRAService';
 import { RenderPipeline } from './lib/rendering/RenderPipeline';
@@ -59,6 +59,121 @@ function TabNavigator() {
 
 const Stack = createNativeStackNavigator();
 
+/**
+ * OTA status banner — visible message when the app checks for, receives,
+ * and installs an OTA update. Tap "restart" to apply.
+ */
+function OTAStatusBanner() {
+  const [status, setStatus] = useState<
+    'checking' | 'downloading' | 'ready' | 'uptodate' | 'error' | 'dev'
+  >('checking');
+  const [detail, setDetail] = useState<string>('');
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        if (__DEV__) {
+          setStatus('dev');
+          return;
+        }
+        const check = await Updates.checkForUpdateAsync();
+        if (!check.isAvailable) {
+          if (mounted) {
+            setStatus('uptodate');
+            setDetail(
+              Updates.updateId
+                ? `bundle ${Updates.updateId.substring(0, 8)}`
+                : 'embedded bundle'
+            );
+          }
+          return;
+        }
+        if (mounted) setStatus('downloading');
+        await Updates.fetchUpdateAsync();
+        if (mounted) {
+          setStatus('ready');
+          setDetail(
+            Updates.updateId
+              ? `bundle ${Updates.updateId.substring(0, 8)}`
+              : 'new bundle'
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          setStatus('error');
+          setDetail(e instanceof Error ? e.message : String(e));
+        }
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  if (status === 'dev') {
+    return (
+      <View style={styles.otaBanner}>
+        <Text style={styles.otaText}>🛠 Dev build — OTA disabled</Text>
+      </View>
+    );
+  }
+  if (status === 'checking') {
+    return (
+      <View style={styles.otaBanner}>
+        <Text style={styles.otaText}>📡 Checking for updates…</Text>
+      </View>
+    );
+  }
+  if (status === 'downloading') {
+    return (
+      <View style={[styles.otaBanner, { backgroundColor: '#e3f0ff' }]}>
+        <Text style={styles.otaText}>⬇️ Downloading OTA update…</Text>
+      </View>
+    );
+  }
+  if (status === 'ready') {
+    return (
+      <TouchableOpacity
+        style={[styles.otaBanner, { backgroundColor: '#e6ffe6' }]}
+        onPress={() => {
+          Updates.reloadAsync().catch(console.warn);
+        }}
+      >
+        <Text style={styles.otaText}>
+          ✅ Update installed ({detail}) — tap to restart
+        </Text>
+      </TouchableOpacity>
+    );
+  }
+  if (status === 'error') {
+    return (
+      <View style={[styles.otaBanner, { backgroundColor: '#ffe6e6' }]}>
+        <Text style={styles.otaText} numberOfLines={2}>
+          ⚠️ OTA check failed: {detail}
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.otaBanner}>
+      <Text style={styles.otaText}>✔ Up to date ({detail})</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  otaBanner: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: '#f2f2f2',
+  },
+  otaText: {
+    fontSize: 12,
+    color: '#555',
+  },
+});
+
 function AuthStack() {
   return (
     <Stack.Navigator>
@@ -71,23 +186,7 @@ function AuthStack() {
 function MainStack() {
   return (
     <Stack.Navigator>
-      <Stack.Screen 
-        name="MainTabs" 
-        component={TabNavigator} 
-        options={{ headerShown: false }} 
-      />
-      <Stack.Screen name="GarmentUpload" component={GarmentUploadScreen} />
-      <Stack.Screen name="GarmentDetail" component={GarmentDetailScreen} />
-      <Stack.Screen name="BodyScan" component={BodyScanScreen} />
-      <Stack.Screen name="ScanProgress" component={ScanProgressScreen} />
-      <Stack.Screen name="RenderResult" component={RenderResultScreen} />
-      {isSpikeDevEnabled() && (
-        <Stack.Screen
-          name="GateDashboard"
-          component={GateDashboardScreen}
-          options={{ title: 'Spike Gate Dashboard (Dev)' }}
-        />
-      )}
+      <Stack.Screen name="MainTabs" component={TabNavigator} options={{ headerShown: false }} />
     </Stack.Navigator>
   );
 }
@@ -161,31 +260,32 @@ function RootNavigator() {
   }
 
   return (
-    <NavigationContainer>
-      {session ? (
-        <Stack.Navigator initialRouteName={initialRoute || 'MainTabs'}>
-          <Stack.Screen 
-            name="MainTabs" 
-            component={TabNavigator} 
-            options={{ headerShown: false }} 
-          />
-          <Stack.Screen name="GarmentUpload" component={GarmentUploadScreen} />
-          <Stack.Screen name="GarmentDetail" component={GarmentDetailScreen} />
-          <Stack.Screen name="BodyScan" component={BodyScanScreen} />
-          <Stack.Screen name="ScanProgress" component={ScanProgressScreen} />
-          <Stack.Screen name="RenderResult" component={RenderResultScreen} />
-          {isSpikeDevEnabled() && (
+    <View style={{ flex: 1 }}>
+      <OTAStatusBanner />
+      <NavigationContainer>
+        {session ? (
+          <Stack.Navigator initialRouteName={initialRoute || 'MainTabs'}>
+            <Stack.Screen
+              name="MainTabs"
+              component={TabNavigator}
+              options={{ headerShown: false }}
+            />
+            <Stack.Screen name="GarmentUpload" component={GarmentUploadScreen} />
+            <Stack.Screen name="GarmentDetail" component={GarmentDetailScreen} />
+            <Stack.Screen name="BodyScan" component={BodyScanScreen} />
+            <Stack.Screen name="ScanProgress" component={ScanProgressScreen} />
+            <Stack.Screen name="RenderResult" component={RenderResultScreen} />
             <Stack.Screen
               name="GateDashboard"
               component={GateDashboardScreen}
               options={{ title: 'Spike Gate Dashboard (Dev)' }}
             />
-          )}
-        </Stack.Navigator>
-      ) : (
-        <AuthStack />
-      )}
-    </NavigationContainer>
+          </Stack.Navigator>
+        ) : (
+          <AuthStack />
+        )}
+      </NavigationContainer>
+    </View>
   );
 }
 
