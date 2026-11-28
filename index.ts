@@ -1,3 +1,4 @@
+import './polyfills'; // MUST be first: Node-API polyfills (process.emitWarning etc.)
 import { registerRootComponent } from 'expo';
 
 import App from './App';
