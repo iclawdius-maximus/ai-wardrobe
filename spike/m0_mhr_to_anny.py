@@ -147,6 +147,24 @@ def _yaw_rotate(verts: "torch.Tensor", theta) -> "torch.Tensor":
     return verts @ R.transpose(0, 1)
 
 
+def _axis_aligned_rotations(device) -> List["torch.Tensor"]:
+    """All 24 axis-aligned proper rotations (which axis is up x 4 yaws)."""
+    import itertools
+
+    import torch
+
+    rots = []
+    for p in itertools.permutations(range(3)):
+        for sx, sy, sz in itertools.product((1, -1), repeat=3):
+            R = torch.zeros(3, 3)
+            R[0, p[0]] = sx
+            R[1, p[1]] = sy
+            R[2, p[2]] = sz
+            if torch.det(R) > 0:
+                rots.append(R.to(device))
+    return rots
+
+
 def convert_mhr_to_anny_pytorch(
     mhr_vertices: np.ndarray,
     stage1_steps: int = 120,
@@ -157,13 +175,15 @@ def convert_mhr_to_anny_pytorch(
 ) -> Dict[str, Any]:
     """Fit Naver Anny semantic + local blendshape params to an MHR mesh.
 
-    Anny accepts several pose parameterizations, and only the correct one
-    renders identity pose as a valid human base body. Every prior run fit
-    against a garbled base mesh (data 2026-11-28: Anny 124.6x173.8x127.1cm
-    blob vs MHR 63.6x173.8x36.4cm human). The parameterization is now
-    auto-detected via a human-plausibility check on the neutral base mesh,
-    mirroring AnnyInverter's proven neutral init, and both the base mesh and
-    the final fitted mesh are gated — garbled geometry can never ship silently.
+    Anny is a Blender-rigged model and its rest body does NOT arrive in the
+    pipeline's Y-up convention (2026-11-28 v7 gate data: neutral base is a
+    human lying along Z — h=0.46m, w=1.16m, d=1.83m — identical under every
+    pose parameterization). The blob/dwarf meshes of earlier runs were that
+    lying body crushed into the standing Y-up target by a scale+translation-
+    only fit. The rest orientation is now auto-detected by enumerating the 24
+    axis-aligned rotations, keeping the ones that make the neutral base a
+    standing human, and choosing the best by chamfer alignment to the (known
+    upright) MHR target. Both base and fitted meshes remain gated.
     """
     import torch
 
@@ -191,23 +211,23 @@ def convert_mhr_to_anny_pytorch(
     bone_count = int(getattr(model, "bone_count", 163))
     pose_eye = torch.eye(4, device=device)[None, None].repeat(1, bone_count, 1, 1)
 
-    # --- Pose parameterization auto-detect + human-plausibility gate ---
-    # Anny's class default is pose_parameterization='local-ref', under which
-    # identity pose matrices do NOT render the rest body (bones get identity
-    # local transforms where they need their reference orientations). The
-    # official fitter (AnnyInverter._fit_iterative) calls the model with
-    # pose_parameterization='local-bone', under which identity = rest pose.
-    # Every prior run fitted phenotypes against a garbled base (2026-11-28
-    # data: neutral base rendered as a ~42cm near-cube, later a
-    # 124.6 x 127.1 cm blob). Render the neutral base under each candidate
-    # parameterization and keep the human-plausible one; if none passes, fail
-    # loudly instead of shipping a blob.
+    # --- Rest-orientation + parameterization auto-detect, gated ---
+    # Anny is a Blender-rigged model (Blender = Z-up); the pipeline is Y-up.
+    # The v7 gate proved the neutral base is a human lying along Z
+    # (h=0.46m, w=1.16m, d=1.83m) IDENTICALLY under every pose
+    # parameterization — so the earlier blob/dwarf meshes were this lying
+    # body crushed into the standing target by a scale+translation-only fit.
+    # Fix: render the neutral base, enumerate the 24 axis-aligned proper
+    # rotations, keep the (parameterization, rotation) that makes the base a
+    # standing human AND best aligns with the known-upright MHR target. If
+    # nothing passes, fail loudly instead of shipping a blob.
     with torch.no_grad():
         default_kwargs = {k: torch.tensor(0.5, device=device) for k in labels}
         # Adult age init, per AnnyInverter._init_pose_macro_local
         default_kwargs["age"] = torch.tensor(0.8, device=device)
         base_stats = {}
         chosen_param = None
+        base_R = None
         base_verts_chosen = None
         for param in ("local-bone", "local-ref", "local-bone-world", None):
             key = param or "class-default"
@@ -216,18 +236,43 @@ def convert_mhr_to_anny_pytorch(
             except Exception as exc:  # unsupported parameterization in this anny build
                 base_stats[key] = {"error": str(exc)[:200]}
                 continue
-            stats = _mesh_plausibility(cand_verts)
-            base_stats[key] = stats
-            if stats["plausible"]:
-                chosen_param = param
+            raw_stats = _mesh_plausibility(cand_verts)
+            if raw_stats["plausible"]:
+                # Rest body already Y-up under this parameterization
+                chosen_param, base_R = param, torch.eye(3, device=device)
                 base_verts_chosen = cand_verts
+                base_stats[key] = {**raw_stats, "rest_rotation": "identity"}
                 break
+            # Rest body is in a different orientation: try all 24 axis-aligned
+            # proper rotations, keep plausible ones, pick best target alignment
+            best = None
+            for R in _axis_aligned_rotations(device):
+                rv = cand_verts @ R.transpose(0, 1)
+                st = _mesh_plausibility(rv)
+                if not st["plausible"]:
+                    continue
+                rv = rv - rv.mean(dim=0, keepdim=True)
+                rv[:, 1] -= rv[:, 1].min()
+                cd = float(chamfer_distance_torch(rv, target_verts))
+                if best is None or cd < best[0]:
+                    best = (cd, R, rv, st)
+            if best is not None:
+                cd, R, rv, st = best
+                chosen_param, base_R, base_verts_chosen = param, R, rv
+                base_stats[key] = {
+                    **st,
+                    "rest_rotation": "axis-aligned",
+                    "align_chamfer_m": round(cd, 4),
+                }
+                break
+            base_stats[key] = raw_stats
         if base_verts_chosen is None:
             raise RuntimeError(
                 "Anny neutral base mesh failed the human-plausibility check "
-                f"under every pose parameterization: {base_stats}. Refusing to "
-                "fit a garbled base body (this produced the blob/dwarf meshes "
-                "of 2026-11-28); check the installed naver/anny version."
+                f"under every pose parameterization AND every axis-aligned "
+                f"rest rotation: {base_stats}. Refusing to fit a garbled "
+                "base body (this produced the blob/dwarf meshes of "
+                "2026-11-28); check the installed naver/anny version."
             )
         anny_height_m = float(
             (base_verts_chosen[:, 1].max() - base_verts_chosen[:, 1].min()).item()
@@ -263,7 +308,7 @@ def convert_mhr_to_anny_pytorch(
         probs = torch.sigmoid(pheno_logits)
         pheno_kwargs = {k: probs[i : i + 1] for i, k in enumerate(labels)}
         out = model(pose_parameters=pose_eye, phenotype_kwargs=pheno_kwargs, **pp_kwargs)
-        pred_verts = _yaw_rotate(out["vertices"].squeeze(0), yaw) * scale + translation
+        pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
         pred_verts = pred_verts - pred_verts[:, 1].min() * torch.tensor([0.0, 1.0, 0.0], device=device)
         loss = chamfer_distance_torch(pred_verts, target_verts)
         loss.backward()
@@ -289,7 +334,7 @@ def convert_mhr_to_anny_pytorch(
             local_changes_kwargs=local_kwargs,
             **pp_kwargs,
         )
-        pred_verts = _yaw_rotate(out["vertices"].squeeze(0), yaw) * scale + translation
+        pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
         chamfer_m = chamfer_distance_torch(pred_verts, target_verts)
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
         (chamfer_m + reg).backward()
@@ -341,6 +386,7 @@ def convert_mhr_to_anny_pytorch(
         "fit_height_m_before_rescale": round(fit_height_m, 4),
         "height_rescale": round(height_rescale, 4),
         "pose_parameterization": chosen_param or "class-default",
+        "rest_rotation": "axis-aligned" if base_stats.get(chosen_param or "class-default", {}).get("rest_rotation") == "axis-aligned" else "identity",
         "base_mesh_stats": base_stats,
         "final_mesh_stats": final_stats,
         "backend": "naver-anny-pytorch",

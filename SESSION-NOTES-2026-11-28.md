@@ -20,3 +20,9 @@ HF_TOKEN secret should still be added in Colab if the Drive weight cache is empt
 - Confirmed from traceback: SAM core model, vitdet detector, sam2 segmentor ALL loaded fine — only MoGe's checkpoint is corrupt.
 - MoGe2 default repo: `Ruicheng/moge-2-vitl-normal` (public, ungated, ~1-2GB) — verified in sam-3d-body tools/build_fov_estimator.py.
 - Fix shipped to TUI: purge+redownload+test-load cell (purges models--Ruicheng--moge-2-vitl-normal from Drive cache + local cache, then runs the EXACT failing load with the patch applied as proof before worker restart). Explicit warning: do NOT touch SAM 3D Body cache dir (gated repo, loaded fine).
+
+## 02:35 — v7: Anny blob root cause CLOSED (commit pending above)
+- Pulled run artifacts from public spike-artifacts bucket (RLS bypass via public storage): v6 run 5dff78cb (02:22 EST).
+- Data: MHR 63.6x173.8x36.4cm (correct); Anny 124.6x173.8x127.1cm, chest 367.84cm (blob). First run's raw Anny output was a ~42cm near-cube — never human-shaped.
+- Root cause: anny.Anny default pose_parameterization='local-ref' — identity pose matrices don't render rest body; fit optimized against garbled base. AnnyInverter uses 'local-bone' (identity = rest). Verified in naver/anny source (phenotype.py:194, anny_inverter.py:585).
+- v7: parameterization auto-detect via plausibility gate, adult-age init, learnable yaw w/ eighth-turn brute init, hard final plausibility gate, stats into job record.
