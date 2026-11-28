@@ -698,15 +698,19 @@ class SpikeJobWorker:
 
         except Exception as exc:
             err_text = f"{type(exc).__name__}: {exc}"
+            # Full traceback into the job record — the app's error view shows
+            # the complete failure chain, not just the last line. This is the
+            # debugging keyhole fix: every upstream frame is now visible.
+            full_tb = traceback.format_exc()
             log(f"!!! Job {job_id} FAILED: {err_text}")
-            traceback.print_exc()
+            log(full_tb)
             try:
                 self.client.update_job(
                     job_id,
                     {
                         "status": "failed",
                         "progress_message": "Failed — see error details",
-                        "error": err_text[:2000],
+                        "error": f"{err_text}\n\n--- Full traceback ---\n{full_tb}"[:2000],
                     },
                 )
             except Exception as update_exc:

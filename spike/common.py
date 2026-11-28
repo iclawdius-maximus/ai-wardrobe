@@ -40,14 +40,22 @@ def is_colab() -> bool:
 def patch_torch_load_compat() -> None:
     """Restore torch<=2.5 loading semantics for trusted spike checkpoints.
 
-    torch>=2.6 flipped torch.load's default to weights_only=True. MoGe2's FOV
+    torch>=2.6 flipped torch.load's default to weights_only=True, and newer
+    torch versions also made the restricted unpickler stricter. MoGe2's FOV
     estimator checkpoint (loaded internally by SAM 3D Body via
-    MoGeModel.from_pretrained) contains pickled objects the restricted
-    unpickler cannot handle, raising IndexError: pop from empty list inside
-    torch's weights_only unpickler (observed 2026-11-28, job f462a564, fresh
-    Colab runtime with torch 2.6+). All checkpoints in this spike are our own
-    or from the SAM/MoGe/Anny upstream repos (trusted), so we restore the
-    legacy behavior. Idempotent; explicit weights_only=True calls are kept.
+    MoGeModel.from_pretrained in moge/model/v2.py) passes weights_only=True
+    EXPLICITALLY (upstream line: torch.load(path, map_location='cpu',
+    weights_only=True)), which dies with IndexError: pop from empty list inside
+    torch's weights_only unpickler on torch 2.14 (observed 2026-11-28, job
+    f462a564, fresh Colab runtime). The old runtime (torch<=2.5) loaded the
+    same checkpoint fine.
+
+    Therefore this patch FORCES weights_only=False on every torch.load call
+    in the worker process — not just as a default. All checkpoints in this
+    spike are our own or from the SAM 3D Body / MoGe / Anny upstream repos
+    (trusted), and the worker runs in an isolated single-tenant Colab runtime,
+    so full unpickling is safe here and exactly matches torch<=2.5 behavior
+    that the model ecosystem was built against. Idempotent.
     """
     import functools
 
@@ -63,7 +71,7 @@ def patch_torch_load_compat() -> None:
 
     @functools.wraps(orig_load)
     def _load_compat(*args, **kwargs):
-        kwargs.setdefault("weights_only", False)
+        kwargs["weights_only"] = False  # FORCE, not setdefault: MoGe passes True
         return orig_load(*args, **kwargs)
 
     _load_compat._aiw_patched = True
