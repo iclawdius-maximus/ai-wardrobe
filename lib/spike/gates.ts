@@ -1,4 +1,3 @@
-import * as Updates from 'expo-updates';
 import type { SpikeGateId } from './types';
 
 export interface GateDefinition {

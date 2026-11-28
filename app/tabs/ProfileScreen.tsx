@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import * as Updates from 'expo-updates';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/authContext';
 import { isSpikeDevEnabled } from '../../lib/spike';
@@ -112,15 +111,7 @@ export default function ProfileScreen(_props?: { navigation?: unknown }) {
 
       {/* Version Info */}
       <View style={styles.versionContainer}>
-        <Text style={styles.versionText}>
-          Runtime: {Updates.runtimeVersion || 'N/A'}
-        </Text>
-        <Text style={styles.versionText}>
-          Update: {Updates.updateId ? Updates.updateId.substring(0, 8) : 'embedded'}
-        </Text>
-        <Text style={styles.versionText}>
-          Channel: {Updates.channel || 'N/A'}
-        </Text>
+        <Text style={styles.versionText}>Version: 1.0.0 (embedded)</Text>
       </View>
     </View>
   );
