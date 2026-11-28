@@ -73,7 +73,7 @@ def default_semantic_params() -> Dict[str, float]:
     }
 
 
-def chamfer_distance_torch(src: "torch.Tensor", tgt: "torch.Tensor", subsample: int = 2048) -> "torch.Tensor":
+def chamfer_distance_torch(src: "torch.Tensor", tgt: "torch.Tensor", subsample: int = 4096) -> "torch.Tensor":
     """Bidirectional Chamfer distance between two 3D point clouds (meters)."""
     import torch
 
@@ -172,12 +172,34 @@ def _axis_aligned_rotations(device) -> List["torch.Tensor"]:
     return rots
 
 
+def _rotvec_to_rotmat(v: "torch.Tensor") -> "torch.Tensor":
+    """Differentiable Rodrigues rotation-vector -> 3x3 rotation matrix."""
+    import torch
+
+    theta = torch.norm(v) + 1e-8
+    k = v / theta
+    zero = torch.zeros_like(k[0])
+    K = torch.stack(
+        [
+            torch.stack([zero, -k[2], k[1]]),
+            torch.stack([k[2], zero, -k[0]]),
+            torch.stack([-k[1], k[0], zero]),
+        ]
+    )
+    I = torch.eye(3, device=v.device, dtype=v.dtype)
+    outer = torch.outer(k, k)
+    cos_t, sin_t = torch.cos(theta), torch.sin(theta)
+    return cos_t * I + sin_t * K + (1.0 - cos_t) * outer
+
+
 def convert_mhr_to_anny_pytorch(
     mhr_vertices: np.ndarray,
-    stage1_steps: int = 120,
-    stage2_steps: int = 100,
+    stage1_steps: int = 300,
+    stage2_steps: int = 250,
+    stage3_steps: int = 150,
     lr_stage1: float = 0.03,
     lr_stage2: float = 0.01,
+    lr_stage3: float = 0.002,
     local_reg_weight: float = 0.002,
 ) -> Dict[str, Any]:
     """Fit Naver Anny semantic + local blendshape params to an MHR mesh.
@@ -290,6 +312,33 @@ def convert_mhr_to_anny_pytorch(
         scale_init = max(0.1, min(10.0, target_height_m / anny_height_m))
     pp_kwargs = {"pose_parameterization": chosen_param} if chosen_param is not None else {}
 
+    # Learnable arm-bone pose deltas: Anny's rest pose abducts the arms while
+    # MHR captures have arms at the sides — a pose gap no phenotype can close
+    # (v9 data: err ~40.25mm, Anny bbox 71.1cm wide vs MHR 64.1cm; the
+    # side-by-side render shows spread Anny vs arms-down MHR). Give arm and
+    # shoulder bones learnable local rotvecs (identity init = rest pose, so
+    # the fit starts exactly where v9 started and can only adduct from there).
+    bone_labels = list(getattr(model, "bone_labels", []))
+    arm_idx = [
+        i
+        for i, b in enumerate(bone_labels)
+        if "arm" in str(b).lower() or "shoulder" in str(b).lower()
+    ]
+    arm_rotvecs = (
+        torch.nn.Parameter(torch.zeros(len(arm_idx), 3, device=device))
+        if arm_idx
+        else None
+    )
+
+    def _pose() -> "torch.Tensor":
+        """pose_eye + learnable arm-bone local rotations (rest pose at identity)."""
+        if arm_rotvecs is None:
+            return pose_eye
+        pose = pose_eye.clone()
+        for j, bi in enumerate(arm_idx):
+            pose[0, bi, :3, :3] = _rotvec_to_rotmat(arm_rotvecs[j])
+        return pose
+
     # Yaw init: brute-force the best eighth-turn alignment of the base to the
     # target (Anny rest facing vs MHR camera-frame facing are unknown relative).
     with torch.no_grad():
@@ -309,12 +358,15 @@ def convert_mhr_to_anny_pytorch(
     scale = torch.nn.Parameter(torch.tensor(scale_init, device=device))
     yaw = torch.nn.Parameter(torch.tensor(best_yaw, device=device))
 
-    opt1 = torch.optim.Adam([pheno_logits, translation, scale, yaw], lr=lr_stage1)
+    opt1 = torch.optim.Adam(
+        [p for p in (pheno_logits, translation, scale, yaw, arm_rotvecs) if p is not None],
+        lr=lr_stage1,
+    )
     for _ in range(stage1_steps):
         opt1.zero_grad()
         probs = torch.sigmoid(pheno_logits)
         pheno_kwargs = {k: probs[i : i + 1] for i, k in enumerate(labels)}
-        out = model(pose_parameters=pose_eye, phenotype_kwargs=pheno_kwargs, **pp_kwargs)
+        out = model(pose_parameters=_pose(), phenotype_kwargs=pheno_kwargs, **pp_kwargs)
         pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
         pred_verts = pred_verts - pred_verts[:, 1].min() * torch.tensor([0.0, 1.0, 0.0], device=device)
         loss = chamfer_distance_torch(pred_verts, target_verts)
@@ -324,7 +376,10 @@ def convert_mhr_to_anny_pytorch(
     # Stage 2: refine local blendshapes (256 regions) with L2 regularization
     local_labels = list(getattr(model, "local_change_labels", []))
     local_deltas = torch.nn.Parameter(torch.zeros(len(local_labels), device=device))
-    opt2 = torch.optim.Adam([pheno_logits, translation, scale, yaw, local_deltas], lr=lr_stage2)
+    opt2 = torch.optim.Adam(
+        [p for p in (pheno_logits, translation, scale, yaw, local_deltas, arm_rotvecs) if p is not None],
+        lr=lr_stage2,
+    )
     final_chamfer_m = float("nan")
     for _ in range(stage2_steps):
         opt2.zero_grad()
@@ -336,7 +391,7 @@ def convert_mhr_to_anny_pytorch(
             else None
         )
         out = model(
-            pose_parameters=pose_eye,
+            pose_parameters=_pose(),
             phenotype_kwargs=pheno_kwargs,
             local_changes_kwargs=local_kwargs,
             **pp_kwargs,
@@ -346,6 +401,36 @@ def convert_mhr_to_anny_pytorch(
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
         (chamfer_m + reg).backward()
         opt2.step()
+        final_chamfer_m = float(chamfer_m.detach().cpu().item())
+
+    # Stage 3: low-LR polish — long slow tail closes the residual girth/width
+    # gap (v9 data: Anny 71.1cm wide vs MHR 64.1 target, chest 136.8cm vs
+    # ~100cm-class target; coarse-LR stages stall ~7cm out). 4096-pt chamfer
+    # resolves torso girths the 2048-pt subsample averaged over.
+    opt3 = torch.optim.Adam(
+        [p for p in (pheno_logits, translation, scale, yaw, local_deltas, arm_rotvecs) if p is not None],
+        lr=lr_stage3,
+    )
+    for _ in range(stage3_steps):
+        opt3.zero_grad()
+        probs = torch.sigmoid(pheno_logits)
+        pheno_kwargs = {k: probs[i : i + 1] for i, k in enumerate(labels)}
+        local_kwargs = (
+            {k: torch.tanh(local_deltas[i : i + 1]) for i, k in enumerate(local_labels)}
+            if local_labels
+            else None
+        )
+        out = model(
+            pose_parameters=_pose(),
+            phenotype_kwargs=pheno_kwargs,
+            local_changes_kwargs=local_kwargs,
+            **pp_kwargs,
+        )
+        pred_verts = _yaw_rotate(out["vertices"].squeeze(0) @ base_R.transpose(0, 1), yaw) * scale + translation
+        chamfer_m = chamfer_distance_torch(pred_verts, target_verts)
+        reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
+        (chamfer_m + reg).backward()
+        opt3.step()
         final_chamfer_m = float(chamfer_m.detach().cpu().item())
 
     with torch.no_grad():
@@ -358,6 +443,16 @@ def convert_mhr_to_anny_pytorch(
             if abs(float(local_vals[i])) > 0.01
         }
         verts_np = pred_verts.detach().cpu().numpy().astype(np.float32)
+        arm_pose_out = (
+            {
+                str(bone_labels[bi]): [
+                    round(float(x), 4) for x in arm_rotvecs[j].detach().cpu().tolist()
+                ]
+                for j, bi in enumerate(arm_idx)
+            }
+            if arm_rotvecs is not None
+            else {}
+        )
         verts_np[:, 1] -= float(verts_np[:, 1].min())
         faces_np = np.asarray(model.faces, dtype=np.int32)
 
@@ -393,6 +488,7 @@ def convert_mhr_to_anny_pytorch(
         "fit_height_m_before_rescale": round(fit_height_m, 4),
         "height_rescale": round(height_rescale, 4),
         "pose_parameterization": chosen_param or "class-default",
+        "arm_pose": arm_pose_out,
         "rest_rotation": "axis-aligned" if base_stats.get(chosen_param or "class-default", {}).get("rest_rotation") == "axis-aligned" else "identity",
         "base_mesh_stats": base_stats,
         "final_mesh_stats": final_stats,
@@ -486,6 +582,7 @@ def convert_subject(
                 "license": "Apache-2.0",
                 "semantic_params": converted["semantic_params"],
                 "local_blendshapes": converted["local_blendshapes"],
+                "arm_pose": converted.get("arm_pose", {}),
                 "surface_error_mm": converted["surface_error_mm"],
                 "backend": converted["backend"],
             },
