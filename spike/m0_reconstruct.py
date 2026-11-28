@@ -39,21 +39,56 @@ DEFAULT_HF_REPO = "facebook/sam-3d-body-dinov3"
 
 
 def load_sam_3d_body_estimator(hf_repo_id: str, cache_dir: Path) -> Any:
-    """Load Meta SAM 3D Body estimator using Drive-cached HF weights."""
+    """Load Meta SAM 3D Body estimator directly (Drive-cached HF weights).
+
+    Builds the estimator from sam_3d_body's own modules instead of importing
+    its demo helper via `from notebook.utils import setup_sam_3d_body` — that
+    import collides with the SYSTEM Jupyter `notebook` package (a regular
+    package beats the repo's namespace dir), producing a misleading
+    "SAM 3D Body is not installed" error (2026-11-28 12:37 job). We add
+    /content/sam-3d-body to sys.path explicitly and check the repo exists so
+    a recycled Colab runtime (which wipes /content) fails with actionable
+    guidance instead of an import collision.
+    """
     ensure_drive_cache(str(cache_dir))
+    import sys
+
+    sam_dir = Path("/content/sam-3d-body")
+    if not sam_dir.exists():
+        raise RuntimeError(
+            "SAM 3D Body repo not found at /content/sam-3d-body — the Colab "
+            "runtime was recycled (wipes /content). Re-run Cell 1 (Setup; "
+            "restores repo + weights from the Drive cache in a few minutes), "
+            "then re-run Cell 2 (Start Worker). No re-downloads needed."
+        )
+    if str(sam_dir) not in sys.path:
+        sys.path.insert(0, str(sam_dir))
+
     try:
-        from notebook.utils import setup_sam_3d_body  # type: ignore
+        from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body_hf  # type: ignore
+        from tools.build_detector import HumanDetector  # type: ignore
+        from tools.build_fov_estimator import FOVEstimator  # type: ignore
     except ImportError as exc:
         raise RuntimeError(
-            "SAM 3D Body is not installed in this Python environment.\n"
-            "In Colab, run:\n"
-            "  git clone https://github.com/facebookresearch/sam-3d-body.git /content/sam-3d-body\n"
-            "  pip install -e /content/sam-3d-body\n"
-            "  export PYTHONPATH=/content/sam-3d-body:$PYTHONPATH\n"
+            "SAM 3D Body is not importable from /content/sam-3d-body.\n"
+            "In Colab, re-run Cell 1 (Setup) — the runtime was likely recycled.\n"
             "Or pass --synthetic for a local dry-run smoke test."
         ) from exc
 
-    return setup_sam_3d_body(hf_repo_id=hf_repo_id)
+    import torch
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model, model_cfg = load_sam_3d_body_hf(hf_repo_id, device=device)
+    human_detector = HumanDetector(name="vitdet", device=device)
+    fov_estimator = FOVEstimator(name="moge2", device=device)
+    estimator = SAM3DBodyEstimator(
+        sam_3d_body_model=model,
+        model_cfg=model_cfg,
+        human_detector=human_detector,
+        human_segmentor=None,
+        fov_estimator=fov_estimator,
+    )
+    return estimator
 
 
 def run_sam_3d_body_on_image(
