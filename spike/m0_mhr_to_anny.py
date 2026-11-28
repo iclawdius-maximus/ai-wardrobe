@@ -117,19 +117,38 @@ def convert_mhr_to_anny_pytorch(
     target_verts = target_verts - target_verts.mean(dim=0, keepdim=True)
     target_verts[:, 1] -= target_verts[:, 1].min()
 
-    # Stage 1: optimize semantic phenotypes in unconstrained logit space -> sigmoid [0, 1]
+    # Target height (meters, feet at y=0)
+    target_height_m = float(target_verts[:, 1].max().item())
+
     labels = list(getattr(model, "phenotype_labels", ANNY_SEMANTIC_PARAM_NAMES))
-    pheno_logits = torch.nn.Parameter(torch.zeros(len(labels), device=device))
-    translation = torch.nn.Parameter(torch.zeros(3, device=device))
     pose_eye = torch.eye(4, device=device)[None, None].repeat(1, model.bone_count, 1, 1)
 
-    opt1 = torch.optim.Adam([pheno_logits, translation], lr=lr_stage1)
+    # Global scale parameter: Anny's canonical body height can sit below the
+    # MHR target (units/parameterization gap). Without a scale knob the chamfer
+    # fit cannot stretch Anny past its phenotype height ceiling, producing
+    # wide-but-short "dwarf" meshes (observed 2026-11-27). Init from ratio.
+    with torch.no_grad():
+        half = torch.tensor(0.5, device=device)
+        default_kwargs = {k: half for k in labels}
+        default_out = model(pose_parameters=pose_eye, phenotype_kwargs=default_kwargs)
+        default_verts = default_out["vertices"].squeeze(0)
+        anny_height_m = float((default_verts[:, 1].max() - default_verts[:, 1].min()).item())
+    scale_init = 1.0
+    if anny_height_m > 1e-4 and target_height_m > 1e-4:
+        scale_init = max(0.1, min(10.0, target_height_m / anny_height_m))
+
+    # Stage 1: optimize semantic phenotypes in unconstrained logit space -> sigmoid [0, 1]
+    pheno_logits = torch.nn.Parameter(torch.zeros(len(labels), device=device))
+    translation = torch.nn.Parameter(torch.zeros(3, device=device))
+    scale = torch.nn.Parameter(torch.tensor(scale_init, device=device))
+
+    opt1 = torch.optim.Adam([pheno_logits, translation, scale], lr=lr_stage1)
     for _ in range(stage1_steps):
         opt1.zero_grad()
         probs = torch.sigmoid(pheno_logits)
         pheno_kwargs = {k: probs[i : i + 1] for i, k in enumerate(labels)}
         out = model(pose_parameters=pose_eye, phenotype_kwargs=pheno_kwargs)
-        pred_verts = out["vertices"].squeeze(0) + translation
+        pred_verts = out["vertices"].squeeze(0) * scale + translation
         pred_verts = pred_verts - pred_verts[:, 1].min() * torch.tensor([0.0, 1.0, 0.0], device=device)
         loss = chamfer_distance_torch(pred_verts, target_verts)
         loss.backward()
@@ -138,7 +157,7 @@ def convert_mhr_to_anny_pytorch(
     # Stage 2: refine local blendshapes (256 regions) with L2 regularization
     local_labels = list(getattr(model, "local_change_labels", []))
     local_deltas = torch.nn.Parameter(torch.zeros(len(local_labels), device=device))
-    opt2 = torch.optim.Adam([pheno_logits, translation, local_deltas], lr=lr_stage2)
+    opt2 = torch.optim.Adam([pheno_logits, translation, scale, local_deltas], lr=lr_stage2)
     final_chamfer_m = float("nan")
     for _ in range(stage2_steps):
         opt2.zero_grad()
@@ -154,7 +173,7 @@ def convert_mhr_to_anny_pytorch(
             phenotype_kwargs=pheno_kwargs,
             local_changes_kwargs=local_kwargs,
         )
-        pred_verts = out["vertices"].squeeze(0) + translation
+        pred_verts = out["vertices"].squeeze(0) * scale + translation
         chamfer_m = chamfer_distance_torch(pred_verts, target_verts)
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
         (chamfer_m + reg).backward()
@@ -174,12 +193,27 @@ def convert_mhr_to_anny_pytorch(
         verts_np[:, 1] -= float(verts_np[:, 1].min())
         faces_np = np.asarray(model.faces, dtype=np.int32)
 
+        # Hard height guarantee: whatever the optimizer reached, uniformly
+        # rescale so the exported Anny mesh matches the MHR target height.
+        # Body shape lives in the semantic params; absolute height is restored
+        # post-fit. Both heights logged so the in-app record shows the numbers.
+        fit_height_m = float(verts_np[:, 1].max())
+        height_rescale = 1.0
+        if fit_height_m > 1e-4 and target_height_m > 1e-4:
+            height_rescale = target_height_m / fit_height_m
+            if abs(height_rescale - 1.0) > 0.01:
+                verts_np = (verts_np * height_rescale).astype(np.float32)
+                verts_np[:, 1] -= float(verts_np[:, 1].min())
+
     return {
         "vertices": verts_np,
         "faces": faces_np,
         "semantic_params": semantic_params,
         "local_blendshapes": local_blendshapes,
         "surface_error_mm": round(final_chamfer_m * 1000.0, 2),
+        "target_height_m": round(target_height_m, 4),
+        "fit_height_m_before_rescale": round(fit_height_m, 4),
+        "height_rescale": round(height_rescale, 4),
         "backend": "naver-anny-pytorch",
     }
 
