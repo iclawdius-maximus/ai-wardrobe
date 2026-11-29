@@ -603,24 +603,116 @@ def convert_mhr_to_anny_pytorch(
             pose[0, bi, :3, :3] = _rotvec_to_rotmat(bounded)
         return pose
 
-    # Yaw init: brute-force the best eighth-turn alignment of the base to the
-    # target (Anny rest facing vs MHR camera-frame facing are unknown relative).
+    # v14.1: pose-aware alignment sweep (arm abduction x yaw) + warm start.
+    # v13 aligned the template at ONE canonical arm pose; a wide-arm capture
+    # (subject_01 2026-11-29 M1a: ~30cm abduction -> align_chamfer_m 0.1399 vs
+    # 3-5cm healthy) broke the rigid init, the fit started from garbage, and
+    # the plausibility gate caught the contorted result. Fix: sweep
+    # shoulder-bone abduction deltas (3 local axes x 2 signs x 3 magnitudes,
+    # 18 poses + identity) against the target across all 8 yaw fractions,
+    # pick the best (delta, yaw) by chamfer, and warm-start the learnable arm
+    # rotvecs from the winning delta. Identity is evaluated FIRST and ties
+    # win, so a capture v13 handled converges exactly as before — wide-arm
+    # captures get absorbed instead of faceplanting.
     with torch.no_grad():
+        sweep_idx = (
+            [bi for bi, b in enumerate(bone_labels) if "shoulder" in str(b).lower()]
+            if bone_labels
+            else []
+        )
+        if not sweep_idx and arm_idx:
+            sweep_idx = arm_idx[:2]  # no shoulder labels: sweep the arm roots
+        yaw_fracs = (0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875)
+        variants: List[Dict[int, List[float]]] = [{}]  # identity = exact v13 init
+        for axis in range(3):
+            for sign in (1.0, -1.0):
+                for mag in (0.2, 0.4, 0.6):
+                    variants.append(
+                        {
+                            bi: [sign * mag if a == axis else 0.0 for a in range(3)]
+                            for bi in sweep_idx
+                        }
+                    )
+        if not sweep_idx:
+            variants = [{}]  # no shoulder/arm labels: identity only (v13 behavior)
         best_yaw, best_cd = 0.0, float("inf")
-        for frac in (0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875):
-            theta = frac * 2.0 * torch.pi
-            v = _yaw_rotate(base_verts_chosen, theta) * scale_init
-            v = v - v.mean(dim=0, keepdim=True)
-            v[:, 1] -= v[:, 1].min()
-            cd = float(chamfer_distance_torch(v, target_verts))
-            if cd < best_cd:
-                best_cd, best_yaw = cd, float(theta)
+        best_delta: Dict[int, List[float]] = {}
+        best_base_verts = base_verts_chosen
+        identity_cd = None
+        n_eval = 0
+        for delta_map in variants:
+            base_var = base_verts_chosen
+            if delta_map:
+                try:
+                    pose_var = pose_eye.clone()
+                    for bi, dv in delta_map.items():
+                        pose_var[0, bi, :3, :3] = _rotvec_to_rotmat(
+                            torch.tensor(dv, device=device, dtype=torch.float32)
+                        )
+                    base_var = (
+                        _anny_base_mesh(model, pose_var, default_kwargs, chosen_param)
+                        @ base_R.transpose(0, 1)
+                    )
+                except Exception:
+                    continue  # unsupported pose tweak in this anny build
+                base_var = base_var - base_var.mean(dim=0, keepdim=True)
+                base_var[:, 1] -= base_var[:, 1].min()
+                if not _mesh_plausibility(base_var)["plausible"]:
+                    continue
+                var_h = float(base_var[:, 1].max() - base_var[:, 1].min())
+                if abs(var_h - anny_height_m) > 0.20:
+                    continue  # pose tweak distorted height — skip
+            for frac in yaw_fracs:
+                theta = frac * 2.0 * torch.pi
+                v = _yaw_rotate(base_var, theta) * scale_init
+                v = v - v.mean(dim=0, keepdim=True)
+                v[:, 1] -= v[:, 1].min()
+                cd = float(chamfer_distance_torch(v, target_verts))
+                n_eval += 1
+                if not delta_map:
+                    identity_cd = cd if identity_cd is None else min(identity_cd, cd)
+                if cd < best_cd:
+                    best_cd, best_yaw, best_delta = cd, float(theta), delta_map
+                    best_base_verts = base_var
+        arm_sweep_stats = {
+            "poses": len(variants),
+            "alignments_eval": n_eval,
+            "identity_chamfer_m": round(identity_cd, 4) if identity_cd is not None else None,
+            "best_chamfer_m": round(best_cd, 4),
+            "best_delta": (
+                {str(bone_labels[bi]): [round(x, 3) for x in dv] for bi, dv in best_delta.items()}
+                if best_delta and bone_labels
+                else "identity"
+            ),
+        }
+        # Warm-start learnable arm rotvecs from the winning sweep delta so the
+        # fit begins at the best-aligned pose (bounded: capped to 95% of
+        # max_arm_rad so tanh warm-start stays finite).
+        if arm_rotvecs is not None and best_delta:
+            for j, bi in enumerate(arm_idx):
+                dv = best_delta.get(bi)
+                if not dv:
+                    continue
+                capped = np.clip(
+                    np.asarray(dv, dtype=np.float64), -0.95 * max_arm_rad, 0.95 * max_arm_rad
+                )
+                arm_rotvecs[j] = torch.tensor(
+                    np.arctanh(capped / max_arm_rad), device=device, dtype=torch.float32
+                )
+    print(
+        f"[m0b] arm-pose sweep: {arm_sweep_stats['alignments_eval']} alignments | "
+        f"best chamfer {arm_sweep_stats['best_chamfer_m']}m "
+        f"(identity {arm_sweep_stats['identity_chamfer_m']}m) | "
+        f"pose {arm_sweep_stats['best_delta']}"
+    )
 
+    with torch.no_grad():
         # v13: compute Anny's fixed-topology arm mask AFTER applying best_yaw
         # (so X is guaranteed left-right) AND across the full [0.38H, 0.90H]
         # corridor + torso-ellipse exclusion, so Anny's forearms/hands NEVER
-        # receive girth-band upweight.
-        base_aligned = _yaw_rotate(base_verts_chosen, best_yaw) * scale_init
+        # receive girth-band upweight. v14.1: built on the SWEEP-WINNING base
+        # (best_base_verts) so the mask matches the pose the fit starts from.
+        base_aligned = _yaw_rotate(best_base_verts, best_yaw) * scale_init
         base_aligned = base_aligned - base_aligned.mean(dim=0, keepdim=True)
         base_aligned[:, 1] -= base_aligned[:, 1].min()
         base_aligned_h = float(base_aligned[:, 1].max().item())
@@ -826,6 +918,7 @@ def convert_mhr_to_anny_pytorch(
         "height_rescale": round(height_rescale, 4),
         "pose_parameterization": chosen_param or "class-default",
         "arm_pose": arm_pose_out,
+        "arm_sweep_stats": arm_sweep_stats,
         "arm_mask_stats": {
             **target_mask_stats,
             "anny_arm_frac": round(float(anny_arm_mask.mean()), 4),
@@ -882,7 +975,7 @@ def convert_subject(
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "algo_version": "m0b_v13",
+        "algo_version": "m0b_v14_1",
         # Hash the MHR mesh CONTENTS, not its path: M0a overwrites mhr_params.npz
         # in place on re-runs, so a path-only signature served a stale Anny fit
         # when a new photo regenerated the primary mesh (observed 2026-11-28).
