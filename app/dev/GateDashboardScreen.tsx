@@ -16,15 +16,24 @@ import { useAuth } from '../../lib/authContext';
 import { AvatarScene, type FpsSample } from '../../lib/rendering3d';
 import ErrorBoundary from '../../lib/ota/ErrorBoundary';
 import {
+  DEFAULT_SUBJECT_PRESETS,
+  M1B_HARD_GATE_MAE_CM,
+  M1_TEST_SUBJECTS,
   SPIKE_GATES,
   SPIKE_GATE_MAP,
   createSpikeJob,
+  evaluateM1bHardGate,
   fetchMeasurementsJson,
   isSpikeDevEnabled,
   listSpikeGates,
   listSpikeJobs,
+  sanitizeSpikeSubjectId,
   setSpikeGateStatus,
+  suggestNextSubjectId,
+  summarizeM1Subjects,
   uploadSpikePhoto,
+  type BeforeAfterMeasurementRow,
+  type M1SubjectProgress,
   type MeasurementsSummary,
   type SpikeArtifactUrls,
   type SpikeGateId,
@@ -46,7 +55,64 @@ const MESH_CHOICES: Array<{ key: MeshChoiceKey; label: string }> = [
   { key: 'primary_glb', label: 'Primary' },
 ];
 
-const SUBJECT_PRESETS = ['public_test', 'subject_01', 'subject_02', 'subject_03'];
+interface SubjectMeasurementDraft {
+  chest: string;
+  waist: string;
+  hips: string;
+  height: string;
+}
+
+function formatSignedCm(val: number): string {
+  const sign = val >= 0 ? '+' : '';
+  return `${sign}${val.toFixed(2)}`;
+}
+
+function getSubjectStatusBadge(status: M1SubjectProgress['status']): {
+  bg: string;
+  fg: string;
+  label: string;
+} {
+  switch (status) {
+    case 'GO':
+      return { bg: '#DCFCE7', fg: '#166534', label: 'GO' };
+    case 'NO-GO':
+      return { bg: '#FEE2E2', fg: '#991B1B', label: 'NO-GO' };
+    case 'CAPTURED':
+      return { bg: '#DBEAFE', fg: '#1E40AF', label: 'M1a OK' };
+    case 'RUNNING':
+      return { bg: '#FEF3C7', fg: '#92400E', label: 'RUNNING' };
+    default:
+      return { bg: '#F1F5F9', fg: '#64748B', label: 'EMPTY' };
+  }
+}
+
+function buildDisplayBeforeAfterRows(summary: MeasurementsSummary): BeforeAfterMeasurementRow[] {
+  if (summary.before_after_table && summary.before_after_table.length > 0) {
+    return summary.before_after_table;
+  }
+  const rows: BeforeAfterMeasurementRow[] = [];
+  for (const key of ['chest_cm', 'waist_cm', 'hips_cm'] as const) {
+    const tape = summary.targets?.[key];
+    const before = summary.untuned?.[key];
+    const after = summary.tuned?.[key];
+    if (tape == null || before == null || after == null) continue;
+    const beforeErr = Number((before - tape).toFixed(2));
+    const afterErr = Number((after - tape).toFixed(2));
+    rows.push({
+      metric: key,
+      label: key.replace('_cm', '').replace(/^./, (c) => c.toUpperCase()),
+      tape_cm: tape,
+      before_cm: before,
+      before_error_cm: beforeErr,
+      before_abs_error_cm: Math.abs(beforeErr),
+      after_cm: after,
+      after_error_cm: afterErr,
+      after_abs_error_cm: Math.abs(afterErr),
+      improvement_cm: Number((Math.abs(beforeErr) - Math.abs(afterErr)).toFixed(2)),
+    });
+  }
+  return rows;
+}
 
 function parseOptionalCm(raw: string): number | undefined {
   const cleaned = raw.trim().replace(',', '.');
@@ -132,10 +198,15 @@ function GateDashboardScreenInner() {
   // Capture & queue form state
   const [selectedGate, setSelectedGate] = useState<SpikeGateId>('M0a');
   const [subjectId, setSubjectId] = useState('public_test');
+  const [customSubjects, setCustomSubjects] = useState<string[]>([]);
+  const [showNewSubjectInput, setShowNewSubjectInput] = useState(false);
+  const [newSubjectName, setNewSubjectName] = useState('');
+  const [subjectDrafts, setSubjectDrafts] = useState<Record<string, SubjectMeasurementDraft>>({});
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [chestInput, setChestInput] = useState('');
   const [waistInput, setWaistInput] = useState('');
   const [hipsInput, setHipsInput] = useState('');
+  const [heightInput, setHeightInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Result viewer state
@@ -245,11 +316,117 @@ function GateDashboardScreenInner() {
     [jobs]
   );
 
-  const openCaptureForGate = useCallback((gateId: SpikeGateId) => {
-    setSelectedGate(gateId);
-    setSubjectId(SPIKE_GATE_MAP[gateId].defaultSubjectId);
-    setActiveTab('capture');
-  }, []);
+  const subjectRoster = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const push = (id: string) => {
+      const cleaned = id.trim();
+      if (!cleaned || seen.has(cleaned)) return;
+      seen.add(cleaned);
+      list.push(cleaned);
+    };
+    DEFAULT_SUBJECT_PRESETS.forEach(push);
+    customSubjects.forEach(push);
+    jobs.forEach((j) => push(j.subject_id));
+    return list;
+  }, [customSubjects, jobs]);
+
+  const m1SubjectProgress = useMemo(
+    () => summarizeM1Subjects(jobs, M1_TEST_SUBJECTS),
+    [jobs]
+  );
+
+  const selectSubject = useCallback(
+    (nextId: string) => {
+      const trimmed = nextId.trim() || 'public_test';
+      setSubjectId(trimmed);
+
+      const savedDraft = subjectDrafts[trimmed];
+      if (savedDraft) {
+        setChestInput(savedDraft.chest);
+        setWaistInput(savedDraft.waist);
+        setHipsInput(savedDraft.hips);
+        setHeightInput(savedDraft.height);
+        return;
+      }
+
+      const prevMeasuredJob = jobs.find(
+        (j) =>
+          j.subject_id === trimmed &&
+          j.measurements &&
+          (j.measurements.chest_cm ||
+            j.measurements.waist_cm ||
+            j.measurements.hips_cm ||
+            j.measurements.height_cm)
+      );
+      if (prevMeasuredJob?.measurements) {
+        const m = prevMeasuredJob.measurements;
+        setChestInput(m.chest_cm != null ? String(m.chest_cm) : '');
+        setWaistInput(m.waist_cm != null ? String(m.waist_cm) : '');
+        setHipsInput(m.hips_cm != null ? String(m.hips_cm) : '');
+        setHeightInput(m.height_cm != null ? String(m.height_cm) : '');
+      } else {
+        setChestInput('');
+        setWaistInput('');
+        setHipsInput('');
+        setHeightInput('');
+      }
+    },
+    [jobs, subjectDrafts]
+  );
+
+  const updateMeasurementField = useCallback(
+    (field: keyof SubjectMeasurementDraft, value: string) => {
+      if (field === 'chest') setChestInput(value);
+      if (field === 'waist') setWaistInput(value);
+      if (field === 'hips') setHipsInput(value);
+      if (field === 'height') setHeightInput(value);
+
+      const key = subjectId.trim() || 'public_test';
+      setSubjectDrafts((prev) => ({
+        ...prev,
+        [key]: {
+          chest: field === 'chest' ? value : prev[key]?.chest ?? chestInput,
+          waist: field === 'waist' ? value : prev[key]?.waist ?? waistInput,
+          hips: field === 'hips' ? value : prev[key]?.hips ?? hipsInput,
+          height: field === 'height' ? value : prev[key]?.height ?? heightInput,
+        },
+      }));
+    },
+    [subjectId, chestInput, waistInput, hipsInput, heightInput]
+  );
+
+  const handleCreateSubject = useCallback(() => {
+    const fallback = suggestNextSubjectId(subjectRoster);
+    const cleaned = sanitizeSpikeSubjectId(newSubjectName || fallback);
+    if (!cleaned) {
+      Alert.alert('Invalid Subject ID', 'Use letters, numbers, dashes, or underscores (e.g. subject_04).');
+      return;
+    }
+    setCustomSubjects((prev) => (prev.includes(cleaned) ? prev : [...prev, cleaned]));
+    selectSubject(cleaned);
+    setNewSubjectName('');
+    setShowNewSubjectInput(false);
+  }, [newSubjectName, selectSubject, subjectRoster]);
+
+  const openCaptureForGate = useCallback(
+    (gateId: SpikeGateId, explicitSubjectId?: string) => {
+      setSelectedGate(gateId);
+      if (explicitSubjectId) {
+        selectSubject(explicitSubjectId);
+      } else if (gateId === 'M1a') {
+        const nextUncaptured = m1SubjectProgress.find((s) => !s.hasCapture);
+        selectSubject(nextUncaptured?.subjectId ?? M1_TEST_SUBJECTS[0]);
+      } else if (gateId === 'M1b') {
+        const nextUntuned = m1SubjectProgress.find((s) => s.status !== 'GO');
+        selectSubject(nextUntuned?.subjectId ?? M1_TEST_SUBJECTS[0]);
+      } else {
+        selectSubject(SPIKE_GATE_MAP[gateId].defaultSubjectId);
+      }
+      setActiveTab('capture');
+    },
+    [m1SubjectProgress, selectSubject]
+  );
 
   const openResultForGate = useCallback(
     (gateId: SpikeGateId) => {
@@ -306,7 +483,7 @@ function GateDashboardScreenInner() {
 
   const handleRunPipeline = useCallback(async () => {
     const gateDef = SPIKE_GATE_MAP[selectedGate];
-    const trimmedSubject = subjectId.trim() || gateDef.defaultSubjectId;
+    const trimmedSubject = sanitizeSpikeSubjectId(subjectId) || gateDef.defaultSubjectId;
 
     if (gateDef.requiresPhoto && !photoUri) {
       Alert.alert(
@@ -320,7 +497,24 @@ function GateDashboardScreenInner() {
       chest_cm: parseOptionalCm(chestInput),
       waist_cm: parseOptionalCm(waistInput),
       hips_cm: parseOptionalCm(hipsInput),
+      height_cm: parseOptionalCm(heightInput),
     };
+
+    const hasCircumferenceTarget = Boolean(
+      measurements.chest_cm || measurements.waist_cm || measurements.hips_cm
+    );
+
+    if (selectedGate === 'M1b' && !hasCircumferenceTarget) {
+      Alert.alert(
+        'Tape measurements required',
+        'Gate M1b requires real tape measurements (chest, waist, and/or hips in cm) to run Anny measurement tuning and evaluate the < 2.0 cm hard gate.'
+      );
+      return;
+    }
+
+    if (!subjectRoster.includes(trimmedSubject)) {
+      setCustomSubjects((prev) => (prev.includes(trimmedSubject) ? prev : [...prev, trimmedSubject]));
+    }
 
     setSubmitting(true);
     try {
@@ -347,7 +541,7 @@ function GateDashboardScreenInner() {
     } finally {
       setSubmitting(false);
     }
-  }, [selectedGate, subjectId, photoUri, chestInput, waistInput, hipsInput]);
+  }, [selectedGate, subjectId, photoUri, chestInput, waistInput, hipsInput, heightInput, subjectRoster]);
 
   const handleRetryJob = useCallback(async (job: SpikeJobRow) => {
     setSubmitting(true);
@@ -368,13 +562,33 @@ function GateDashboardScreenInner() {
   }, []);
 
   const handleConfirmGate = useCallback(
-    async (gateId: SpikeGateId, nextStatus: 'confirmed' | 'failed' | 'pending', job?: SpikeJobRow | null) => {
+    async (
+      gateId: SpikeGateId,
+      nextStatus: 'confirmed' | 'failed' | 'pending',
+      job?: SpikeJobRow | null,
+      overrideSummary?: MeasurementsSummary | null
+    ) => {
+      const targetJob = job ?? latestJobByGate[gateId] ?? null;
+
+      // Hard GO/NO-GO guard for M1b: only allow Confirm PASS when worker reports MAE < 2.0 cm
+      if (gateId === 'M1b' && nextStatus === 'confirmed') {
+        const evalRes = evaluateM1bHardGate({
+          job: targetJob,
+          gateRow: gatesMap[gateId],
+          summary: overrideSummary ?? null,
+        });
+        if (!evalRes.canConfirmPass) {
+          Alert.alert('M1b Hard Gate — NO-GO', evalRes.reason);
+          return;
+        }
+      }
+
       setUpdatingGate(gateId);
       try {
         const updated = await setSpikeGateStatus({
           gate: gateId,
           status: nextStatus,
-          job: job ?? latestJobByGate[gateId] ?? null,
+          job: targetJob,
           userId: session?.user?.id ?? null,
         });
         setGatesMap((prev) => ({ ...prev, [gateId]: updated }));
@@ -387,7 +601,7 @@ function GateDashboardScreenInner() {
         setUpdatingGate(null);
       }
     },
-    [latestJobByGate, session?.user?.id]
+    [gatesMap, latestJobByGate, session?.user?.id]
   );
 
   // Resolve available GLB mesh URLs for the selected job (keep real slot names;
@@ -424,6 +638,55 @@ function GateDashboardScreenInner() {
     const chosen = availableMeshes.find((m) => m.key === meshChoice);
     return chosen?.uri ?? availableMeshes[0]?.uri ?? null;
   }, [availableMeshes, meshChoice]);
+
+  const selectedM1bEval = useMemo(
+    () =>
+      evaluateM1bHardGate({
+        job: selectedJob,
+        gateRow: selectedJob ? gatesMap[selectedJob.gate] : undefined,
+        summary: remoteMeasurements,
+      }),
+    [selectedJob, gatesMap, remoteMeasurements]
+  );
+
+  const isSelectedM1bJob = selectedJob?.gate === 'M1b';
+  const showProminentM1Accuracy =
+    isSelectedM1bJob ||
+    (selectedJob?.gate === 'M1a' && remoteMeasurements?.mae_after_cm != null);
+
+  const m1OverlayImages = useMemo(() => {
+    const artifacts = selectedJob?.artifact_urls;
+    if (!artifacts) return [];
+    const items: Array<{ label: string; url: string }> = [];
+    const seen = new Set<string>();
+    const push = (label: string, url?: string | null) => {
+      if (!url || seen.has(url)) return;
+      seen.add(url);
+      items.push({ label, url });
+    };
+
+    push('Before / After 3D Tuning Overlay', artifacts.tuning_overlay_png);
+    push('Before / After Circumference MAE Table', artifacts.mae_table_png);
+
+    for (const ov of artifacts.overlays || []) {
+      const lower = `${ov.label} ${ov.url}`.toLowerCase();
+      if (lower.includes('m1b') || lower.includes('tuning') || lower.includes('mae_table') || lower.includes('mae table')) {
+        push(ov.label, ov.url);
+      }
+    }
+    return items;
+  }, [selectedJob?.artifact_urls]);
+
+  const m1OverlayUrlSet = useMemo(
+    () => new Set(m1OverlayImages.map((o) => o.url)),
+    [m1OverlayImages]
+  );
+
+  const remainingOverlays = useMemo(() => {
+    const all = selectedJob?.artifact_urls?.overlays || [];
+    if (!showProminentM1Accuracy) return all;
+    return all.filter((ov) => !m1OverlayUrlSet.has(ov.url));
+  }, [selectedJob?.artifact_urls?.overlays, showProminentM1Accuracy, m1OverlayUrlSet]);
 
   if (!devEnabled) {
     return (
@@ -505,22 +768,54 @@ function GateDashboardScreenInner() {
             const badge = getGateBadge(gateRow, latestJob);
             const artifacts: SpikeArtifactUrls | null | undefined =
               latestJob?.artifact_urls ?? gateRow?.artifact_urls;
-            const thumbUrl = artifacts?.thumbnail_url ?? artifacts?.overlays?.[0]?.url ?? null;
+            const thumbUrl =
+              (gate.id === 'M1b' ? artifacts?.tuning_overlay_png : null) ??
+              artifacts?.thumbnail_url ??
+              artifacts?.overlays?.[0]?.url ??
+              null;
             const isConfirmed = gateRow?.status === 'confirmed';
             const isBusy = updatingGate === gate.id;
+            const isM1bGate = gate.id === 'M1b';
+            const m1bEval = isM1bGate
+              ? evaluateM1bHardGate({ job: latestJob, gateRow })
+              : null;
+            const confirmBlocked = Boolean(isM1bGate && !isConfirmed && !m1bEval?.canConfirmPass);
 
             return (
               <View
                 key={gate.id}
-                style={[styles.gateCard, isConfirmed && styles.gateCardConfirmed]}
+                style={[
+                  styles.gateCard,
+                  isConfirmed && styles.gateCardConfirmed,
+                  isM1bGate && m1bEval?.hasReportedMae && !m1bEval.canConfirmPass && styles.gateCardNoGo,
+                ]}
               >
                 <View style={styles.gateTopRow}>
                   <View style={styles.gateTitleWrap}>
                     <Text style={styles.gateId}>{gate.id}</Text>
                     <Text style={styles.gateName}>{gate.name}</Text>
                   </View>
-                  <View style={[styles.badge, { backgroundColor: badge.bg }]}>
-                    <Text style={[styles.badgeText, { color: badge.fg }]}>{badge.label}</Text>
+                  <View style={styles.gateBadgesGroup}>
+                    {m1bEval && (
+                      <View
+                        style={[
+                          styles.badge,
+                          m1bEval.canConfirmPass ? styles.goBadge : styles.noGoBadge,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.badgeText,
+                            m1bEval.canConfirmPass ? styles.goBadgeText : styles.noGoBadgeText,
+                          ]}
+                        >
+                          {m1bEval.badge}
+                        </Text>
+                      </View>
+                    )}
+                    <View style={[styles.badge, { backgroundColor: badge.bg }]}>
+                      <Text style={[styles.badgeText, { color: badge.fg }]}>{badge.label}</Text>
+                    </View>
                   </View>
                 </View>
 
@@ -534,6 +829,24 @@ function GateDashboardScreenInner() {
                     {gate.numericNote && (
                       <View style={styles.numericTag}>
                         <Text style={styles.numericTagText}>{gate.numericNote}</Text>
+                      </View>
+                    )}
+                    {m1bEval?.maeAfterCm != null && (
+                      <View
+                        style={[
+                          styles.numericTag,
+                          m1bEval.canConfirmPass ? styles.goTagSoft : styles.noGoTagSoft,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.numericTagText,
+                            m1bEval.canConfirmPass ? styles.goTagSoftText : styles.noGoTagSoftText,
+                          ]}
+                        >
+                          MAE {m1bEval.maeAfterCm.toFixed(2)} cm{' '}
+                          {m1bEval.canConfirmPass ? '< 2.0 cm' : '>= 2.0 cm'}
+                        </Text>
                       </View>
                     )}
                   </View>
@@ -566,6 +879,44 @@ function GateDashboardScreenInner() {
                   ) : null}
                 </View>
 
+                {/* 3-Subject M1a / M1b Progress Strip */}
+                {(gate.id === 'M1a' || gate.id === 'M1b') && (
+                  <View style={styles.subjectMiniStrip}>
+                    {m1SubjectProgress.map((subj) => {
+                      const sb = getSubjectStatusBadge(subj.status);
+                      return (
+                        <TouchableOpacity
+                          key={`${gate.id}-${subj.subjectId}`}
+                          style={styles.subjectMiniChip}
+                          onPress={() => {
+                            if (gate.id === 'M1b' && subj.latestTunedJob) {
+                              setSelectedJobId(subj.latestTunedJob.id);
+                              setActiveTab('results');
+                            } else {
+                              openCaptureForGate(gate.id, subj.subjectId);
+                            }
+                          }}
+                        >
+                          <Text style={styles.subjectMiniId}>{subj.subjectId}</Text>
+                          <View style={[styles.subjectMiniPill, { backgroundColor: sb.bg }]}>
+                            <Text style={[styles.subjectMiniPillText, { color: sb.fg }]}>
+                              {subj.maeAfterCm != null
+                                ? `${sb.label} ${subj.maeAfterCm.toFixed(1)}cm`
+                                : sb.label}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
+
+                {isM1bGate && m1bEval && !m1bEval.canConfirmPass && !isConfirmed && (
+                  <View style={styles.noGoInlineBanner}>
+                    <Text style={styles.noGoInlineBannerText}>{m1bEval.reason}</Text>
+                  </View>
+                )}
+
                 <View style={styles.gateActionsRow}>
                   <TouchableOpacity
                     style={styles.actionRunBtn}
@@ -582,12 +933,18 @@ function GateDashboardScreenInner() {
                     onPress={() => openResultForGate(gate.id)}
                     disabled={!latestJob && !artifacts && gate.group !== 'M4'}
                   >
-                    <Text style={styles.actionInspectText}>Inspect 3D</Text>
+                    <Text style={styles.actionInspectText}>
+                      {isM1bGate ? 'Inspect MAE' : 'Inspect 3D'}
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
                     style={[
-                      isConfirmed ? styles.actionConfirmedBtn : styles.actionConfirmBtn,
+                      isConfirmed
+                        ? styles.actionConfirmedBtn
+                        : confirmBlocked
+                          ? styles.actionNoGoBtn
+                          : styles.actionConfirmBtn,
                     ]}
                     onPress={() =>
                       handleConfirmGate(
@@ -596,17 +953,29 @@ function GateDashboardScreenInner() {
                         latestJob
                       )
                     }
-                    disabled={isBusy}
+                    disabled={isBusy || confirmBlocked}
                   >
                     {isBusy ? (
                       <ActivityIndicator size="small" color={isConfirmed ? '#166534' : '#FFFFFF'} />
                     ) : (
                       <Text
                         style={
-                          isConfirmed ? styles.actionConfirmedText : styles.actionConfirmText
+                          isConfirmed
+                            ? styles.actionConfirmedText
+                            : confirmBlocked
+                              ? styles.actionNoGoText
+                              : styles.actionConfirmText
                         }
                       >
-                        {isConfirmed ? 'Confirmed ✓' : 'Confirm PASS'}
+                        {isConfirmed
+                          ? 'Confirmed ✓'
+                          : confirmBlocked
+                            ? m1bEval?.hasReportedMae
+                              ? 'NO-GO (MAE ≥ 2cm)'
+                              : 'NO-GO (Need <2cm)'
+                            : isM1bGate
+                              ? 'Confirm PASS (GO)'
+                              : 'Confirm PASS'}
                       </Text>
                     )}
                   </TouchableOpacity>
@@ -633,7 +1002,15 @@ function GateDashboardScreenInner() {
                   ]}
                   onPress={() => {
                     setSelectedGate(g.id);
-                    setSubjectId(g.defaultSubjectId);
+                    if (g.id === 'M1a') {
+                      const next = m1SubjectProgress.find((s) => !s.hasCapture);
+                      selectSubject(next?.subjectId ?? M1_TEST_SUBJECTS[0]);
+                    } else if (g.id === 'M1b') {
+                      const next = m1SubjectProgress.find((s) => s.status !== 'GO');
+                      selectSubject(next?.subjectId ?? M1_TEST_SUBJECTS[0]);
+                    } else {
+                      selectSubject(g.defaultSubjectId);
+                    }
                   }}
                 >
                   <Text
@@ -655,24 +1032,100 @@ function GateDashboardScreenInner() {
             </Text>
           </View>
 
-          {/* Subject ID */}
+          {/* Subject ID & Multi-Subject Flow */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>2. Subject ID</Text>
+            <View style={styles.fpsHeader}>
+              <Text style={styles.cardTitle}>2. Subject Selection & Multi-Subject Flow</Text>
+              <TouchableOpacity
+                style={styles.newSubjectToggleBtn}
+                onPress={() => {
+                  setShowNewSubjectInput((prev) => {
+                    const next = !prev;
+                    if (next && !newSubjectName) {
+                      setNewSubjectName(suggestNextSubjectId(subjectRoster));
+                    }
+                    return next;
+                  });
+                }}
+              >
+                <Text style={styles.newSubjectToggleText}>
+                  {showNewSubjectInput ? 'Cancel' : '+ New Subject'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* 3-Subject M1 Test Cohort Cards (subject_01 / subject_02 / subject_03) */}
+            <Text style={styles.sectionSubLabel}>M1 3-Subject Test Cohort</Text>
+            <View style={styles.subjectCardRow}>
+              {m1SubjectProgress.map((subj) => {
+                const isSelected = subjectId === subj.subjectId;
+                const sb = getSubjectStatusBadge(subj.status);
+                return (
+                  <TouchableOpacity
+                    key={subj.subjectId}
+                    style={[
+                      styles.subjectCohortCard,
+                      isSelected && styles.subjectCohortCardActive,
+                    ]}
+                    onPress={() => selectSubject(subj.subjectId)}
+                  >
+                    <Text
+                      style={[
+                        styles.subjectCohortId,
+                        isSelected && styles.subjectCohortIdActive,
+                      ]}
+                    >
+                      {subj.subjectId}
+                    </Text>
+                    <View style={[styles.subjectCohortPill, { backgroundColor: sb.bg }]}>
+                      <Text style={[styles.subjectCohortPillText, { color: sb.fg }]}>
+                        {subj.maeAfterCm != null
+                          ? `${sb.label} · ${subj.maeAfterCm.toFixed(1)}cm`
+                          : sb.label}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {/* Inline Create New Subject */}
+            {showNewSubjectInput && (
+              <View style={styles.createSubjectRow}>
+                <TextInput
+                  style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                  value={newSubjectName}
+                  onChangeText={setNewSubjectName}
+                  placeholder={suggestNextSubjectId(subjectRoster)}
+                  placeholderTextColor="#94A3B8"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <TouchableOpacity
+                  style={styles.createSubjectBtn}
+                  onPress={handleCreateSubject}
+                >
+                  <Text style={styles.createSubjectBtnText}>Create</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            <Text style={styles.sectionSubLabel}>Active Subject ID</Text>
             <TextInput
               style={styles.input}
               value={subjectId}
               onChangeText={setSubjectId}
-              placeholder="e.g. public_test or subject_01"
+              placeholder="e.g. subject_01, subject_02, subject_03"
               placeholderTextColor="#94A3B8"
               autoCapitalize="none"
               autoCorrect={false}
             />
             <View style={styles.chipWrap}>
-              {SUBJECT_PRESETS.map((preset) => (
+              {subjectRoster.map((preset) => (
                 <TouchableOpacity
                   key={preset}
                   style={[styles.presetChip, subjectId === preset && styles.presetChipActive]}
-                  onPress={() => setSubjectId(preset)}
+                  onPress={() => selectSubject(preset)}
                 >
                   <Text
                     style={[
@@ -728,11 +1181,17 @@ function GateDashboardScreenInner() {
             ) : null}
           </View>
 
-          {/* Optional Tape Measurements */}
+          {/* Tape Measurements */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>4. Tape Measurements (Optional, cm)</Text>
+            <Text style={styles.cardTitle}>
+              4. Tape Measurements ({selectedGate === 'M1b' ? 'Required for M1b, cm' : 'Optional, cm'})
+            </Text>
             <Text style={styles.helperText}>
-              Leave blank for untuned M0a–M0c bring-up. Fill in real tape cm to run M1b tuning & MAE check.
+              {selectedGate === 'M1b'
+                ? `Required for M1b hard gate: worker optimizes Anny across 3 seeds against ${subjectId} tape values and evaluates MAE < ${M1B_HARD_GATE_MAE_CM.toFixed(1)} cm.`
+                : selectedGate === 'M1a'
+                  ? `Optional for M1a: if filled for ${subjectId}, worker runs M1 measurement tuning right after M0 reconstruction.`
+                  : 'Leave blank for untuned M0a–M0c bring-up. Fill in real tape cm to run M1b tuning & MAE check.'}
             </Text>
             <View style={styles.measureRow}>
               <View style={styles.measureField}>
@@ -740,7 +1199,7 @@ function GateDashboardScreenInner() {
                 <TextInput
                   style={styles.input}
                   value={chestInput}
-                  onChangeText={setChestInput}
+                  onChangeText={(v) => updateMeasurementField('chest', v)}
                   placeholder="96.5"
                   placeholderTextColor="#94A3B8"
                   keyboardType="decimal-pad"
@@ -751,7 +1210,7 @@ function GateDashboardScreenInner() {
                 <TextInput
                   style={styles.input}
                   value={waistInput}
-                  onChangeText={setWaistInput}
+                  onChangeText={(v) => updateMeasurementField('waist', v)}
                   placeholder="81.0"
                   placeholderTextColor="#94A3B8"
                   keyboardType="decimal-pad"
@@ -762,8 +1221,21 @@ function GateDashboardScreenInner() {
                 <TextInput
                   style={styles.input}
                   value={hipsInput}
-                  onChangeText={setHipsInput}
+                  onChangeText={(v) => updateMeasurementField('hips', v)}
                   placeholder="98.5"
+                  placeholderTextColor="#94A3B8"
+                  keyboardType="decimal-pad"
+                />
+              </View>
+            </View>
+            <View style={styles.measureRow}>
+              <View style={[styles.measureField, { maxWidth: '48%' }]}>
+                <Text style={styles.measureLabel}>Height (optional, cm)</Text>
+                <TextInput
+                  style={styles.input}
+                  value={heightInput}
+                  onChangeText={(v) => updateMeasurementField('height', v)}
+                  placeholder="174.0"
                   placeholderTextColor="#94A3B8"
                   keyboardType="decimal-pad"
                 />
@@ -897,6 +1369,217 @@ function GateDashboardScreenInner() {
             </View>
           )}
 
+          {/* PROMINENT M1b HARD GATE & ACCURACY PANEL */}
+          {selectedJob && showProminentM1Accuracy && (
+            <View
+              style={[
+                styles.card,
+                selectedM1bEval.canConfirmPass ? styles.m1bCardGo : styles.m1bCardNoGo,
+              ]}
+            >
+              <View style={styles.m1bHeaderRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardTitle}>
+                    M1b Real-Body Accuracy Hard Gate ({selectedJob.subject_id})
+                  </Text>
+                  <Text style={styles.m1bReasonText}>{selectedM1bEval.reason}</Text>
+                </View>
+                <View
+                  style={[
+                    styles.hardGateLargeBadge,
+                    selectedM1bEval.canConfirmPass ? styles.goBadge : styles.noGoBadge,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.hardGateLargeBadgeText,
+                      selectedM1bEval.canConfirmPass ? styles.goBadgeText : styles.noGoBadgeText,
+                    ]}
+                  >
+                    {selectedM1bEval.badge}
+                  </Text>
+                </View>
+              </View>
+
+              {/* KPI Strip */}
+              <View style={styles.kpiRow}>
+                <View style={styles.kpiBox}>
+                  <Text style={styles.kpiLabel}>MAE Before</Text>
+                  <Text style={styles.kpiValue}>
+                    {selectedM1bEval.maeBeforeCm != null
+                      ? `${selectedM1bEval.maeBeforeCm.toFixed(2)} cm`
+                      : '—'}
+                  </Text>
+                </View>
+                <View
+                  style={[
+                    styles.kpiBox,
+                    selectedM1bEval.hasReportedMae &&
+                      (selectedM1bEval.canConfirmPass ? styles.kpiBoxGo : styles.kpiBoxNoGo),
+                  ]}
+                >
+                  <Text style={styles.kpiLabel}>MAE After</Text>
+                  <Text
+                    style={[
+                      styles.kpiValue,
+                      selectedM1bEval.hasReportedMae &&
+                        (selectedM1bEval.canConfirmPass ? styles.kpiValueGo : styles.kpiValueNoGo),
+                    ]}
+                  >
+                    {selectedM1bEval.maeAfterCm != null
+                      ? `${selectedM1bEval.maeAfterCm.toFixed(2)} cm`
+                      : '—'}
+                  </Text>
+                </View>
+                <View style={styles.kpiBox}>
+                  <Text style={styles.kpiLabel}>Hard Gate</Text>
+                  <Text style={styles.kpiValue}>&lt; {M1B_HARD_GATE_MAE_CM.toFixed(1)} cm</Text>
+                </View>
+              </View>
+
+              {/* Multi-Seed Robustness Strip */}
+              {remoteMeasurements?.multi_seed && (
+                <View style={styles.multiSeedBox}>
+                  <Text style={styles.multiSeedTitle}>
+                    Multi-Seed Robustness ({remoteMeasurements.multi_seed.num_seeds} seeds:{' '}
+                    {remoteMeasurements.multi_seed.seeds.join(', ')})
+                  </Text>
+                  <Text style={styles.multiSeedStats}>
+                    Best {remoteMeasurements.multi_seed.best_mae_cm.toFixed(2)} cm (seed{' '}
+                    {remoteMeasurements.multi_seed.best_seed}) · Mean{' '}
+                    {remoteMeasurements.multi_seed.mean_mae_cm.toFixed(2)} ±{' '}
+                    {remoteMeasurements.multi_seed.std_mae_cm.toFixed(2)} cm · Max{' '}
+                    {remoteMeasurements.multi_seed.max_mae_cm.toFixed(2)} cm · All &lt; 2cm:{' '}
+                    {remoteMeasurements.multi_seed.all_seeds_passed ? 'YES ✓' : 'NO ✕'}
+                  </Text>
+                </View>
+              )}
+
+              {/* Prominent Before / After Circumference Accuracy Table */}
+              {remoteMeasurements && (() => {
+                const tableRows = buildDisplayBeforeAfterRows(remoteMeasurements);
+                if (tableRows.length === 0) return null;
+                return (
+                  <View style={styles.m1bTableWrap}>
+                    <View style={styles.tableHeader}>
+                      <Text style={[styles.tableCell, styles.tableHeadText, { flex: 1.15 }]}>
+                        Metric
+                      </Text>
+                      <Text style={[styles.tableCell, styles.tableHeadText]}>Tape</Text>
+                      <Text style={[styles.tableCell, styles.tableHeadText, { flex: 1.35 }]}>
+                        Before (Err)
+                      </Text>
+                      <Text style={[styles.tableCell, styles.tableHeadText, { flex: 1.35 }]}>
+                        After (Err)
+                      </Text>
+                    </View>
+                    {tableRows.map((row) => {
+                      const rowPass = row.after_abs_error_cm < M1B_HARD_GATE_MAE_CM;
+                      return (
+                        <View key={row.metric} style={styles.tableRow}>
+                          <Text style={[styles.tableCell, styles.tableMetricText, { flex: 1.15 }]}>
+                            {(row.label || row.metric.replace('_cm', '')).toUpperCase()}
+                          </Text>
+                          <Text style={styles.tableCell}>{row.tape_cm.toFixed(1)}</Text>
+                          <Text style={[styles.tableCell, { flex: 1.35 }]}>
+                            {row.before_cm.toFixed(1)} ({formatSignedCm(row.before_error_cm)})
+                          </Text>
+                          <Text
+                            style={[
+                              styles.tableCell,
+                              rowPass ? styles.tableTunedText : styles.tableFailText,
+                              { flex: 1.35 },
+                            ]}
+                          >
+                            {row.after_cm.toFixed(1)} ({formatSignedCm(row.after_error_cm)})
+                          </Text>
+                        </View>
+                      );
+                    })}
+                    <View style={styles.tableSummaryRow}>
+                      <Text style={[styles.tableCell, styles.tableHeadText, { flex: 1.15 }]}>
+                        MAE
+                      </Text>
+                      <Text style={styles.tableCell}>—</Text>
+                      <Text style={[styles.tableCell, styles.tableHeadText, { flex: 1.35 }]}>
+                        {selectedM1bEval.maeBeforeCm != null
+                          ? `${selectedM1bEval.maeBeforeCm.toFixed(2)} cm`
+                          : '—'}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.tableCell,
+                          selectedM1bEval.canConfirmPass
+                            ? styles.tableTunedText
+                            : styles.tableFailText,
+                          { flex: 1.35 },
+                        ]}
+                      >
+                        {selectedM1bEval.maeAfterCm != null
+                          ? `${selectedM1bEval.maeAfterCm.toFixed(2)} cm`
+                          : '—'}
+                      </Text>
+                    </View>
+                    <Text style={styles.helperText}>Units: cm · Target: MAE &lt; 2.0 cm</Text>
+                  </View>
+                );
+              })()}
+
+              {/* Before/After Overlay & Table Images Prominently Shown */}
+              {m1OverlayImages.length > 0 && (
+                <View style={styles.m1bOverlaySection}>
+                  <Text style={styles.sectionSubLabel}>Before / After Visual Proof</Text>
+                  {m1OverlayImages.map((ov, idx) => (
+                    <View key={`m1b-ov-${ov.url}-${idx}`} style={styles.overlayItem}>
+                      <Text style={styles.overlayLabel}>{ov.label}</Text>
+                      <ExpoImage
+                        source={{ uri: ov.url }}
+                        style={styles.m1bOverlayImage}
+                        contentFit="contain"
+                        transition={200}
+                      />
+                    </View>
+                  ))}
+                </View>
+              )}
+
+              {/* 3-Subject Rollup Quick Switcher */}
+              <View style={styles.subjectMiniStrip}>
+                {m1SubjectProgress.map((subj) => {
+                  const sb = getSubjectStatusBadge(subj.status);
+                  const isCurrent = selectedJob.subject_id === subj.subjectId;
+                  return (
+                    <TouchableOpacity
+                      key={`res-${subj.subjectId}`}
+                      style={[
+                        styles.subjectMiniChip,
+                        isCurrent && styles.subjectMiniChipActive,
+                      ]}
+                      onPress={() => {
+                        if (subj.latestTunedJob) {
+                          setSelectedJobId(subj.latestTunedJob.id);
+                        } else if (subj.latestJob) {
+                          setSelectedJobId(subj.latestJob.id);
+                        } else {
+                          openCaptureForGate('M1b', subj.subjectId);
+                        }
+                      }}
+                    >
+                      <Text style={styles.subjectMiniId}>{subj.subjectId}</Text>
+                      <View style={[styles.subjectMiniPill, { backgroundColor: sb.bg }]}>
+                        <Text style={[styles.subjectMiniPillText, { color: sb.fg }]}>
+                          {subj.maeAfterCm != null
+                            ? `${sb.label} ${subj.maeAfterCm.toFixed(1)}cm`
+                            : sb.label}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
           {/* 3D Interactive GLB Viewer (AvatarScene) */}
           <View style={styles.card}>
             <View style={styles.fpsHeader}>
@@ -975,8 +1658,8 @@ function GateDashboardScreenInner() {
             </Text>
           </View>
 
-          {/* Measurements Table */}
-          {remoteMeasurements && (
+          {/* Measurements Table (for non-M1b jobs where prominent panel isn't shown) */}
+          {remoteMeasurements && !showProminentM1Accuracy && (
             <View style={styles.card}>
               <View style={styles.fpsHeader}>
                 <Text style={styles.cardTitle}>ISO 8559-1 Measurements</Text>
@@ -1058,11 +1741,10 @@ function GateDashboardScreenInner() {
           )}
 
           {/* Overlay Images Gallery (expo-image) */}
-          {selectedJob?.artifact_urls?.overlays &&
-            selectedJob.artifact_urls.overlays.length > 0 && (
+          {remainingOverlays.length > 0 && (
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>Diagnostic Overlay Renders</Text>
-                {selectedJob.artifact_urls.overlays.map((ov, idx) => (
+                {remainingOverlays.map((ov, idx) => (
                   <View key={`${ov.url}-${idx}`} style={styles.overlayItem}>
                     <Text style={styles.overlayLabel}>{ov.label}</Text>
                     <ExpoImage
@@ -1077,36 +1759,81 @@ function GateDashboardScreenInner() {
             )}
 
           {/* Direct In-App Confirmation Bar */}
-          {selectedJob && (
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>
-                Confirm Gate {selectedJob.gate} ({SPIKE_GATE_MAP[selectedJob.gate].name})
-              </Text>
-              <Text style={styles.helperText}>
-                Visual check: {SPIKE_GATE_MAP[selectedJob.gate].visualCheck}
-              </Text>
-              <View style={styles.confirmRow}>
-                <TouchableOpacity
-                  style={styles.confirmPassLargeBtn}
-                  onPress={() => handleConfirmGate(selectedJob.gate, 'confirmed', selectedJob)}
-                  disabled={updatingGate === selectedJob.gate}
-                >
-                  <Text style={styles.confirmPassLargeText}>
-                    {gatesMap[selectedJob.gate]?.status === 'confirmed'
-                      ? `Gate ${selectedJob.gate} Confirmed ✓`
-                      : `Confirm ${selectedJob.gate} PASS`}
+          {selectedJob && (() => {
+            const isM1b = selectedJob.gate === 'M1b';
+            const isAlreadyConfirmed = gatesMap[selectedJob.gate]?.status === 'confirmed';
+            const blockConfirm = isM1b && !selectedM1bEval.canConfirmPass;
+            return (
+              <View style={styles.card}>
+                <View style={styles.fpsHeader}>
+                  <Text style={styles.cardTitle}>
+                    Confirm Gate {selectedJob.gate} ({SPIKE_GATE_MAP[selectedJob.gate].name})
                   </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.confirmFailBtn}
-                  onPress={() => handleConfirmGate(selectedJob.gate, 'failed', selectedJob)}
-                  disabled={updatingGate === selectedJob.gate}
-                >
-                  <Text style={styles.confirmFailText}>Mark Fail</Text>
-                </TouchableOpacity>
+                  {isM1b && (
+                    <View
+                      style={[
+                        styles.badge,
+                        selectedM1bEval.canConfirmPass ? styles.goBadge : styles.noGoBadge,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.badgeText,
+                          selectedM1bEval.canConfirmPass ? styles.goBadgeText : styles.noGoBadgeText,
+                        ]}
+                      >
+                        {selectedM1bEval.badge}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={styles.helperText}>
+                  Visual check: {SPIKE_GATE_MAP[selectedJob.gate].visualCheck}
+                </Text>
+
+                {blockConfirm && (
+                  <View style={styles.noGoInlineBanner}>
+                    <Text style={styles.noGoInlineBannerText}>{selectedM1bEval.reason}</Text>
+                  </View>
+                )}
+
+                <View style={styles.confirmRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.confirmPassLargeBtn,
+                      blockConfirm && styles.confirmPassBlockedBtn,
+                    ]}
+                    onPress={() =>
+                      handleConfirmGate(selectedJob.gate, 'confirmed', selectedJob, remoteMeasurements)
+                    }
+                    disabled={updatingGate === selectedJob.gate || blockConfirm}
+                  >
+                    <Text
+                      style={[
+                        styles.confirmPassLargeText,
+                        blockConfirm && styles.confirmPassBlockedText,
+                      ]}
+                    >
+                      {isAlreadyConfirmed
+                        ? `Gate ${selectedJob.gate} Confirmed ✓`
+                        : blockConfirm
+                          ? 'NO-GO — Confirm PASS Blocked'
+                          : isM1b
+                            ? `Confirm M1b PASS (GO · ${selectedM1bEval.maeAfterCm?.toFixed(2)} cm)`
+                            : `Confirm ${selectedJob.gate} PASS`}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.confirmFailBtn}
+                    onPress={() => handleConfirmGate(selectedJob.gate, 'failed', selectedJob)}
+                    disabled={updatingGate === selectedJob.gate}
+                  >
+                    <Text style={styles.confirmFailText}>Mark Fail</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
-            </View>
-          )}
+            );
+          })()}
         </ScrollView>
       )}
     </View>
@@ -1717,5 +2444,307 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748B',
     marginTop: 4,
+  },
+  gateCardNoGo: {
+    borderColor: '#FCA5A5',
+    backgroundColor: '#FEF2F2',
+  },
+  gateBadgesGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  goBadge: {
+    backgroundColor: '#16A34A',
+  },
+  goBadgeText: {
+    color: '#FFFFFF',
+  },
+  noGoBadge: {
+    backgroundColor: '#DC2626',
+  },
+  noGoBadgeText: {
+    color: '#FFFFFF',
+  },
+  goTagSoft: {
+    backgroundColor: '#DCFCE7',
+  },
+  goTagSoftText: {
+    color: '#166534',
+  },
+  noGoTagSoft: {
+    backgroundColor: '#FEE2E2',
+  },
+  noGoTagSoftText: {
+    color: '#991B1B',
+  },
+  noGoInlineBanner: {
+    marginTop: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  noGoInlineBannerText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#991B1B',
+    lineHeight: 16,
+  },
+  actionNoGoBtn: {
+    marginLeft: 'auto',
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+  },
+  actionNoGoText: {
+    color: '#991B1B',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  newSubjectToggleBtn: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  newSubjectToggleText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1D4ED8',
+  },
+  sectionSubLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginTop: 4,
+    marginBottom: 6,
+  },
+  subjectCardRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  subjectCohortCard: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    padding: 8,
+    alignItems: 'center',
+    gap: 5,
+  },
+  subjectCohortCardActive: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#2563EB',
+    borderWidth: 1.5,
+  },
+  subjectCohortId: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  subjectCohortIdActive: {
+    color: '#1D4ED8',
+  },
+  subjectCohortPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  subjectCohortPillText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+  },
+  createSubjectRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  createSubjectBtn: {
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  createSubjectBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  subjectMiniStrip: {
+    flexDirection: 'row',
+    gap: 6,
+    marginTop: 10,
+  },
+  subjectMiniChip: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    gap: 3,
+  },
+  subjectMiniChipActive: {
+    borderColor: '#2563EB',
+    backgroundColor: '#EFF6FF',
+  },
+  subjectMiniId: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  subjectMiniPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+  },
+  subjectMiniPillText: {
+    fontSize: 9,
+    fontWeight: '800',
+  },
+  m1bCardGo: {
+    borderColor: '#4ADE80',
+    borderWidth: 1.5,
+    backgroundColor: '#F0FDF4',
+  },
+  m1bCardNoGo: {
+    borderColor: '#F87171',
+    borderWidth: 1.5,
+    backgroundColor: '#FEF2F2',
+  },
+  m1bHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 10,
+  },
+  m1bReasonText: {
+    fontSize: 12,
+    color: '#334155',
+    lineHeight: 17,
+  },
+  hardGateLargeBadge: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  hardGateLargeBadgeText: {
+    fontSize: 13,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+  kpiRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  kpiBox: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 9,
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+  },
+  kpiBoxGo: {
+    borderColor: '#86EFAC',
+    backgroundColor: '#DCFCE7',
+  },
+  kpiBoxNoGo: {
+    borderColor: '#FCA5A5',
+    backgroundColor: '#FEE2E2',
+  },
+  kpiLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#64748B',
+    marginBottom: 2,
+  },
+  kpiValue: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  kpiValueGo: {
+    color: '#166534',
+  },
+  kpiValueNoGo: {
+    color: '#991B1B',
+  },
+  multiSeedBox: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  multiSeedTitle: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 2,
+  },
+  multiSeedStats: {
+    fontSize: 11,
+    color: '#475569',
+    lineHeight: 16,
+  },
+  m1bTableWrap: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 9,
+    padding: 10,
+    marginBottom: 10,
+  },
+  tableSummaryRow: {
+    flexDirection: 'row',
+    paddingTop: 7,
+    paddingBottom: 2,
+    borderTopWidth: 1.5,
+    borderTopColor: '#CBD5E1',
+    marginTop: 2,
+  },
+  tableFailText: {
+    fontWeight: '800',
+    color: '#DC2626',
+  },
+  m1bOverlaySection: {
+    marginTop: 2,
+    marginBottom: 4,
+  },
+  m1bOverlayImage: {
+    width: '100%',
+    height: 230,
+    borderRadius: 8,
+    backgroundColor: '#111318',
+  },
+  confirmPassBlockedBtn: {
+    backgroundColor: '#FEE2E2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+  },
+  confirmPassBlockedText: {
+    color: '#991B1B',
   },
 });

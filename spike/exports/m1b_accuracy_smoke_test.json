@@ -1,0 +1,162 @@
+{
+  "after_tuning": {
+    "mae_cm": 0.027,
+    "passes_hard_gate_lt_2cm": true,
+    "rows": [
+      {
+        "abs_error_cm": 0.04,
+        "metric": "chest_cm",
+        "predicted_cm": 99.96,
+        "signed_error_cm": -0.04,
+        "tape_cm": 100.0
+      },
+      {
+        "abs_error_cm": 0.02,
+        "metric": "waist_cm",
+        "predicted_cm": 87.98,
+        "signed_error_cm": -0.02,
+        "tape_cm": 88.0
+      },
+      {
+        "abs_error_cm": 0.02,
+        "metric": "hips_cm",
+        "predicted_cm": 97.98,
+        "signed_error_cm": -0.02,
+        "tape_cm": 98.0
+      }
+    ],
+    "verdict": "PASS"
+  },
+  "before_after_table": [
+    {
+      "after_abs_error_cm": 0.04,
+      "after_cm": 99.96,
+      "after_error_cm": -0.04,
+      "before_abs_error_cm": 2.12,
+      "before_cm": 97.88,
+      "before_error_cm": -2.12,
+      "improvement_cm": 2.08,
+      "label": "Chest",
+      "metric": "chest_cm",
+      "tape_cm": 100.0
+    },
+    {
+      "after_abs_error_cm": 0.02,
+      "after_cm": 87.98,
+      "after_error_cm": -0.02,
+      "before_abs_error_cm": 0.48,
+      "before_cm": 87.52,
+      "before_error_cm": -0.48,
+      "improvement_cm": 0.46,
+      "label": "Waist",
+      "metric": "waist_cm",
+      "tape_cm": 88.0
+    },
+    {
+      "after_abs_error_cm": 0.02,
+      "after_cm": 97.98,
+      "after_error_cm": -0.02,
+      "before_abs_error_cm": 0.24,
+      "before_cm": 97.76,
+      "before_error_cm": -0.24,
+      "improvement_cm": 0.22,
+      "label": "Hips",
+      "metric": "hips_cm",
+      "tape_cm": 98.0
+    }
+  ],
+  "before_tuning": {
+    "mae_cm": 0.947,
+    "passes_hard_gate_lt_2cm": true,
+    "rows": [
+      {
+        "abs_error_cm": 2.12,
+        "metric": "chest_cm",
+        "predicted_cm": 97.88,
+        "signed_error_cm": -2.12,
+        "tape_cm": 100.0
+      },
+      {
+        "abs_error_cm": 0.48,
+        "metric": "waist_cm",
+        "predicted_cm": 87.52,
+        "signed_error_cm": -0.48,
+        "tape_cm": 88.0
+      },
+      {
+        "abs_error_cm": 0.24,
+        "metric": "hips_cm",
+        "predicted_cm": 97.76,
+        "signed_error_cm": -0.24,
+        "tape_cm": 98.0
+      }
+    ],
+    "verdict": "PASS"
+  },
+  "go_no_go": "GO",
+  "hard_gate_threshold_cm": 2.0,
+  "hard_gate_verdict": "PASS",
+  "mae_after_cm": 0.027,
+  "mae_before_cm": 0.947,
+  "mae_reduction_cm": 0.92,
+  "multi_seed": {
+    "all_seeds_passed": true,
+    "best_mae_cm": 0.027,
+    "best_seed": 42,
+    "max_mae_cm": 0.08,
+    "mean_mae_cm": 0.048,
+    "num_seeds": 3,
+    "per_seed": [
+      {
+        "mae_cm": 0.027,
+        "measurements_after": {
+          "chest_cm": 99.96,
+          "height_cm": 175.0,
+          "hips_cm": 97.98,
+          "waist_cm": 87.98
+        },
+        "passes_hard_gate_lt_2cm": true,
+        "seed": 42,
+        "tuning_backend": "local-blendshape-coord-opt",
+        "verdict": "PASS"
+      },
+      {
+        "mae_cm": 0.037,
+        "measurements_after": {
+          "chest_cm": 99.95,
+          "height_cm": 175.0,
+          "hips_cm": 97.96,
+          "waist_cm": 88.02
+        },
+        "passes_hard_gate_lt_2cm": true,
+        "seed": 137,
+        "tuning_backend": "local-blendshape-coord-opt",
+        "verdict": "PASS"
+      },
+      {
+        "mae_cm": 0.08,
+        "measurements_after": {
+          "chest_cm": 99.9,
+          "height_cm": 175.0,
+          "hips_cm": 97.94,
+          "waist_cm": 88.08
+        },
+        "passes_hard_gate_lt_2cm": true,
+        "seed": 2026,
+        "tuning_backend": "local-blendshape-coord-opt",
+        "verdict": "PASS"
+      }
+    ],
+    "seeds": [
+      42,
+      137,
+      2026
+    ],
+    "std_mae_cm": 0.023
+  },
+  "passed": true,
+  "subject_id": "smoke_test",
+  "synthetic": false,
+  "tuning_backend": "local-blendshape-coord-opt",
+  "verdict": "PASS"
+}

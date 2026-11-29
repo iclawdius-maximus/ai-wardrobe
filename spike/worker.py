@@ -57,7 +57,11 @@ from common import (  # noqa: E402
     patch_torch_load_compat,
     set_deterministic,
 )
-from m0_measurements import run_measurements_and_tuning  # noqa: E402
+from m0_measurements import (  # noqa: E402
+    DEFAULT_TUNING_SEEDS,
+    M1B_HARD_GATE_MAE_CM,
+    run_measurements_and_tuning,
+)
 from m0_mhr_to_anny import convert_subject  # noqa: E402
 from m0_reconstruct import (  # noqa: E402
     DEFAULT_HF_REPO,
@@ -126,6 +130,16 @@ def normalize_measurements(raw: Any) -> Optional[Dict[str, float]]:
         except (TypeError, ValueError):
             continue
     return normalized or None
+
+
+def has_circumference_targets(targets: Optional[Dict[str, float]]) -> bool:
+    """Return True when targets include at least one tape circumference (chest/waist/hips)."""
+    if not targets:
+        return False
+    return any(
+        targets.get(k) is not None and float(targets[k]) > 0
+        for k in ("chest_cm", "waist_cm", "hips_cm")
+    )
 
 
 class SupabaseRestClient:
@@ -239,14 +253,16 @@ class SupabaseRestClient:
         artifact_urls: Dict[str, Any],
         metrics: Dict[str, Any],
         summary: str,
+        hard_gate_passed: Optional[bool] = None,
     ) -> None:
         """Update `spike_gates` with latest artifacts without un-confirming a confirmed gate."""
         existing = self.get_gate_row(gate)
-        next_status = (
-            "confirmed"
-            if (existing and existing.get("status") == "confirmed")
-            else "ready_for_review"
-        )
+        if existing and existing.get("status") == "confirmed":
+            next_status = "confirmed"
+        elif hard_gate_passed is False:
+            next_status = "failed"
+        else:
+            next_status = "ready_for_review"
         payload = {
             "gate": gate,
             "status": next_status,
@@ -429,18 +445,30 @@ class SpikeJobWorker:
                 if m0b_res.get("metrics"):
                     stage_timings.append(m0b_res["metrics"])
 
+            has_circ_targets = has_circumference_targets(targets)
+            if gate == "M1b" and not has_circ_targets:
+                raise ValueError(
+                    "Gate M1b requires target tape measurements (chest, waist, or hips in cm) in the job payload."
+                )
+
+            # Backward-compatible with M0 jobs: M0 jobs without measurements run extraction only.
+            # For M1a/M1b (or any job supplying circumference targets), run multi-seed Anny tuning.
+            should_run_tuning = has_circ_targets or (bool(targets) and gate not in ("M0a", "M0b", "M0c"))
+            tuning_targets = targets if should_run_tuning else None
+
             self._set_progress(
                 job_id,
-                "Stage 3/3: Extracting ISO 8559-1 measurements & tuning (M0c/M1b)..."
-                if targets
+                f"Stage 3/3: Running {gate} multi-seed measurement tuning ({len(DEFAULT_TUNING_SEEDS)} seeds)..."
+                if tuning_targets
                 else "Stage 3/3: Extracting ISO 8559-1 measurements (M0c)...",
             )
             m0c_res = run_measurements_and_tuning(
                 anny_dir=subject_dir,
                 subject_id=subject_id,
-                targets=targets,
+                targets=tuning_targets,
                 synthetic=self.synthetic,
-                force=self.force or bool(m0b_res) or bool(targets),
+                force=self.force or bool(m0b_res) or bool(tuning_targets),
+                seeds=DEFAULT_TUNING_SEEDS if tuning_targets else None,
             )
             if m0c_res.get("metrics"):
                 stage_timings.append({
@@ -448,6 +476,11 @@ class SpikeJobWorker:
                     "elapsed_sec": m0c_res["metrics"].get("elapsed_sec", 0.0),
                     "estimated_cost_usd": m0c_res["metrics"].get("estimated_cost_usd", 0.0),
                 })
+
+            if tuning_targets and not tuned_npz.exists():
+                raise RuntimeError(
+                    f"Measurement tuning completed for {subject_id} ({gate}) but did not produce {tuned_npz}."
+                )
 
             body_npz_for_drape = tuned_npz if tuned_npz.exists() else anny_npz
 
@@ -505,9 +538,10 @@ class SpikeJobWorker:
 
             m0c_metrics = m0c_res.get("metrics", {})
             m1b_data = m0c_metrics.get("m1b") or {}
+            did_tune = bool(tuning_targets and m1b_data)
             tuned_params_path = subject_dir / "anny_tuned_params.json"
             tuned_measurements = None
-            if tuned_params_path.exists():
+            if did_tune and tuned_params_path.exists():
                 tuned_params = json.loads(tuned_params_path.read_text(encoding="utf-8"))
                 tuned_measurements = tuned_params.get("measurements_after")
 
@@ -516,11 +550,28 @@ class SpikeJobWorker:
                 "gate": gate,
                 "untuned": m0c_metrics.get("untuned_measurements") or {},
                 "tuned": tuned_measurements,
-                "targets": targets,
-                "mae_before_cm": (m1b_data.get("before_tuning") or {}).get("mae_cm"),
-                "mae_after_cm": (m1b_data.get("after_tuning") or {}).get("mae_cm"),
-                "passes_m1b_gate": m1b_data.get("passed"),
+                "targets": tuning_targets,
+                "mae_before_cm": (
+                    m1b_data.get("mae_before_cm")
+                    if m1b_data.get("mae_before_cm") is not None
+                    else (m1b_data.get("before_tuning") or {}).get("mae_cm")
+                ),
+                "mae_after_cm": (
+                    m1b_data.get("mae_after_cm")
+                    if m1b_data.get("mae_after_cm") is not None
+                    else (m1b_data.get("after_tuning") or {}).get("mae_cm")
+                ),
+                "mae_reduction_cm": m1b_data.get("mae_reduction_cm"),
+                "hard_gate_threshold_cm": m1b_data.get("hard_gate_threshold_cm", M1B_HARD_GATE_MAE_CM),
+                "passes_m1b_gate": m1b_data.get("passed") if did_tune else None,
+                "verdict": m1b_data.get("verdict") if did_tune else None,
+                "go_no_go": m1b_data.get("go_no_go") if did_tune else None,
                 "rows": (m1b_data.get("after_tuning") or {}).get("rows") or [],
+                "before_rows": (m1b_data.get("before_tuning") or {}).get("rows") or [],
+                "before_after_table": m1b_data.get("before_after_table") or [],
+                "multi_seed": m1b_data.get("multi_seed") if did_tune else None,
+                "tuning_backend": m1b_data.get("tuning_backend") if did_tune else None,
+                "tuned_npz_generated": bool(did_tune and tuned_npz.exists()),
                 "synthetic": self.synthetic,
             }
             measurements_json_path = subject_dir / f"measurements_{job_id}.json"
@@ -580,8 +631,14 @@ class SpikeJobWorker:
                 ("M0a — SAM 3D Body MHR", m0a_out.get("preview_png"), "m0a_reconstruct.png"),
                 ("M0b — MHR vs Naver Anny", m0b_out.get("preview_png"), "m0b_mhr_vs_anny.png"),
                 ("M0c — Circumference Bands", m0c_out.get("m0c_preview_png"), "m0c_measurements.png"),
-                ("M1b — Tuning Overlay", m0c_out.get("m1b_preview_png"), "m1b_tuning_overlay.png"),
             ]
+            if did_tune:
+                overlay_candidates.append(
+                    ("M1b — Before/After Tuning Overlay", m0c_out.get("m1b_preview_png"), "m1b_tuning_overlay.png")
+                )
+                overlay_candidates.append(
+                    ("M1b — Before/After MAE Table", m0c_out.get("m1b_mae_table_png"), "m1b_mae_table.png")
+                )
             if m2_res:
                 overlay_candidates.append(
                     (f"{gate} — Physics Drape", (m2_res.get("outputs") or {}).get("sheet_png"), f"{gate.lower()}_drape.png")
@@ -595,16 +652,32 @@ class SpikeJobWorker:
                     (f"{gate} — Determinism Diff Frame", m3_out.get("diff_png"), f"{gate.lower()}_diff.png")
                 )
 
+            uploaded_by_remote: Dict[str, str] = {}
             for label, local_png, remote_png in overlay_candidates:
                 url = self._maybe_upload(local_png, artifact_prefix, remote_png)
                 if url:
                     overlays.append({"label": label, "url": url})
+                    uploaded_by_remote[remote_png] = url
+
+            tuning_overlay_url = uploaded_by_remote.get("m1b_tuning_overlay.png")
+            mae_table_url = uploaded_by_remote.get("m1b_mae_table.png")
 
             measurements_json_url = self._maybe_upload(
                 str(measurements_json_path), artifact_prefix, "measurements.json"
             )
-            accuracy_report_url = self._maybe_upload(
-                m0c_out.get("accuracy_report_json"), artifact_prefix, "accuracy_report.json"
+            accuracy_report_url = (
+                self._maybe_upload(
+                    m0c_out.get("accuracy_report_json"), artifact_prefix, "accuracy_report.json"
+                )
+                if did_tune
+                else None
+            )
+            tuned_params_json_url = (
+                self._maybe_upload(
+                    m0c_out.get("tuned_params_json"), artifact_prefix, "anny_tuned_params.json"
+                )
+                if did_tune
+                else None
             )
             determinism_json_url = (
                 self._maybe_upload(
@@ -621,17 +694,19 @@ class SpikeJobWorker:
                 primary_glb = dressed_glb_url
             elif gate in ("M2a", "M2b") and drape_glb_url:
                 primary_glb = drape_glb_url
-            elif gate in ("M1b", "M4a") and tuned_glb_url:
+            elif gate in ("M1a", "M1b", "M4a") and tuned_glb_url:
                 primary_glb = tuned_glb_url
             elif gate in ("M0a", "M0b") and mhr_glb_url:
                 primary_glb = mhr_glb_url
             else:
                 primary_glb = tuned_glb_url or anny_glb_url or mhr_glb_url or dressed_glb_url
 
-            # Choose thumbnail matching the requested gate (latest overlay is usually the target gate)
+            # Choose thumbnail matching the requested gate
             thumbnail_url = overlays[-1]["url"] if overlays else None
             if gate == "M0a" and overlays:
                 thumbnail_url = overlays[0]["url"]
+            elif gate in ("M1a", "M1b") and tuning_overlay_url:
+                thumbnail_url = tuning_overlay_url
 
             total_elapsed = round(time.perf_counter() - t0, 2)
             total_cost = round(sum(float(s.get("estimated_cost_usd", 0.0)) for s in stage_timings), 6)
@@ -651,18 +726,30 @@ class SpikeJobWorker:
                 "drape_glb": drape_glb_url,
                 "dressed_glb": dressed_glb_url,
                 "thumbnail_url": thumbnail_url,
+                "tuning_overlay_png": tuning_overlay_url,
+                "mae_table_png": mae_table_url,
                 "overlays": overlays,
                 "measurements_json": measurements_json_url,
                 "accuracy_report_json": accuracy_report_url,
+                "tuned_params_json": tuned_params_json_url,
                 "determinism_json": determinism_json_url,
                 "measurements_summary": measurements_summary,
+                "hard_gate_verdict": measurements_summary.get("verdict"),
+                "go_no_go": measurements_summary.get("go_no_go"),
                 "determinism": determinism_summary,
                 "timings": timings,
             }
 
             summary_parts = [f"Subject {subject_id}", f"{total_elapsed:.1f}s"]
             if measurements_summary.get("mae_after_cm") is not None:
-                summary_parts.append(f"MAE {measurements_summary['mae_after_cm']:.2f}cm")
+                mae_b = measurements_summary.get("mae_before_cm")
+                mae_a = measurements_summary["mae_after_cm"]
+                verdict_str = measurements_summary.get("verdict") or ("PASS" if mae_a < M1B_HARD_GATE_MAE_CM else "FAIL")
+                go_str = measurements_summary.get("go_no_go") or ("GO" if verdict_str == "PASS" else "NO-GO")
+                if mae_b is not None:
+                    summary_parts.append(f"MAE {mae_b:.2f}->{mae_a:.2f}cm ({verdict_str}/{go_str})")
+                else:
+                    summary_parts.append(f"MAE {mae_a:.2f}cm ({verdict_str}/{go_str})")
             elif measurements_summary.get("untuned"):
                 u = measurements_summary["untuned"]
                 if "chest_cm" in u and "waist_cm" in u and "hips_cm" in u:
@@ -694,6 +781,11 @@ class SpikeJobWorker:
                     "determinism": determinism_summary,
                 },
                 summary=summary_text,
+                hard_gate_passed=(
+                    measurements_summary.get("passes_m1b_gate")
+                    if gate == "M1b"
+                    else None
+                ),
             )
             log(f"=== Completed job {job_id} ({gate}) in {total_elapsed:.2f}s ===")
 
