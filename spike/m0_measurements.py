@@ -230,6 +230,20 @@ def extract_iso8559_measurements(
     rings = []
     refine_notes: Dict[str, str] = {}
 
+    # v14.2: torso centerline from the chest band. With abducted arms the
+    # hips band is arm-swamped (subject_01 2026-11-29: 1942 of 2098 slice
+    # points were arm/hand, the RANSAC ellipse was discarded as "outside
+    # anatomical bounds", and the raw-hull fallback read hips at 212cm —
+    # the tape wrapped the ARMS). Arms fuse with the torso silhouette at
+    # chest height, so the chest band's median-x is a clean centerline.
+    y_chest = y_min + LANDMARK_HEIGHT_RATIOS["chest_cm"] * height_m
+    chest_sel = np.abs(vertices[:, 1] - y_chest) <= 0.05 * height_m
+    body_cx = (
+        float(np.median(vertices[chest_sel, 0]))
+        if int(chest_sel.sum()) >= 20
+        else float(np.median(vertices[:, 0]))
+    )
+
     for key, ratio in LANDMARK_HEIGHT_RATIOS.items():
         y_level = y_min + ratio * height_m
         band_half = 0.025 * height_m
@@ -241,13 +255,25 @@ def extract_iso8559_measurements(
             slice_pts = vertices[mask]
 
         pts_xz = slice_pts[:, [0, 2]]
+        # v14.2: strip laterally-separated arm clusters BEFORE any hull or
+        # ellipse work (same 0.165*H lateral rule the M0b fit uses). The
+        # ellipse refinement alone cannot recover once arms dominate the
+        # band — it needs a torso-majority point set.
+        lat_keep = np.abs(pts_xz[:, 0] - body_cx) <= 0.165 * height_m
+        arm_note = ""
+        if 20 <= int(lat_keep.sum()) < len(pts_xz):
+            arm_note = f" | arm-stripped {int((~lat_keep).sum())} pts"
+            pts_xz = pts_xz[lat_keep]
+        elif int(lat_keep.sum()) >= 20:
+            arm_note = " | arm-stripped"
+            pts_xz = pts_xz[lat_keep]
         raw_perim_m, hull_xz = _convex_hull_perimeter_2d(pts_xz)
         # v12: RANSAC-ellipse refinement strips arm points from the band
         # before measuring (raw hull caught abducted arms: hips 206cm).
         perim_m, refined_hull_xz, refine_note = _refine_band_perimeter(pts_xz, raw_perim_m, hull_xz, band_half)
         circ_cm = round(perim_m * 100.0, 2)
         measurements[key] = circ_cm
-        refine_notes[key] = refine_note
+        refine_notes[key] = refine_note + arm_note
 
         ring_pts = np.column_stack([refined_hull_xz[:, 0], np.full(len(refined_hull_xz), y_level), refined_hull_xz[:, 1]])
         label = f"{key.replace('_cm', '').title()}: {circ_cm:.1f} cm"
@@ -830,7 +856,7 @@ def run_measurements_and_tuning(
     resolved_seeds = _resolve_tuning_seeds(seeds) if has_targets else []
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "algo_version": "m0c_v13",
+        "algo_version": "m0c_v14_2",
         # Content hash: Anny mesh is overwritten in place upstream
         "anny_npz": sha256_file(anny_npz),
         "targets": targets,

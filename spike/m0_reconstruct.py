@@ -119,6 +119,29 @@ def run_sam_3d_body_on_image(
     vertices = vertices.copy()
     vertices[:, 1] -= float(vertices[:, 1].min())
 
+    # v14.2: depth-debow. SAM 3D Body occasionally reconstructs a body BENT in
+    # depth: every cross-section is human-sized (20-25cm) but the z-center
+    # drifts with height (subject_02 2026-11-29: chest +0.18m, hips +0.04m,
+    # thighs +0.01m -> global depth 0.687m, h/d 2.37). A banana, not a barrel.
+    # Fix: fit the low-frequency z-center drift z_c(y) with a robust degree-2
+    # poly over 2% height slices, then flatten to the legs' plumb line
+    # (median z-center over 0.10-0.30H). Applied ONLY when the depth ratio
+    # fails the plausibility bar (h/d < 3.0) — healthy reconstructions
+    # (subject_01: h/d 4.34, 16cm natural z variation) pass through untouched.
+    debow_stats = _depth_debow(vertices, apply_threshold_h_over_d=3.0)
+
+    # v14.2: M0a output gate — a mesh that is STILL anatomically impossible
+    # after debow must never silently pass into M0b (which faithfully copies
+    # garbage inputs; see the subject_02 "alien Anny" of 2026-11-29).
+    gate = _mhr_plausibility(vertices)
+    if not gate["plausible"]:
+        raise RuntimeError(
+            "M0a MHR mesh failed the human-plausibility gate even after "
+            f"depth-debow: {gate}. Refusing to export a garbled reconstruction "
+            "— the capture may be unusable (background occlusion, extreme "
+            "angle). See debow stats in the job record."
+        )
+
     return {
         "vertices": vertices,
         "faces": faces,
@@ -127,7 +150,79 @@ def run_sam_3d_body_on_image(
         "keypoints_3d": np.asarray(person.get("pred_keypoints_3d", np.zeros((127, 3))), dtype=np.float32),
         "camera_params": np.asarray(person.get("pred_cam_t", np.zeros(3)), dtype=np.float32),
         "backend": "sam-3d-body",
+        "debow_stats": debow_stats,
     }
+
+
+def _mhr_plausibility(verts: np.ndarray) -> Dict[str, Any]:
+    """Human-plausibility stats for a standing Y-up mesh (mirrors M0b's gate)."""
+    h = float(verts[:, 1].max() - verts[:, 1].min())
+    w = float(verts[:, 0].max() - verts[:, 0].min())
+    d = float(verts[:, 2].max() - verts[:, 2].min())
+    return {
+        "height_m": round(h, 4),
+        "width_m": round(w, 4),
+        "depth_m": round(d, 4),
+        "h_over_w": round(h / max(w, 1e-6), 3),
+        "h_over_d": round(h / max(d, 1e-6), 3),
+        "plausible": bool(0.8 <= h <= 3.0 and h / max(d, 1e-6) >= 2.0 and h / max(w, 1e-6) >= 0.7),
+    }
+
+
+def _depth_debow(verts: np.ndarray, apply_threshold_h_over_d: float = 3.0) -> Dict[str, Any]:
+    """Flatten low-frequency depth bend (see v14.2 note above). In-place safe."""
+    v = verts  # caller passes the copy we own
+    h = float(v[:, 1].max() - v[:, 1].min())
+    if h < 0.5:
+        return {"applied": False, "reason": "mesh too short"}
+    d = float(v[:, 2].max() - v[:, 2].min())
+    h_over_d = h / max(d, 1e-6)
+    stats = {
+        "depth_before_m": round(d, 4),
+        "h_over_d_before": round(h_over_d, 3),
+        "applied": False,
+    }
+    if h_over_d >= apply_threshold_h_over_d:
+        stats["reason"] = "depth already plausible"
+        return stats
+
+    # Slice z-medians over 0.05H..0.97H
+    ys, zc = [], []
+    y0, y1 = 0.05 * h, 0.97 * h
+    slice_h = 0.02 * h
+    n_slices = max(1, int((y1 - y0) / slice_h))
+    for i in range(n_slices):
+        lo = y0 + i * slice_h
+        sel = (v[:, 1] >= lo) & (v[:, 1] < lo + slice_h)
+        if int(sel.sum()) >= 15:
+            ys.append(float(v[sel, 1].mean()))
+            zc.append(float(np.median(v[sel, 2])))
+    if len(ys) < 8:
+        stats["reason"] = "too few slices for a robust fit"
+        return stats
+    ys = np.asarray(ys)
+    zc = np.asarray(zc)
+    coef = np.polyfit(ys, zc, 2)
+    for _ in range(2):  # robust: drop >3-sigma outliers, refit
+        resid = zc - np.polyval(coef, ys)
+        keep = np.abs(resid - resid.mean()) < 3 * resid.std() + 1e-6
+        if int(keep.sum()) < 8:
+            break
+        coef = np.polyfit(ys[keep], zc[keep], 2)
+    # Plumb reference: median z-center over the legs band (0.10-0.30H)
+    leg_sel = (ys >= 0.10 * h) & (ys <= 0.30 * h)
+    z_ref = float(np.median(zc[leg_sel])) if bool(leg_sel.any()) else float(np.polyval(coef, 0.2 * h))
+    delta = np.polyval(coef, v[:, 1]) - z_ref
+    v[:, 2] -= delta
+    bend_amp = float(np.polyval(coef, ys).max() - np.polyval(coef, ys).min())
+    d_after = float(v[:, 2].max() - v[:, 2].min())
+    stats.update({
+        "applied": True,
+        "bend_amplitude_m": round(bend_amp, 4),
+        "depth_after_m": round(d_after, 4),
+        "h_over_d_after": round(h / max(d_after, 1e-6), 3),
+    })
+    return stats
 
 
 def run_synthetic_reconstruction(subject_id: str) -> Dict[str, Any]:
@@ -168,6 +263,11 @@ def reconstruct_subject(
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
+        # v14.2: algorithm version key so checkpoint busts when the
+        # reconstruction code changes (debow added 2026-11-29) — a
+        # content-only image hash would keep serving a stale, bent MHR
+        # mesh cached by the pre-debow code.
+        "algo_version": "m0a_v14_2",
         # Hash the image CONTENTS, not its path: same path + new photo must
         # re-run inference (path-only hashing served stale checkpoints when
         # photos were re-downloaded to the same job/subject path).
@@ -232,6 +332,7 @@ def reconstruct_subject(
         "vertex_count": int(len(result["vertices"])),
         "face_count": int(len(result["faces"])),
         "backend": str(result["backend"]),
+        "debow_stats": result.get("debow_stats"),
         "synthetic": synthetic,
     }
     ckpt.save("m0a_reconstruct", input_sig, outputs, metrics)
