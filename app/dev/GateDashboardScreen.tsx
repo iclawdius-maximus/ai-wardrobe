@@ -16,13 +16,16 @@ import { useAuth } from '../../lib/authContext';
 import { AvatarScene, type FpsSample } from '../../lib/rendering3d';
 import ErrorBoundary from '../../lib/ota/ErrorBoundary';
 import {
+  CM_PER_IN,
   DEFAULT_SUBJECT_PRESETS,
-  M1B_HARD_GATE_MAE_CM,
+  M1B_HARD_GATE_MAE_IN,
   M1_TEST_SUBJECTS,
   SPIKE_GATES,
   SPIKE_GATE_MAP,
+  cmToIn,
   createSpikeJob,
   evaluateM1bHardGate,
+  inToCm,
   fetchMeasurementsJson,
   isSpikeDevEnabled,
   listSpikeGates,
@@ -62,7 +65,7 @@ interface SubjectMeasurementDraft {
   height: string;
 }
 
-function formatSignedCm(val: number): string {
+function formatSignedIn(val: number): string {
   const sign = val >= 0 ? '+' : '';
   return `${sign}${val.toFixed(2)}`;
 }
@@ -87,8 +90,21 @@ function getSubjectStatusBadge(status: M1SubjectProgress['status']): {
 }
 
 function buildDisplayBeforeAfterRows(summary: MeasurementsSummary): BeforeAfterMeasurementRow[] {
+  // Worker wire format is cm (ISO 8559-1 pipeline); converted ONCE here at
+  // ingest — every app display is inches (J directive 2026-11-29).
   if (summary.before_after_table && summary.before_after_table.length > 0) {
-    return summary.before_after_table;
+    return summary.before_after_table.map((r) => ({
+      metric: r.metric,
+      label: r.label,
+      tape_in: cmToIn(r.tape_cm),
+      before_in: cmToIn(r.before_cm),
+      before_error_in: cmToIn(r.before_error_cm),
+      before_abs_error_in: cmToIn(r.before_abs_error_cm),
+      after_in: cmToIn(r.after_cm),
+      after_error_in: cmToIn(r.after_error_cm),
+      after_abs_error_in: cmToIn(r.after_abs_error_cm),
+      improvement_in: cmToIn(r.improvement_cm),
+    }));
   }
   const rows: BeforeAfterMeasurementRow[] = [];
   for (const key of ['chest_cm', 'waist_cm', 'hips_cm'] as const) {
@@ -96,29 +112,35 @@ function buildDisplayBeforeAfterRows(summary: MeasurementsSummary): BeforeAfterM
     const before = summary.untuned?.[key];
     const after = summary.tuned?.[key];
     if (tape == null || before == null || after == null) continue;
-    const beforeErr = Number((before - tape).toFixed(2));
-    const afterErr = Number((after - tape).toFixed(2));
+    const beforeErr = before - tape;
+    const afterErr = after - tape;
     rows.push({
       metric: key,
       label: key.replace('_cm', '').replace(/^./, (c) => c.toUpperCase()),
-      tape_cm: tape,
-      before_cm: before,
-      before_error_cm: beforeErr,
-      before_abs_error_cm: Math.abs(beforeErr),
-      after_cm: after,
-      after_error_cm: afterErr,
-      after_abs_error_cm: Math.abs(afterErr),
-      improvement_cm: Number((Math.abs(beforeErr) - Math.abs(afterErr)).toFixed(2)),
+      tape_in: cmToIn(tape),
+      before_in: cmToIn(before),
+      before_error_in: cmToIn(beforeErr),
+      before_abs_error_in: cmToIn(Math.abs(beforeErr)),
+      after_in: cmToIn(after),
+      after_error_in: cmToIn(afterErr),
+      after_abs_error_in: cmToIn(Math.abs(afterErr)),
+      improvement_in: cmToIn(Math.abs(beforeErr) - Math.abs(afterErr)),
     });
   }
   return rows;
 }
 
-function parseOptionalCm(raw: string): number | undefined {
+function parseOptionalIn(raw: string): number | undefined {
   const cleaned = raw.trim().replace(',', '.');
   if (!cleaned) return undefined;
   const val = Number(cleaned);
   return Number.isFinite(val) && val > 0 ? val : undefined;
+}
+
+/** Parse an inches input and convert to the worker's cm wire format. */
+function parseInToWireCm(raw: string): number | undefined {
+  const inches = parseOptionalIn(raw);
+  return inches != null ? inToCm(inches) : undefined;
 }
 
 function formatElapsed(isoStart: string, isoEnd?: string | null): string {
@@ -361,10 +383,12 @@ function GateDashboardScreenInner() {
       );
       if (prevMeasuredJob?.measurements) {
         const m = prevMeasuredJob.measurements;
-        setChestInput(m.chest_cm != null ? String(m.chest_cm) : '');
-        setWaistInput(m.waist_cm != null ? String(m.waist_cm) : '');
-        setHipsInput(m.hips_cm != null ? String(m.hips_cm) : '');
-        setHeightInput(m.height_cm != null ? String(m.height_cm) : '');
+        const wireToIn = (v?: number | null) =>
+          v != null ? String(Number(cmToIn(v).toFixed(1))) : '';
+        setChestInput(wireToIn(m.chest_cm));
+        setWaistInput(wireToIn(m.waist_cm));
+        setHipsInput(wireToIn(m.hips_cm));
+        setHeightInput(wireToIn(m.height_cm));
       } else {
         setChestInput('');
         setWaistInput('');
@@ -493,11 +517,12 @@ function GateDashboardScreenInner() {
       return;
     }
 
+    // Inputs are inches (UI-native); converted to cm only for the worker wire.
     const measurements: TapeMeasurements = {
-      chest_cm: parseOptionalCm(chestInput),
-      waist_cm: parseOptionalCm(waistInput),
-      hips_cm: parseOptionalCm(hipsInput),
-      height_cm: parseOptionalCm(heightInput),
+      chest_cm: parseInToWireCm(chestInput),
+      waist_cm: parseInToWireCm(waistInput),
+      hips_cm: parseInToWireCm(hipsInput),
+      height_cm: parseInToWireCm(heightInput),
     };
 
     const hasCircumferenceTarget = Boolean(
@@ -507,7 +532,7 @@ function GateDashboardScreenInner() {
     if (selectedGate === 'M1b' && !hasCircumferenceTarget) {
       Alert.alert(
         'Tape measurements required',
-        'Gate M1b requires real tape measurements (chest, waist, and/or hips in cm) to run Anny measurement tuning and evaluate the < 2.0 cm hard gate.'
+        'Gate M1b requires real tape measurements (chest, waist, and/or hips in inches) to run Anny measurement tuning and evaluate the < 0.79 in hard gate.'
       );
       return;
     }
@@ -831,7 +856,7 @@ function GateDashboardScreenInner() {
                         <Text style={styles.numericTagText}>{gate.numericNote}</Text>
                       </View>
                     )}
-                    {m1bEval?.maeAfterCm != null && (
+                    {m1bEval?.maeAfterIn != null && (
                       <View
                         style={[
                           styles.numericTag,
@@ -844,8 +869,8 @@ function GateDashboardScreenInner() {
                             m1bEval.canConfirmPass ? styles.goTagSoftText : styles.noGoTagSoftText,
                           ]}
                         >
-                          MAE {m1bEval.maeAfterCm.toFixed(2)} cm{' '}
-                          {m1bEval.canConfirmPass ? '< 2.0 cm' : '>= 2.0 cm'}
+                          MAE {m1bEval.maeAfterIn.toFixed(2)} in{' '}
+                          {m1bEval.canConfirmPass ? '< 0.79 in' : '>= 0.79 in'}
                         </Text>
                       </View>
                     )}
@@ -900,8 +925,8 @@ function GateDashboardScreenInner() {
                           <Text style={styles.subjectMiniId}>{subj.subjectId}</Text>
                           <View style={[styles.subjectMiniPill, { backgroundColor: sb.bg }]}>
                             <Text style={[styles.subjectMiniPillText, { color: sb.fg }]}>
-                              {subj.maeAfterCm != null
-                                ? `${sb.label} ${subj.maeAfterCm.toFixed(1)}cm`
+                              {subj.maeAfterIn != null
+                                ? `${sb.label} ${subj.maeAfterIn.toFixed(2)}in`
                                 : sb.label}
                             </Text>
                           </View>
@@ -971,8 +996,8 @@ function GateDashboardScreenInner() {
                           ? 'Confirmed ✓'
                           : confirmBlocked
                             ? m1bEval?.hasReportedMae
-                              ? 'NO-GO (MAE ≥ 2cm)'
-                              : 'NO-GO (Need <2cm)'
+                              ? 'NO-GO (MAE ≥ 0.79in)'
+                              : 'NO-GO (Need <0.79in)'
                             : isM1bGate
                               ? 'Confirm PASS (GO)'
                               : 'Confirm PASS'}
@@ -1079,8 +1104,8 @@ function GateDashboardScreenInner() {
                     </Text>
                     <View style={[styles.subjectCohortPill, { backgroundColor: sb.bg }]}>
                       <Text style={[styles.subjectCohortPillText, { color: sb.fg }]}>
-                        {subj.maeAfterCm != null
-                          ? `${sb.label} · ${subj.maeAfterCm.toFixed(1)}cm`
+                        {subj.maeAfterIn != null
+                          ? `${sb.label} · ${subj.maeAfterIn.toFixed(2)}in`
                           : sb.label}
                       </Text>
                     </View>
@@ -1184,45 +1209,45 @@ function GateDashboardScreenInner() {
           {/* Tape Measurements */}
           <View style={styles.card}>
             <Text style={styles.cardTitle}>
-              4. Tape Measurements ({selectedGate === 'M1b' ? 'Required for M1b, cm' : 'Optional, cm'})
+              4. Tape Measurements ({selectedGate === 'M1b' ? 'Required for M1b, inches' : 'Optional, inches'})
             </Text>
             <Text style={styles.helperText}>
               {selectedGate === 'M1b'
-                ? `Required for M1b hard gate: worker optimizes Anny across 3 seeds against ${subjectId} tape values and evaluates MAE < ${M1B_HARD_GATE_MAE_CM.toFixed(1)} cm.`
+                ? `Required for M1b hard gate: worker optimizes Anny across 3 seeds against ${subjectId} tape values and evaluates MAE < ${M1B_HARD_GATE_MAE_IN.toFixed(2)} in.`
                 : selectedGate === 'M1a'
                   ? `Optional for M1a: if filled for ${subjectId}, worker runs M1 measurement tuning right after M0 reconstruction.`
-                  : 'Leave blank for untuned M0a–M0c bring-up. Fill in real tape cm to run M1b tuning & MAE check.'}
+                  : 'Leave blank for untuned M0a–M0c bring-up. Fill in real tape inches to run M1b tuning & MAE check.'}
             </Text>
             <View style={styles.measureRow}>
               <View style={styles.measureField}>
-                <Text style={styles.measureLabel}>Chest (cm)</Text>
+                <Text style={styles.measureLabel}>Chest (in)</Text>
                 <TextInput
                   style={styles.input}
                   value={chestInput}
                   onChangeText={(v) => updateMeasurementField('chest', v)}
-                  placeholder="96.5"
+                  placeholder="38.0"
                   placeholderTextColor="#94A3B8"
                   keyboardType="decimal-pad"
                 />
               </View>
               <View style={styles.measureField}>
-                <Text style={styles.measureLabel}>Waist (cm)</Text>
+                <Text style={styles.measureLabel}>Waist (in)</Text>
                 <TextInput
                   style={styles.input}
                   value={waistInput}
                   onChangeText={(v) => updateMeasurementField('waist', v)}
-                  placeholder="81.0"
+                  placeholder="32.0"
                   placeholderTextColor="#94A3B8"
                   keyboardType="decimal-pad"
                 />
               </View>
               <View style={styles.measureField}>
-                <Text style={styles.measureLabel}>Hips (cm)</Text>
+                <Text style={styles.measureLabel}>Hips (in)</Text>
                 <TextInput
                   style={styles.input}
                   value={hipsInput}
                   onChangeText={(v) => updateMeasurementField('hips', v)}
-                  placeholder="98.5"
+                  placeholder="38.75"
                   placeholderTextColor="#94A3B8"
                   keyboardType="decimal-pad"
                 />
@@ -1230,12 +1255,12 @@ function GateDashboardScreenInner() {
             </View>
             <View style={styles.measureRow}>
               <View style={[styles.measureField, { maxWidth: '48%' }]}>
-                <Text style={styles.measureLabel}>Height (optional, cm)</Text>
+                <Text style={styles.measureLabel}>Height (optional, in)</Text>
                 <TextInput
                   style={styles.input}
                   value={heightInput}
                   onChangeText={(v) => updateMeasurementField('height', v)}
-                  placeholder="174.0"
+                  placeholder="68.5"
                   placeholderTextColor="#94A3B8"
                   keyboardType="decimal-pad"
                 />
@@ -1406,8 +1431,8 @@ function GateDashboardScreenInner() {
                 <View style={styles.kpiBox}>
                   <Text style={styles.kpiLabel}>MAE Before</Text>
                   <Text style={styles.kpiValue}>
-                    {selectedM1bEval.maeBeforeCm != null
-                      ? `${selectedM1bEval.maeBeforeCm.toFixed(2)} cm`
+                    {selectedM1bEval.maeBeforeIn != null
+                      ? `${selectedM1bEval.maeBeforeIn.toFixed(2)} in`
                       : '—'}
                   </Text>
                 </View>
@@ -1426,14 +1451,14 @@ function GateDashboardScreenInner() {
                         (selectedM1bEval.canConfirmPass ? styles.kpiValueGo : styles.kpiValueNoGo),
                     ]}
                   >
-                    {selectedM1bEval.maeAfterCm != null
-                      ? `${selectedM1bEval.maeAfterCm.toFixed(2)} cm`
+                    {selectedM1bEval.maeAfterIn != null
+                      ? `${selectedM1bEval.maeAfterIn.toFixed(2)} in`
                       : '—'}
                   </Text>
                 </View>
                 <View style={styles.kpiBox}>
                   <Text style={styles.kpiLabel}>Hard Gate</Text>
-                  <Text style={styles.kpiValue}>&lt; {M1B_HARD_GATE_MAE_CM.toFixed(1)} cm</Text>
+                  <Text style={styles.kpiValue}>&lt; {M1B_HARD_GATE_MAE_IN.toFixed(2)} in</Text>
                 </View>
               </View>
 
@@ -1445,11 +1470,11 @@ function GateDashboardScreenInner() {
                     {remoteMeasurements.multi_seed.seeds.join(', ')})
                   </Text>
                   <Text style={styles.multiSeedStats}>
-                    Best {remoteMeasurements.multi_seed.best_mae_cm.toFixed(2)} cm (seed{' '}
+                    Best {cmToIn(remoteMeasurements.multi_seed.best_mae_cm).toFixed(2)} in (seed{' '}
                     {remoteMeasurements.multi_seed.best_seed}) · Mean{' '}
-                    {remoteMeasurements.multi_seed.mean_mae_cm.toFixed(2)} ±{' '}
-                    {remoteMeasurements.multi_seed.std_mae_cm.toFixed(2)} cm · Max{' '}
-                    {remoteMeasurements.multi_seed.max_mae_cm.toFixed(2)} cm · All &lt; 2cm:{' '}
+                    {cmToIn(remoteMeasurements.multi_seed.mean_mae_cm).toFixed(2)} ±{' '}
+                    {cmToIn(remoteMeasurements.multi_seed.std_mae_cm).toFixed(2)} in · Max{' '}
+                    {cmToIn(remoteMeasurements.multi_seed.max_mae_cm).toFixed(2)} in · All &lt; 0.79in:{' '}
                     {remoteMeasurements.multi_seed.all_seeds_passed ? 'YES ✓' : 'NO ✕'}
                   </Text>
                 </View>
@@ -1474,15 +1499,15 @@ function GateDashboardScreenInner() {
                       </Text>
                     </View>
                     {tableRows.map((row) => {
-                      const rowPass = row.after_abs_error_cm < M1B_HARD_GATE_MAE_CM;
+                      const rowPass = row.after_abs_error_in < M1B_HARD_GATE_MAE_IN;
                       return (
                         <View key={row.metric} style={styles.tableRow}>
                           <Text style={[styles.tableCell, styles.tableMetricText, { flex: 1.15 }]}>
                             {(row.label || row.metric.replace('_cm', '')).toUpperCase()}
                           </Text>
-                          <Text style={styles.tableCell}>{row.tape_cm.toFixed(1)}</Text>
+                          <Text style={styles.tableCell}>{row.tape_in.toFixed(1)}</Text>
                           <Text style={[styles.tableCell, { flex: 1.35 }]}>
-                            {row.before_cm.toFixed(1)} ({formatSignedCm(row.before_error_cm)})
+                            {row.before_in.toFixed(1)} ({formatSignedIn(row.before_error_in)})
                           </Text>
                           <Text
                             style={[
@@ -1491,7 +1516,7 @@ function GateDashboardScreenInner() {
                               { flex: 1.35 },
                             ]}
                           >
-                            {row.after_cm.toFixed(1)} ({formatSignedCm(row.after_error_cm)})
+                            {row.after_in.toFixed(1)} ({formatSignedIn(row.after_error_in)})
                           </Text>
                         </View>
                       );
@@ -1502,8 +1527,8 @@ function GateDashboardScreenInner() {
                       </Text>
                       <Text style={styles.tableCell}>—</Text>
                       <Text style={[styles.tableCell, styles.tableHeadText, { flex: 1.35 }]}>
-                        {selectedM1bEval.maeBeforeCm != null
-                          ? `${selectedM1bEval.maeBeforeCm.toFixed(2)} cm`
+                        {selectedM1bEval.maeBeforeIn != null
+                          ? `${selectedM1bEval.maeBeforeIn.toFixed(2)} in`
                           : '—'}
                       </Text>
                       <Text
@@ -1515,8 +1540,8 @@ function GateDashboardScreenInner() {
                           { flex: 1.35 },
                         ]}
                       >
-                        {selectedM1bEval.maeAfterCm != null
-                          ? `${selectedM1bEval.maeAfterCm.toFixed(2)} cm`
+                        {selectedM1bEval.maeAfterIn != null
+                          ? `${selectedM1bEval.maeAfterIn.toFixed(2)} in`
                           : '—'}
                       </Text>
                     </View>
@@ -1568,8 +1593,8 @@ function GateDashboardScreenInner() {
                       <Text style={styles.subjectMiniId}>{subj.subjectId}</Text>
                       <View style={[styles.subjectMiniPill, { backgroundColor: sb.bg }]}>
                         <Text style={[styles.subjectMiniPillText, { color: sb.fg }]}>
-                          {subj.maeAfterCm != null
-                            ? `${sb.label} ${subj.maeAfterCm.toFixed(1)}cm`
+                          {subj.maeAfterIn != null
+                            ? `${sb.label} ${subj.maeAfterIn.toFixed(2)}in`
                             : sb.label}
                         </Text>
                       </View>
@@ -1682,7 +1707,7 @@ function GateDashboardScreenInner() {
                         },
                       ]}
                     >
-                      MAE {remoteMeasurements.mae_after_cm.toFixed(2)} cm{' '}
+                      MAE {cmToIn(remoteMeasurements.mae_after_cm).toFixed(2)} in{' '}
                       {remoteMeasurements.passes_m1b_gate ? 'PASS' : 'FAIL'}
                     </Text>
                   </View>
@@ -1707,18 +1732,18 @@ function GateDashboardScreenInner() {
                       {key.replace('_cm', '').toUpperCase()}
                     </Text>
                     <Text style={styles.tableCell}>
-                      {untunedVal != null ? `${untunedVal.toFixed(1)}` : '—'}
+                      {untunedVal != null ? `${cmToIn(untunedVal).toFixed(1)}` : '—'}
                     </Text>
                     <Text style={styles.tableCell}>
-                      {tapeVal != null ? `${tapeVal.toFixed(1)}` : '—'}
+                      {tapeVal != null ? `${cmToIn(tapeVal).toFixed(1)}` : '—'}
                     </Text>
                     <Text style={[styles.tableCell, styles.tableTunedText]}>
-                      {tunedVal != null ? `${tunedVal.toFixed(1)}` : '—'}
+                      {tunedVal != null ? `${cmToIn(tunedVal).toFixed(1)}` : '—'}
                     </Text>
                   </View>
                 );
               })}
-              <Text style={styles.helperText}>Units: cm</Text>
+              <Text style={styles.helperText}>Units: inches</Text>
             </View>
           )}
 
@@ -1819,7 +1844,7 @@ function GateDashboardScreenInner() {
                         : blockConfirm
                           ? 'NO-GO — Confirm PASS Blocked'
                           : isM1b
-                            ? `Confirm M1b PASS (GO · ${selectedM1bEval.maeAfterCm?.toFixed(2)} cm)`
+                            ? `Confirm M1b PASS (GO · ${selectedM1bEval.maeAfterIn?.toFixed(2)} in)`
                             : `Confirm ${selectedJob.gate} PASS`}
                     </Text>
                   </TouchableOpacity>

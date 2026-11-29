@@ -9,6 +9,22 @@ import type {
 
 export const M1B_HARD_GATE_MAE_CM = 2.0;
 
+// Units layer (J directive 2026-11-29): the app UI is INCHES-NATIVE — inputs,
+// gate evaluation, and every display reference inches. The Colab worker wire
+// format stays cm (ISO 8559-1 pipeline); conversion happens ONLY at the
+// dispatch boundary (submit) and ingest boundary (worker results).
+export const CM_PER_IN = 2.54;
+/** M1b hard gate in inches (2.0 cm ≈ 0.79 in). */
+export const M1B_HARD_GATE_MAE_IN = M1B_HARD_GATE_MAE_CM / CM_PER_IN;
+
+export function cmToIn(cm: number): number {
+  return cm / CM_PER_IN;
+}
+
+export function inToCm(inches: number): number {
+  return inches * CM_PER_IN;
+}
+
 export const M1_TEST_SUBJECTS = ['subject_01', 'subject_02', 'subject_03'] as const;
 
 export const DEFAULT_SUBJECT_PRESETS = [
@@ -54,7 +70,7 @@ export const SPIKE_GATES: GateDefinition[] = [
     group: 'M0',
     name: 'Clad-Body Measurements',
     visualCheck:
-      'Anny mesh with colored ISO 8559-1 circumference bands + chest/waist/hips cm callouts.',
+      'Anny mesh with colored ISO 8559-1 circumference bands + chest/waist/hips measurement callouts.',
     requiresPhoto: false,
     defaultSubjectId: 'public_test',
   },
@@ -74,7 +90,7 @@ export const SPIKE_GATES: GateDefinition[] = [
     visualCheck:
       'Before/after overlay renders showing natural fit correction matching tape measurements.',
     hardGate: true,
-    numericNote: 'MAE < 2.0 cm vs. tape',
+    numericNote: 'MAE < 0.79 in vs. tape',
     requiresPhoto: false,
     defaultSubjectId: 'subject_01',
   },
@@ -188,16 +204,18 @@ export interface M1bHardGateEvaluation {
   badge: GoNoGoState;
   canConfirmPass: boolean;
   hasReportedMae: boolean;
-  maeAfterCm: number | null;
-  maeBeforeCm: number | null;
-  thresholdCm: number;
+  /** Worker-reported MAE converted to inches (app displays inches). */
+  maeAfterIn: number | null;
+  maeBeforeIn: number | null;
+  /** Hard-gate threshold in inches (0.79 in = 2.0 cm). */
+  thresholdIn: number;
   verdict: 'PASS' | 'FAIL' | 'PENDING';
   reason: string;
 }
 
 /**
  * Evaluate the M1b hard GO/NO-GO gate from worker-reported accuracy metrics.
- * Confirm PASS is ONLY allowed when the worker reports a finite MAE < 2.0 cm
+ * Confirm PASS is ONLY allowed when the worker reports a finite MAE < 0.79 in (2.0 cm)
  * and does not mark the verdict as FAIL / NO-GO.
  */
 export function evaluateM1bHardGate(params: {
@@ -208,15 +226,17 @@ export function evaluateM1bHardGate(params: {
   const { job, gateRow } = params;
   const artifacts = job?.artifact_urls ?? gateRow?.artifact_urls ?? null;
   const summary = params.summary ?? artifacts?.measurements_summary ?? null;
-  const thresholdCm = M1B_HARD_GATE_MAE_CM;
+  const thresholdIn = M1B_HARD_GATE_MAE_IN;
 
+  // Worker wire format is cm (ISO 8559-1 Colab pipeline); converted ONCE at
+  // ingest — all app-internal processing and display is inches (J 2026-11-29).
   const maeBefore =
     typeof summary?.mae_before_cm === 'number' && Number.isFinite(summary.mae_before_cm)
-      ? summary.mae_before_cm
+      ? cmToIn(summary.mae_before_cm)
       : null;
   const maeAfter =
     typeof summary?.mae_after_cm === 'number' && Number.isFinite(summary.mae_after_cm)
-      ? summary.mae_after_cm
+      ? cmToIn(summary.mae_after_cm)
       : null;
 
   if (job && (job.status === 'pending' || job.status === 'running')) {
@@ -224,11 +244,11 @@ export function evaluateM1bHardGate(params: {
       badge: 'NO-GO',
       canConfirmPass: false,
       hasReportedMae: false,
-      maeAfterCm: null,
-      maeBeforeCm: maeBefore,
-      thresholdCm,
+      maeAfterIn: null,
+      maeBeforeIn: maeBefore,
+      thresholdIn,
       verdict: 'PENDING',
-      reason: 'M1b tuning job is still running — awaiting worker MAE < 2.0 cm.',
+      reason: 'M1b tuning job is still running — awaiting worker MAE < 0.79 in.',
     };
   }
 
@@ -237,9 +257,9 @@ export function evaluateM1bHardGate(params: {
       badge: 'NO-GO',
       canConfirmPass: false,
       hasReportedMae: false,
-      maeAfterCm: null,
-      maeBeforeCm: maeBefore,
-      thresholdCm,
+      maeAfterIn: null,
+      maeBeforeIn: maeBefore,
+      thresholdIn,
       verdict: 'FAIL',
       reason: 'Latest M1b job failed — re-run with valid chest/waist/hips tape measurements.',
     };
@@ -250,11 +270,11 @@ export function evaluateM1bHardGate(params: {
       badge: 'NO-GO',
       canConfirmPass: false,
       hasReportedMae: false,
-      maeAfterCm: null,
-      maeBeforeCm: maeBefore,
-      thresholdCm,
+      maeAfterIn: null,
+      maeBeforeIn: maeBefore,
+      thresholdIn,
       verdict: 'PENDING',
-      reason: 'No worker-reported tuned MAE yet. Run M1b with tape measurements (< 2.0 cm required).',
+      reason: 'No worker-reported tuned MAE yet. Run M1b with tape measurements (< 0.79 in required).',
     };
   }
 
@@ -265,18 +285,18 @@ export function evaluateM1bHardGate(params: {
     artifacts?.hard_gate_verdict === 'FAIL' ||
     artifacts?.go_no_go === 'NO-GO';
 
-  const passesNumeric = maeAfter < thresholdCm && !workerRejected;
+  const passesNumeric = maeAfter < thresholdIn && !workerRejected;
 
   if (passesNumeric) {
     return {
       badge: 'GO',
       canConfirmPass: true,
       hasReportedMae: true,
-      maeAfterCm: maeAfter,
-      maeBeforeCm: maeBefore,
-      thresholdCm,
+      maeAfterIn: maeAfter,
+      maeBeforeIn: maeBefore,
+      thresholdIn,
       verdict: 'PASS',
-      reason: `Worker reported tuned MAE ${maeAfter.toFixed(2)} cm (< ${thresholdCm.toFixed(1)} cm) — GO to Confirm PASS.`,
+      reason: `Worker reported tuned MAE ${maeAfter.toFixed(2)} in (< ${thresholdIn.toFixed(2)} in) — GO to Confirm PASS.`,
     };
   }
 
@@ -284,11 +304,11 @@ export function evaluateM1bHardGate(params: {
     badge: 'NO-GO',
     canConfirmPass: false,
     hasReportedMae: true,
-    maeAfterCm: maeAfter,
-    maeBeforeCm: maeBefore,
-    thresholdCm,
+    maeAfterIn: maeAfter,
+    maeBeforeIn: maeBefore,
+    thresholdIn,
     verdict: 'FAIL',
-    reason: `NO-GO: Worker reported tuned MAE ${maeAfter.toFixed(2)} cm (must be < ${thresholdCm.toFixed(1)} cm). Confirm PASS is blocked.`,
+    reason: `NO-GO: Worker reported tuned MAE ${maeAfter.toFixed(2)} cm (must be < ${thresholdIn.toFixed(2)} in). Confirm PASS is blocked.`,
   };
 }
 
@@ -298,8 +318,8 @@ export interface M1SubjectProgress {
   hasTunedResult: boolean;
   latestJob: SpikeJobRow | null;
   latestTunedJob: SpikeJobRow | null;
-  maeBeforeCm: number | null;
-  maeAfterCm: number | null;
+  maeBeforeIn: number | null;
+  maeAfterIn: number | null;
   status: 'GO' | 'NO-GO' | 'CAPTURED' | 'RUNNING' | 'EMPTY';
   latestMeasurements: TapeMeasurements | null;
 }
@@ -337,8 +357,8 @@ export function summarizeM1Subjects(
         hasTunedResult: true,
         latestJob,
         latestTunedJob,
-        maeBeforeCm: evalRes.maeBeforeCm,
-        maeAfterCm: evalRes.maeAfterCm,
+        maeBeforeIn: evalRes.maeBeforeIn,
+        maeAfterIn: evalRes.maeAfterIn,
         status: evalRes.canConfirmPass ? 'GO' : 'NO-GO',
         latestMeasurements,
       };
@@ -351,8 +371,8 @@ export function summarizeM1Subjects(
         hasTunedResult: false,
         latestJob,
         latestTunedJob: null,
-        maeBeforeCm: null,
-        maeAfterCm: null,
+        maeBeforeIn: null,
+        maeAfterIn: null,
         status: 'RUNNING',
         latestMeasurements,
       };
@@ -364,8 +384,8 @@ export function summarizeM1Subjects(
       hasTunedResult: false,
       latestJob,
       latestTunedJob: null,
-      maeBeforeCm: null,
-      maeAfterCm: null,
+      maeBeforeIn: null,
+      maeAfterIn: null,
       status: hasCapture ? 'CAPTURED' : 'EMPTY',
       latestMeasurements,
     };

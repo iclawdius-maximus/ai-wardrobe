@@ -44,7 +44,7 @@ describe('M1b hard gate evaluation (GO / NO-GO)', () => {
     expect(res.badge).toBe('GO');
     expect(res.canConfirmPass).toBe(true);
     expect(res.verdict).toBe('PASS');
-    expect(res.maeAfterCm).toBe(0.18);
+    expect(res.maeAfterIn).toBeCloseTo(0.18 / 2.54, 5);
   });
 
   it('returns NO-GO and blocks Confirm PASS when MAE >= 2.0 cm (including exact 2.0 boundary)', () => {

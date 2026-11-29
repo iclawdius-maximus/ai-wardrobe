@@ -40,7 +40,11 @@ export interface MeasurementErrorRow {
   abs_error_cm: number;
 }
 
-export interface BeforeAfterMeasurementRow {
+/**
+ * WORKER WIRE measurement row (cm) — ISO 8559-1 Colab pipeline format.
+ * Never displayed directly; converted at ingest (buildDisplayBeforeAfterRows).
+ */
+export interface WireMeasurementRow {
   metric: string;
   label?: string;
   tape_cm: number;
@@ -51,6 +55,23 @@ export interface BeforeAfterMeasurementRow {
   after_error_cm: number;
   after_abs_error_cm: number;
   improvement_cm: number;
+}
+
+/**
+ * App-internal measurement row — INCHES-NATIVE (J directive 2026-11-29).
+ * Worker wire rows are cm; converted once at ingest in buildDisplayBeforeAfterRows.
+ */
+export interface BeforeAfterMeasurementRow {
+  metric: string;
+  label?: string;
+  tape_in: number;
+  before_in: number;
+  before_error_in: number;
+  before_abs_error_in: number;
+  after_in: number;
+  after_error_in: number;
+  after_abs_error_in: number;
+  improvement_in: number;
 }
 
 export interface MultiSeedRunResult {
@@ -89,7 +110,7 @@ export interface MeasurementsSummary {
   go_no_go?: GoNoGoState | null;
   rows?: MeasurementErrorRow[];
   before_rows?: MeasurementErrorRow[];
-  before_after_table?: BeforeAfterMeasurementRow[];
+  before_after_table?: WireMeasurementRow[];
   multi_seed?: MultiSeedSummary | null;
   tuning_backend?: string | null;
   tuned_npz_generated?: boolean;
