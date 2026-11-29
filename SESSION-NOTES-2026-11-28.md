@@ -178,3 +178,10 @@ Bands are sparse on Anny (64–190 pts, ~40% torso inliers): 300 iterations plat
 - Job metrics not pulled (Supabase spike_jobs not readable via anon key from iMac) — capture numbers from app/worker log next session.
 - v13 changes recap: strict-ellipse torso gating (2.0× only on inliers), full-corridor arm mask [0.38H,0.90H], bounded+regularized arm rotvecs (0.75 rad tanh, 0.015 reg), floor pin all stages, primary_glb=mhr_mesh, named mesh pills in viewer.
 - Next accuracy ideas (J asked): multi-angle photos (needs M1a multi-photo pipeline — currently single photo_url), tight-fitting clothes (free win, no code), capture protocol (arms away from torso, 3m distance, chest-height camera).
+
+## 23:12 — M1a subject_01 FAILED: plausibility gate (root cause = arm abduction too wide)
+- Job failed CLEAN (v14 safety gate refused export — working as designed). Fitted mesh: 1.583m h, h/w 1.504, h/d 1.841 (squat wide blob). Height correct (target 1.588).
+- Root cause: subject's arms held ~12" from body. align_chamfer_m 0.1399 (14cm — good fits are 3-5cm): wide arm-span MHR silhouette broke the local-bone rigid alignment of the Anny template → fit started from bad alignment → contorted mesh → gate catch.
+- NOT clothing (tight confirmed by J) and NOT code (public_test passes same gate+code).
+- CAPTURE PROTOCOL CORRECTION (supersedes "arms clear of torso" phrasing): arms slightly abducted **10–15°** — a few inches / hand's-width gap at the bicep. 12" is too wide: skews rigid alignment. Validated at M0a confirmation.
+- Fix handed to J: recapture subject_01 at 10–15° abduction → Retry Job. Same for subjects 02/03.
