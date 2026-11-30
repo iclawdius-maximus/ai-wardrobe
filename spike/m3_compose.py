@@ -30,6 +30,7 @@ from common import (
     StageTimer,
     atomic_write_json,
     ensure_drive_cache,
+    ensure_upright_y_up,
     export_glb,
     hash_inputs,
     render_mesh_panels,
@@ -38,7 +39,16 @@ from common import (
     sha256_file,
     update_exports_manifest,
 )
-from m2_drape import GARMENT_SPECS, build_stock_garment_shell, simulate_drape_pbd
+from m2_drape import (  # v19 (Neon M3a): body-tailored builders + exact QA
+    GARMENT_BUILDER_VERSION,
+    GARMENT_SPECS,
+    _compute_body_vertex_normals,
+    _nearest_body_points,
+    _push_garment_outside_body,
+    evaluate_drape_sanity,
+    load_or_build_garment,
+    simulate_drape_pbd,
+)
 
 # Canonical base layer priority (higher index sits physically outside lower index)
 DEFAULT_LAYER_PRIORITY = {
@@ -60,41 +70,147 @@ def resolve_layer_order(layers: Sequence[str], tuck_mode: str = "untucked") -> L
     return sorted(unique, key=lambda name: (priority.get(name, 10), name))
 
 
+def _push_outer_over_inner(
+    outer_verts: np.ndarray,
+    inner_verts: np.ndarray,
+    inner_faces: np.ndarray,
+    layer_gap_m: float = 0.003,
+) -> np.ndarray:
+    """Push outer garment vertices horizontally outside an inner garment in their overlap Y-band.
+
+    v19 (Neon M3a): deterministic horizontal separation using the inner
+    garment's horizontal-projected outward normals — no vertical rim kick,
+    zero extra floating. Untucked tee hem clears the pants waistband; tucked
+    mode separates the waistband over the tee hem the same way.
+    """
+    ov = np.asarray(outer_verts, dtype=np.float64).copy()
+    iv = np.asarray(inner_verts, dtype=np.float64)
+    if len(ov) == 0 or len(iv) == 0 or len(inner_faces) == 0:
+        return ov.astype(np.float32)
+
+    iy_min = float(iv[:, 1].min())
+    iy_max = float(iv[:, 1].max())
+    in_band = (ov[:, 1] >= iy_min - 0.015) & (ov[:, 1] <= iy_max + 0.015)
+    if not np.any(in_band):
+        return ov.astype(np.float32)
+
+    inorms = _compute_body_vertex_normals(iv, np.asarray(inner_faces, dtype=np.int64))
+    hn = inorms.copy()
+    hn[:, 1] = 0.0
+    hlen = np.linalg.norm(hn, axis=1, keepdims=True)
+    hn = np.where(hlen > 1e-6, hn / np.maximum(hlen, 1e-6), inorms)
+
+    act_indices = np.where(in_band)[0]
+    for _ in range(2):
+        dists, idxs = _nearest_body_points(ov[act_indices], iv)
+        near = iv[idxs]
+        nn = hn[idxs]
+        sd = np.sum((ov[act_indices] - near) * nn, axis=1)
+        bad = (dists < 0.025) & (sd < layer_gap_m)
+        if np.any(bad):
+            push = (layer_gap_m + 0.0005 - sd[bad])[:, None] * nn[bad]
+            ov[act_indices[bad]] += push
+    return ov.astype(np.float32)
+
+
 def load_or_drape_layer(
     garment_type: str,
-    collider_verts: np.ndarray,
+    body_verts: np.ndarray,
+    body_faces: np.ndarray,
     existing_npz: Optional[Path],
     layer_rank: int,
+    inner_layers: Sequence[Tuple[np.ndarray, np.ndarray]] = (),
+    body_norms: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
-    """Load a pre-draped garment or drape it deterministically over inner layers.
+    """Build/load a v19 tailored garment and drape it deterministically (Neon M3a).
 
-    Uses cumulative collision projection against `collider_verts` (body + all
-    inner garment layers) with explicit per-layer clearance so inner layers
-    cannot bleed through outer layers (e.g., tee cannot poke through jacket).
+    Every garment is constructed against the BODY via load_or_build_garment
+    (body-tailored tee/pants with pre-drape clearance passes). PBD runs with
+    exact outward-normal collision (body_faces). Rank>1 layers additionally
+    get horizontal separation outside inner garments in the overlap band.
+    Per-layer sanity QA is evaluated STRICTLY against the body (thresholds
+    unchanged: 1.5mm / 65mm / 1% / 5%).
     """
     spec = GARMENT_SPECS[garment_type]
+    loaded_from_cache = False
+    verts: Optional[np.ndarray] = None
+    faces: Optional[np.ndarray] = None
+    pinned: Optional[np.ndarray] = None
+
     if existing_npz is not None and existing_npz.exists():
         data = np.load(existing_npz)
-        verts = np.asarray(data["vertices"], dtype=np.float32)
-        faces = np.asarray(data["faces"], dtype=np.int32)
-        y_max = float(verts[:, 1].max())
-        y_min = float(verts[:, 1].min())
-        pinned = verts[:, 1] >= (y_max - 0.08 * max(0.1, y_max - y_min))
-    else:
-        verts, faces, pinned = build_stock_garment_shell(collider_verts, garment_type)
+        bver = str(data["builder_version"].item()) if "builder_version" in data else ""
+        cached_body_ok = (
+            "body_vertices" not in data
+            or np.asarray(data["body_vertices"]).shape == body_verts.shape
+        )
+        if bver == GARMENT_BUILDER_VERSION and cached_body_ok:
+            verts = np.asarray(data["vertices"], dtype=np.float32)
+            faces = np.asarray(data["faces"], dtype=np.int32)
+            if "pinned_mask" in data:
+                pinned = np.asarray(data["pinned_mask"], dtype=bool)
+            else:
+                y_max = float(verts[:, 1].max())
+                y_min = float(verts[:, 1].min())
+                pinned = verts[:, 1] >= (y_max - 0.08 * max(0.1, y_max - y_min))
+            loaded_from_cache = True
 
-    # Outer layers maintain strictly larger radial clearance from inner colliders
-    clearance_m = 0.004 + 0.0025 * layer_rank
+    if not loaded_from_cache or verts is None or faces is None or pinned is None:
+        verts, faces, pinned, _ = load_or_build_garment(
+            body_verts, garment_type, body_faces=body_faces
+        )
+
+    clearance_m = 0.0055
     draped_verts, qa = simulate_drape_pbd(
         verts,
         faces,
         pinned,
-        collider_verts,
-        steps=30,
+        body_verts,
+        steps=35,
         collision_offset_m=clearance_m,
         gravity_y=float(spec["gravity"]),
+        max_ease_m=float(spec.get("max_ease_m", 0.048)),
+        body_faces=body_faces,
     )
-    return draped_verts, faces, {**qa, "layer_rank": layer_rank, "clearance_mm": round(clearance_m * 1000.0, 2)}
+
+    # Outer layers: horizontal separation outside inner garments, then body guard
+    if inner_layers:
+        layer_gap_m = 0.003
+        for inner_v, inner_f in inner_layers:
+            draped_verts = _push_outer_over_inner(
+                draped_verts, inner_v, inner_f, layer_gap_m=layer_gap_m
+            )
+        if body_norms is None:
+            body_norms = _compute_body_vertex_normals(
+                np.asarray(body_verts, dtype=np.float64),
+                np.asarray(body_faces, dtype=np.int64),
+            )
+        draped_verts = _push_garment_outside_body(
+            draped_verts,
+            faces,
+            np.asarray(body_verts, dtype=np.float64),
+            body_norms,
+            min_vert_clear_m=clearance_m,
+            min_face_clear_m=0.0035,
+            pinned_mask=None,
+        ).astype(np.float32)
+
+    # Per-layer sanity QA strictly against BODY (thresholds unchanged)
+    sanity = evaluate_drape_sanity(draped_verts, body_verts, body_faces=body_faces)
+    qa_out = {
+        **qa,
+        "min_clearance_mm": sanity["min_clearance_mm"],
+        "median_clearance_mm": sanity["median_clearance_mm"],
+        "p95_clearance_mm": sanity["p95_clearance_mm"],
+        "max_clearance_mm": sanity["max_clearance_mm"],
+        "clipping_vertex_count": sanity["clipping_vertex_count"],
+        "floating_vertex_count": sanity["floating_vertex_count"],
+        "sanity_passed": sanity["passed"],
+        "sanity": sanity,
+        "layer_rank": layer_rank,
+        "clearance_mm": round(clearance_m * 1000.0, 2),
+    }
+    return draped_verts, faces, qa_out
 
 
 def _compose_and_render_once(
@@ -109,7 +225,11 @@ def _compose_and_render_once(
 ) -> Tuple[List[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]], Dict[str, Any]]:
     """Execute one completely independent, deterministic compose + render pass."""
     set_deterministic(seed)
-    collider = body_verts.copy()
+    body_norms = _compute_body_vertex_normals(
+        np.asarray(body_verts, dtype=np.float64),
+        np.asarray(body_faces, dtype=np.int64),
+    )
+    inner_layers: List[Tuple[np.ndarray, np.ndarray]] = []
     scene_meshes: List[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]] = [
         ("anny_body", body_verts, body_faces, (206, 178, 156, 255))
     ]
@@ -122,9 +242,12 @@ def _compose_and_render_once(
         candidate_npz = drapes_root / garment_type / f"{garment_type}_{pose_name}.npz"
         g_verts, g_faces, qa = load_or_drape_layer(
             garment_type=garment_type,
-            collider_verts=collider,
+            body_verts=body_verts,
+            body_faces=body_faces,
             existing_npz=candidate_npz if candidate_npz.exists() else None,
             layer_rank=rank,
+            inner_layers=inner_layers,
+            body_norms=body_norms,
         )
         spec = GARMENT_SPECS[garment_type]
         scene_meshes.append((f"layer_{rank}_{garment_type}", g_verts, g_faces, spec["rgba"]))
@@ -135,14 +258,13 @@ def _compose_and_render_once(
             "alpha": 1.0,
         })
         layer_qa[garment_type] = qa
-        # Stack outer garment over the union of body + inner garments
-        collider = np.vstack([collider, g_verts])
+        inner_layers.append((g_verts, g_faces))
 
     render_mesh_panels(
         [
-            {"title": "Front View", "meshes": render_specs, "azim": -90.0},
-            {"title": "3/4 View", "meshes": render_specs, "azim": -45.0},
-            {"title": "Back View", "meshes": render_specs, "azim": 90.0},
+            {"title": "Front View", "meshes": render_specs, "azim": 90.0},
+            {"title": "3/4 View", "meshes": render_specs, "azim": 55.0},
+            {"title": "Back View", "meshes": render_specs, "azim": -90.0},
         ],
         out_png,
         suptitle=title,
@@ -222,6 +344,7 @@ def run_compose(
         "tuck_mode": tuck_mode,
         "pose_name": pose_name,
         "seed": seed,
+        "version": "m3_v2",
     })
 
     if not force and ckpt.is_done(f"compose_{gate_id}", input_sig, [render_1, diff_png, dressed_glb, det_json]):
@@ -230,6 +353,8 @@ def run_compose(
 
     body_data = np.load(body_npz)
     body_verts = np.asarray(body_data["vertices"], dtype=np.float32)
+    # v19 (Neon): legacy cached meshes are upside-down; compose assumes upright.
+    body_verts, _ = ensure_upright_y_up(body_verts)
     body_faces = np.asarray(body_data["faces"], dtype=np.int32)
     drapes_root = out_dir / subject_id / "drapes"
     title = f"{gate_id} — Deterministic Outfit ({' + '.join(ordered)} | {tuck_mode})"
@@ -242,7 +367,7 @@ def run_compose(
         _scene_meshes_2, _ = _compose_and_render_once(
             body_verts, body_faces, ordered, drapes_root, pose_name, render_2, title, seed=seed
         )
-        export_glb(scene_meshes_1, dressed_glb)
+        export_glb(scene_meshes_1, dressed_glb, auto_upright=False)
         determinism = verify_pixel_determinism(render_1, render_2, diff_png)
 
     report = {

@@ -457,16 +457,25 @@ def auto_upright_vertices(vertices: np.ndarray) -> np.ndarray:
 def export_glb(
     meshes: Sequence[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]],
     out_path: Path,
+    auto_upright: bool = True,
 ) -> Path:
-    """Export one or more named (vertices, faces, rgba) meshes to a single GLB."""
+    """Export one or more named (vertices, faces, rgba) meshes to a single GLB.
+
+    v19 (Neon M3a): auto_upright=False preserves exact co-registered vertical
+    coordinates for pre-aligned multi-mesh scenes (body + garments) — the
+    auto-upright pass independently shifted full-length pants down to y=0
+    inside composed GLB exports (10cm below the ankles).
+    """
     import trimesh
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     scene = trimesh.Scene()
     for name, verts, faces, rgba in meshes:
-        verts = auto_upright_vertices(np.asarray(verts))
-        mesh = trimesh.Trimesh(vertices=np.asarray(verts), faces=np.asarray(faces), process=False)
+        verts_arr = np.asarray(verts, dtype=np.float32)
+        if auto_upright:
+            verts_arr = auto_upright_vertices(verts_arr)
+        mesh = trimesh.Trimesh(vertices=verts_arr, faces=np.asarray(faces), process=False)
         color = np.asarray(rgba, dtype=np.uint8)
         mesh.visual.vertex_colors = np.tile(color, (len(mesh.vertices), 1))
         scene.add_geometry(mesh, node_name=name, geom_name=name)

@@ -192,7 +192,7 @@ GARMENT_SPECS: Dict[str, Dict[str, Any]] = {
         "pin_top_rows": 2,
         "color_hex": "#334155",
         "rgba": (51, 65, 85, 255),
-        "gravity": -0.0014,
+        "gravity": -0.00045,
     },
     "jacket": {
         "y_min_ratio": 0.53,
@@ -900,6 +900,374 @@ def build_body_tailored_tee(
     return world, np.asarray(tris, dtype=np.int32), meta
 
 
+GARMENT_BUILDER_VERSION = "v19_tailored"
+
+
+def _strip_lateral_outliers_1d(
+    sl: np.ndarray,
+    cx0: float,
+    height_m: float,
+    min_gap_m: float = 0.016,
+    min_offset_ratio: float = 0.080,
+    max_hw: Optional[float] = None,
+) -> np.ndarray:
+    """Keep the central connected cluster around `cx0`, stripping abducted hands/forearms."""
+    if len(sl) < 6:
+        return sl
+    xs = sl[:, 0]
+    pos_vals = np.sort(xs[xs >= cx0])
+    neg_vals = np.sort(xs[xs <= cx0])[::-1]
+
+    r_max = float(pos_vals[-1]) if len(pos_vals) else cx0 + 0.25
+    if len(pos_vals) >= 2:
+        diffs = np.diff(pos_vals)
+        offs = pos_vals[:-1] - cx0
+        gaps = np.where((diffs > min_gap_m) & (offs > min_offset_ratio * height_m))[0]
+        if len(gaps) > 0:
+            r_max = float(pos_vals[gaps[0]]) + 0.002
+
+    l_min = float(neg_vals[-1]) if len(neg_vals) else cx0 - 0.25
+    if len(neg_vals) >= 2:
+        diffs = np.abs(np.diff(neg_vals))
+        offs = cx0 - neg_vals[:-1]
+        gaps = np.where((diffs > min_gap_m) & (offs > min_offset_ratio * height_m))[0]
+        if len(gaps) > 0:
+            l_min = float(neg_vals[gaps[0]]) - 0.002
+
+    if max_hw is not None:
+        r_max = min(r_max, cx0 + max_hw)
+        l_min = max(l_min, cx0 - max_hw)
+
+    kept = sl[(xs >= l_min) & (xs <= r_max)]
+    return kept if len(kept) >= 6 else sl
+
+
+def _extract_lower_body_anatomy(
+    local_b: np.ndarray,
+    y_min: float,
+    height_m: float,
+    cx0: float,
+    torso_hw: float,
+    has_arms: bool,
+) -> Dict[str, Any]:
+    """Detect separated legs, anatomical crotch height, leg split centerline, and pelvis half-width."""
+    leg_gap_ratios: List[float] = []
+    split_xs: List[float] = []
+    min_leg_gap = max(0.045, 0.032 * height_m)
+    for ratio in np.linspace(0.08, 0.34, 27):
+        yv = y_min + ratio * height_m
+        sl = local_b[np.abs(local_b[:, 1] - yv) <= 0.010 * height_m]
+        if len(sl) < 10:
+            continue
+        xs = np.sort(sl[:, 0])
+        diffs = np.diff(xs)
+        mids = 0.5 * (xs[:-1] + xs[1:])
+        central = np.abs(mids - cx0) <= 0.08 * height_m
+        if np.any(central):
+            c_idx = np.where(central)[0]
+            best = c_idx[int(np.argmax(diffs[c_idx]))]
+            if float(diffs[best]) > min_leg_gap:
+                leg_gap_ratios.append(float(ratio))
+                split_xs.append(float(mids[best]))
+
+    has_legs = len(leg_gap_ratios) >= 4
+    split_cx = float(np.median(split_xs[-5:])) if split_xs else cx0
+
+    crotch_ratio = 0.42
+    if has_legs:
+        corridor = local_b[
+            (np.abs(local_b[:, 0] - split_cx) < 0.018)
+            & (local_b[:, 1] >= y_min + 0.25 * height_m)
+            & (local_b[:, 1] <= y_min + 0.56 * height_m)
+        ]
+        if len(corridor) >= 2:
+            raw_crotch_y = float(np.percentile(corridor[:, 1], 2))
+            crotch_ratio = float(np.clip((raw_crotch_y - y_min) / height_m + 0.012, 0.37, 0.46))
+        else:
+            crotch_ratio = float(np.clip(max(leg_gap_ratios) + 0.04, 0.38, 0.46))
+
+    pelvis_hws: List[float] = []
+    for ratio in np.linspace(max(0.40, crotch_ratio), 0.60, 15):
+        yv = y_min + ratio * height_m
+        sl = local_b[np.abs(local_b[:, 1] - yv) <= 0.010 * height_m]
+        if len(sl) < 10:
+            continue
+        stripped = _strip_lateral_outliers_1d(sl, split_cx, height_m)
+        hw = 0.5 * float(np.percentile(stripped[:, 0], 98) - np.percentile(stripped[:, 0], 2))
+        pelvis_hws.append(hw)
+
+    pelvis_hw = float(np.median(pelvis_hws)) if pelvis_hws else torso_hw * 1.12
+    if has_arms:
+        pelvis_hw = min(pelvis_hw, max(torso_hw * 1.28, torso_hw + 0.035))
+
+    return {
+        "has_legs": has_legs,
+        "crotch_ratio": crotch_ratio,
+        "split_cx": split_cx,
+        "pelvis_hw": pelvis_hw,
+        "n_leg_slices": len(leg_gap_ratios),
+    }
+
+
+def _sample_contour_ring(
+    pts: np.ndarray,
+    thetas: np.ndarray,
+    ease_m: float,
+    pct: float = 92.0,
+) -> Tuple[np.ndarray, np.ndarray, float, float]:
+    """Sample a smooth closed 2D (x, z) ring around `pts` via sector-wise radial percentiles."""
+    cx = float(0.5 * (pts[:, 0].min() + pts[:, 0].max()))
+    cz = float(0.5 * (pts[:, 2].min() + pts[:, 2].max()))
+    dx = pts[:, 0] - cx
+    dz = pts[:, 2] - cz
+    ang = np.arctan2(dz, dx)
+    rad = np.hypot(dx, dz)
+
+    n_rad = len(thetas)
+    sector = 2.6 * np.pi / n_rad
+    rs = np.empty(n_rad, dtype=np.float64)
+    fallback_r = float(np.percentile(rad, 85)) if len(rad) else 0.08
+    for k, th in enumerate(thetas):
+        adiff = np.abs(np.arctan2(np.sin(ang - th), np.cos(ang - th)))
+        near = adiff <= sector
+        if np.any(near):
+            rs[k] = float(np.percentile(rad[near], pct)) + ease_m
+        else:
+            near2 = adiff <= sector * 2.0
+            rs[k] = (float(np.percentile(rad[near2], pct)) if np.any(near2) else fallback_r) + ease_m
+
+    for _ in range(2):
+        rs = np.convolve(np.r_[rs[-1], rs, rs[0]], [0.25, 0.5, 0.25], "valid")
+    xs = cx + rs * np.cos(thetas)
+    zs = cz + rs * np.sin(thetas)
+    return xs, zs, cx, cz
+
+
+def build_body_tailored_pants(
+    body_vertices: np.ndarray,
+    body_faces: Optional[np.ndarray] = None,
+    ease_m: float = 0.011,
+    n_pelvis_rings: int = 10,
+    n_leg_rings: int = 16,
+    n_half: int = 16,
+    n_bridge: int = 3,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, Any]]:
+    """Build body-tailored, leg-separated trousers (v19, M3a deep-fix).
+
+    Reuses the v18 yaw-invariant frame & anatomy machinery. Below the detected
+    crotch saddle each leg ring is sized strictly to its own leg; at and above
+    the hip/pelvis, rings wrap the hand-stripped union silhouette up to the
+    natural waist (~0.59H) with the top 2 waistband rings pinned.
+    Returns `(verts, faces, pinned_mask, meta)`.
+    """
+    origin_xz, u_x, u_z, y_min, height_m = _detect_body_frame(body_vertices)
+    local_b = _world_to_body_local(np.asarray(body_vertices, dtype=np.float64), origin_xz, u_x, u_z)
+    anat = _extract_body_anatomy(local_b, y_min, height_m)
+    leg_anat = _extract_lower_body_anatomy(
+        local_b, y_min, height_m, anat["cx0"], anat["torso_hw_below"], anat["has_arms"]
+    )
+
+    y_ankle = y_min + 0.065 * height_m
+    y_waist = y_min + 0.590 * height_m
+
+    if not leg_anat["has_legs"]:
+        n_radial = 2 * n_half
+        n_rings = n_pelvis_rings + n_leg_rings - 1
+        ring_ys = np.linspace(y_ankle, y_waist, n_rings)
+        thetas = np.pi / 2.0 - np.linspace(0.0, 2.0 * np.pi, n_radial, endpoint=False)
+        verts_l: List[List[float]] = []
+        for yv in ring_ys:
+            sl = local_b[np.abs(local_b[:, 1] - yv) <= 0.015 * height_m]
+            if len(sl) < 6:
+                sl = local_b
+            xs, zs, _, _ = _sample_contour_ring(sl, thetas, ease_m)
+            for k in range(n_radial):
+                verts_l.append([float(xs[k]), float(yv), float(zs[k])])
+        verts_arr = np.asarray(verts_l, dtype=np.float64)
+        tris: List[Tuple[int, int, int]] = []
+        for r in range(n_rings - 1):
+            for k in range(n_radial):
+                k1 = (k + 1) % n_radial
+                a = r * n_radial + k
+                b = r * n_radial + k1
+                c = (r + 1) * n_radial + k1
+                d = (r + 1) * n_radial + k
+                tris.append((a, b, c))
+                tris.append((a, c, d))
+        pinned = np.zeros(len(verts_arr), dtype=bool)
+        pinned[(n_rings - 2) * n_radial :] = True
+        world = _body_local_to_world(verts_arr, origin_xz, u_x, u_z).astype(np.float32)
+        return world, np.asarray(tris, dtype=np.int32), pinned, {
+            "has_legs": False,
+            "crotch_ratio": round(leg_anat["crotch_ratio"], 4),
+            "pelvis_hw": round(leg_anat["pelvis_hw"], 4),
+            "quad_count": (n_rings - 1) * n_radial,
+            "triangle_count": len(tris),
+        }
+
+    crotch_ratio = leg_anat["crotch_ratio"]
+    split_cx = leg_anat["split_cx"]
+    pelvis_hw = leg_anat["pelvis_hw"]
+    pelvis_hw_limit = pelvis_hw + 0.016
+    y_crotch = y_min + crotch_ratio * height_m
+
+    # Pelvis rings: k=0 front-center (+Z), CW through right (+X) to k=n_half back-center (-Z), then left (-X)
+    n_pelvis_radial = 2 * n_half
+    pelvis_thetas = np.pi / 2.0 - np.linspace(0.0, 2.0 * np.pi, n_pelvis_radial, endpoint=False)
+    pelvis_ys = np.linspace(y_crotch, y_waist, n_pelvis_rings)
+    pelvis_rings = np.zeros((n_pelvis_rings, n_pelvis_radial, 3), dtype=np.float64)
+
+    for i, yv in enumerate(pelvis_ys):
+        sl = local_b[np.abs(local_b[:, 1] - yv) <= 0.012 * height_m]
+        if len(sl) < 10:
+            sl = local_b[np.abs(local_b[:, 1] - yv) <= 0.025 * height_m]
+        sl = _strip_lateral_outliers_1d(sl, split_cx, height_m, max_hw=pelvis_hw_limit)
+        xs, zs, _, _ = _sample_contour_ring(sl, pelvis_thetas, ease_m, pct=94.0)
+        pelvis_rings[i, :, 0] = xs
+        pelvis_rings[i, :, 1] = yv
+        pelvis_rings[i, :, 2] = zs
+
+    for _ in range(2):
+        for i in range(1, n_pelvis_rings - 1):
+            pelvis_rings[i, :, 0] = (
+                0.25 * pelvis_rings[i - 1, :, 0]
+                + 0.50 * pelvis_rings[i, :, 0]
+                + 0.25 * pelvis_rings[i + 1, :, 0]
+            )
+            pelvis_rings[i, :, 2] = (
+                0.25 * pelvis_rings[i - 1, :, 2]
+                + 0.50 * pelvis_rings[i, :, 2]
+                + 0.25 * pelvis_rings[i + 1, :, 2]
+            )
+
+    pelvis_rings[0, 0, 0] = split_cx
+    pelvis_rings[0, n_half, 0] = split_cx
+
+    verts_list: List[List[float]] = pelvis_rings.reshape(-1, 3).tolist()
+    tris = []
+    for r in range(n_pelvis_rings - 1):
+        for k in range(n_pelvis_radial):
+            k1 = (k + 1) % n_pelvis_radial
+            a = r * n_pelvis_radial + k
+            b = r * n_pelvis_radial + k1
+            c = (r + 1) * n_pelvis_radial + k1
+            d = (r + 1) * n_pelvis_radial + k
+            tris.append((a, b, c))
+            tris.append((a, c, d))
+
+    # Crotch bridge vertices from back-center (k=n_half) to front-center (k=0) along x = split_cx
+    p_front = pelvis_rings[0, 0]
+    p_back = pelvis_rings[0, n_half]
+    bridge_idx: List[int] = []
+    for bi in range(1, n_bridge + 1):
+        t = bi / (n_bridge + 1)
+        z_b = float(p_back[2] + t * (p_front[2] - p_back[2]))
+        y_b = float(y_crotch - 0.008 * np.sin(np.pi * t))
+        bridge_idx.append(len(verts_list))
+        verts_list.append([split_cx, y_b, z_b])
+
+    right_top_loop = list(range(0, n_half + 1)) + list(bridge_idx)
+    left_top_loop = list(range(n_half, n_pelvis_radial)) + [0] + list(reversed(bridge_idx))
+    n_leg_radial = len(right_top_loop)
+    leg_ys = np.linspace(y_crotch, y_ankle, n_leg_rings)
+
+    for _side, top_loop, sign in (("right", right_top_loop, +1.0), ("left", left_top_loop, -1.0)):
+        top_pts = np.asarray([verts_list[idx] for idx in top_loop], dtype=np.float64)
+        top_cx = float(top_pts[:, 0].mean())
+        top_cz = float(top_pts[:, 2].mean())
+        ref_thetas = np.arctan2(top_pts[:, 2] - top_cz, top_pts[:, 0] - top_cx)
+
+        raw_leg_rings = np.zeros((n_leg_rings, n_leg_radial, 3), dtype=np.float64)
+        raw_leg_rings[0] = top_pts
+        for ri in range(1, n_leg_rings):
+            yv = float(leg_ys[ri])
+            sl = local_b[np.abs(local_b[:, 1] - yv) <= 0.015 * height_m]
+            if len(sl) < 6:
+                sl = local_b[np.abs(local_b[:, 1] - yv) <= 0.030 * height_m]
+            if (yv - y_min) / height_m >= 0.34:
+                sl = _strip_lateral_outliers_1d(sl, split_cx, height_m, max_hw=pelvis_hw_limit)
+
+            # Use per-slice inter-leg gap midpoint when clearly separated (handles asymmetric stance)
+            slice_split_x = split_cx
+            if len(sl) >= 10:
+                sxs = np.sort(sl[:, 0])
+                sdiffs = np.diff(sxs)
+                smids = 0.5 * (sxs[:-1] + sxs[1:])
+                scent = np.abs(smids - split_cx) <= 0.08 * height_m
+                if np.any(scent):
+                    sc_idx = np.where(scent)[0]
+                    sbest = sc_idx[int(np.argmax(sdiffs[sc_idx]))]
+                    if float(sdiffs[sbest]) > 0.025:
+                        slice_split_x = float(smids[sbest])
+
+            if sign > 0:
+                leg_sl = sl[sl[:, 0] >= slice_split_x - 0.004]
+            else:
+                leg_sl = sl[sl[:, 0] <= slice_split_x + 0.004]
+            if len(leg_sl) < 6:
+                leg_sl = sl[(sl[:, 0] - slice_split_x) * sign > 0]
+            if len(leg_sl) < 4:
+                raw_leg_rings[ri] = raw_leg_rings[ri - 1].copy()
+                raw_leg_rings[ri, :, 1] = yv
+                continue
+
+            t_down = ri / max(1, n_leg_rings - 1)
+            local_ease = ease_m + 0.003 * t_down
+            xs, zs, _, _ = _sample_contour_ring(leg_sl, ref_thetas, local_ease, pct=92.0)
+            if sign > 0:
+                xs = np.maximum(xs, slice_split_x + 0.0015)
+            else:
+                xs = np.minimum(xs, slice_split_x - 0.0015)
+            raw_leg_rings[ri, :, 0] = xs
+            raw_leg_rings[ri, :, 1] = yv
+            raw_leg_rings[ri, :, 2] = zs
+
+        leg_rings_pts = raw_leg_rings.copy()
+        for _ in range(2):
+            for ri in range(1, n_leg_rings - 1):
+                leg_rings_pts[ri, :, 0] = (
+                    0.25 * leg_rings_pts[ri - 1, :, 0]
+                    + 0.50 * leg_rings_pts[ri, :, 0]
+                    + 0.25 * leg_rings_pts[ri + 1, :, 0]
+                )
+                leg_rings_pts[ri, :, 2] = (
+                    0.25 * leg_rings_pts[ri - 1, :, 2]
+                    + 0.50 * leg_rings_pts[ri, :, 2]
+                    + 0.25 * leg_rings_pts[ri + 1, :, 2]
+                )
+
+        prev_loop = top_loop
+        for ri in range(1, n_leg_rings):
+            curr_loop: List[int] = []
+            for k in range(n_leg_radial):
+                curr_loop.append(len(verts_list))
+                verts_list.append(leg_rings_pts[ri, k].tolist())
+            for k in range(n_leg_radial):
+                k1 = (k + 1) % n_leg_radial
+                p0, p1 = prev_loop[k], prev_loop[k1]
+                c0, c1 = curr_loop[k], curr_loop[k1]
+                tris.append((p0, c0, c1))
+                tris.append((p0, c1, p1))
+            prev_loop = curr_loop
+
+    all_local = np.asarray(verts_list, dtype=np.float64)
+    tris_arr = np.asarray(tris, dtype=np.int32)
+
+    pinned = np.zeros(len(all_local), dtype=bool)
+    waist_start = (n_pelvis_rings - 2) * n_pelvis_radial
+    waist_end = n_pelvis_rings * n_pelvis_radial
+    pinned[waist_start:waist_end] = True
+
+    world = _body_local_to_world(all_local, origin_xz, u_x, u_z).astype(np.float32)
+    meta = {
+        "has_legs": True,
+        "crotch_ratio": round(crotch_ratio, 4),
+        "pelvis_hw": round(pelvis_hw, 4),
+        "quad_count": len(tris_arr) // 2,
+        "triangle_count": len(tris_arr),
+    }
+    return world, tris_arr, pinned, meta
+
 def build_stock_garment_shell(
     body_vertices: np.ndarray,
     garment_type: str,
@@ -1120,6 +1488,34 @@ def load_or_build_garment(
             "quad_count": t_meta["quad_count"],
             "triangle_count": t_meta["triangle_count"],
             "has_sleeves": t_meta["has_sleeves"],
+        }
+
+    if garment_type == "pants":
+        # v19 (Neon M3a): body-tailored bifurcated trousers — leg-separated
+        # rings below the crotch, hand-stripped union pelvis above.
+        p_verts, p_faces, p_pinned, p_meta = build_body_tailored_pants(
+            body_vertices,
+            body_faces=body_faces,
+            ease_m=0.011,
+        )
+        if body_faces is not None:
+            body_norms = _compute_body_vertex_normals(
+                np.asarray(body_vertices, dtype=np.float64),
+                np.asarray(body_faces, dtype=np.int64),
+            )
+            for _ in range(3):
+                p_verts = _push_garment_outside_body(
+                    p_verts, p_faces, np.asarray(body_vertices, dtype=np.float64), body_norms,
+                    pinned_mask=p_pinned,
+                ).astype(np.float32)
+        return p_verts, p_faces, p_pinned, {
+            "garment_source": "body_tailored_pants",
+            "is_stand_in": True,
+            "mesh_path": None,
+            "quad_count": p_meta["quad_count"],
+            "triangle_count": p_meta["triangle_count"],
+            "has_legs": p_meta["has_legs"],
+            "crotch_ratio": p_meta["crotch_ratio"],
         }
 
     verts, faces, pinned = build_stock_garment_shell(body_vertices, garment_type)
@@ -1458,7 +1854,6 @@ def simulate_drape_pbd(
 
             pos[pinned_mask] = rest_pos[pinned_mask]
 
-    sanity = evaluate_drape_sanity(pos, body_f64, body_faces=body_faces)
     # v18 (Neon): mild vertical strain guard — cotton jersey must not stretch
     # 42cm down to the knees (the v17 sag). Soft 50% pull-back above 2.5cm.
     y_floor = rest_pos[:, 1] - 0.025
@@ -1476,6 +1871,9 @@ def simulate_drape_pbd(
                 pinned_mask=pinned_mask,
             )
 
+    # v19 (Neon): evaluate sanity on the ACTUAL returned mesh (after strain
+    # guard + clearance passes) so qa reflects the exported vertices.
+    sanity = evaluate_drape_sanity(pos, body_f64, body_faces=body_faces)
     return pos.astype(np.float32), {
         "solver": "pbd-numpy",
         "steps": steps,
@@ -1556,10 +1954,11 @@ bpy.ops.export_scene.gltf(filepath={str(out_glb)!r}, use_selection=True, export_
 def _export_glb_with_fallback(
     meshes: Sequence[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]],
     out_path: Path,
+    auto_upright: bool = True,
 ) -> Path:
     """Export meshes to GLB using `common.export_glb` (trimesh), with pure-Python glTF 2.0 fallback."""
     try:
-        return export_glb(meshes, out_path)
+        return export_glb(meshes, out_path, auto_upright=auto_upright)
     except ImportError:
         pass
 
@@ -1893,7 +2292,7 @@ def run_drape(
         "garment_mesh": str(garment_mesh.resolve()) if garment_mesh else "bundled_standin_quad_tee",
         "poses": pose_list,
         "engine": engine,
-        "version": "m2_v3",
+        "version": "m2_v3" if garment_type == "tee" else f"m2_v3_{garment_type}_v1",
     })
 
     required_files = [sheet_path, manifest_json] + [
@@ -1967,6 +2366,7 @@ def run_drape(
                             (f"draped_{garment_type}", draped_verts, g_faces, spec["rgba"]),
                         ],
                         pose_glb,
+                        auto_upright=False,
                     )
                 else:
                     draped_verts, qa = simulate_drape_pbd(
