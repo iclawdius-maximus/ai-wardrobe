@@ -581,6 +581,7 @@ def convert_mhr_to_anny_pytorch(
     arm_region_weight: float = 0.25,
     arm_reg_weight: float = 0.015,
     max_arm_rad: float = 0.75,
+    silhouette_smooth_weight: float = 6.0,
 ) -> Dict[str, Any]:
     """Fit Naver Anny semantic + local blendshape params to an MHR mesh.
 
