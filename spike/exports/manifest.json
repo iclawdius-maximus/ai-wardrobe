@@ -2,47 +2,48 @@
   "gates": {
     "M0a": {
       "artifacts": {
-        "mhr_glb": "/tmp/m1a_smoke/smoke_test/mhr_mesh.glb",
-        "preview_image": "m0a_reconstruct_smoke_test.png"
+        "mhr_glb": "/tmp/v16_smoke/v16_test/mhr_mesh.glb",
+        "preview_image": "m0a_reconstruct_v16_test.png"
       },
       "gate_id": "M0a",
       "metrics": {
-        "backend": "synthetic-placeholder (smoke_test)",
-        "elapsed_sec": 0.917,
-        "estimated_cost_usd": 0.000204,
+        "backend": "synthetic-placeholder (v16_test)",
+        "debow_stats": null,
+        "elapsed_sec": 0.671,
+        "estimated_cost_usd": 0.000149,
         "face_count": 3384,
-        "stage": "m0a_reconstruct:smoke_test",
+        "stage": "m0a_reconstruct:v16_test",
         "synthetic": true,
         "vertex_count": 1728
       },
       "status": "synthetic_ok",
-      "summary": "Reconstructed smoke_test (1728 verts) via synthetic-placeholder (smoke_test)",
-      "updated_at": "2026-11-29T03:10:10.263403+00:00"
+      "summary": "Reconstructed v16_test (1728 verts) via synthetic-placeholder (v16_test)",
+      "updated_at": "2026-11-30T00:50:20.094889+00:00"
     },
     "M0b": {
       "artifacts": {
-        "anny_glb": "/tmp/m1a_smoke/smoke_test/anny_mesh.glb",
-        "anny_params": "/tmp/m1a_smoke/smoke_test/anny_params.json",
-        "preview_image": "m0b_mhr_vs_anny_smoke_test.png"
+        "anny_glb": "/tmp/v16_smoke/v16_test/anny_mesh.glb",
+        "anny_params": "/tmp/v16_smoke/v16_test/anny_params.json",
+        "preview_image": "m0b_mhr_vs_anny_v16_test.png"
       },
       "gate_id": "M0b",
       "metrics": {
         "backend": "synthetic-placeholder",
         "benchmark_target_mm": 10.0,
-        "elapsed_sec": 0.743,
-        "estimated_cost_usd": 0.000165,
-        "stage": "m0b_mhr_to_anny:smoke_test",
+        "elapsed_sec": 0.726,
+        "estimated_cost_usd": 0.000161,
+        "stage": "m0b_mhr_to_anny:v16_test",
         "surface_error_mm": 6.4,
         "synthetic": true,
         "torso_surface_error_mm": null
       },
       "status": "synthetic_ok",
-      "summary": "Converted smoke_test MHR -> Anny (surface error 6.4mm vs 10mm benchmark)",
-      "updated_at": "2026-11-29T03:10:11.146215+00:00"
+      "summary": "Converted v16_test MHR -> Anny (surface error 6.4mm vs 10mm benchmark)",
+      "updated_at": "2026-11-30T00:50:20.959062+00:00"
     },
     "M0c": {
       "artifacts": {
-        "preview_image": "m0c_measurements_smoke_test.png"
+        "preview_image": "m0c_measurements_v16_test.png"
       },
       "gate_id": "M0c",
       "metrics": {
@@ -54,105 +55,111 @@
           "waist_cm": 87.52
         }
       },
-      "status": "pass",
-      "summary": "smoke_test untuned: chest=97.88cm, waist=87.52cm, hips=97.76cm",
-      "updated_at": "2026-11-29T03:10:14.476640+00:00"
+      "status": "synthetic_ok",
+      "summary": "v16_test untuned: chest=97.88cm, waist=87.52cm, hips=97.76cm",
+      "updated_at": "2026-11-30T00:50:21.432875+00:00"
     },
     "M1b": {
       "artifacts": {
-        "accuracy_report": "m1b_accuracy_smoke_test.json",
-        "mae_table_image": "m1b_mae_table_smoke_test.png",
-        "preview_image": "m1b_tuning_overlay_smoke_test.png",
-        "tuned_glb": "/tmp/m1a_smoke/smoke_test/anny_tuned.glb",
-        "tuned_npz": "/tmp/m1a_smoke/smoke_test/anny_tuned.npz"
+        "accuracy_report": "m1b_accuracy_v16_test.json",
+        "mae_table_image": "m1b_mae_table_v16_test.png",
+        "preview_image": "m1b_tuning_overlay_v16_test.png",
+        "tuned_glb": "/tmp/v16_smoke/v16_test/anny_tuned.glb",
+        "tuned_npz": "/tmp/v16_smoke/v16_test/anny_tuned.npz"
       },
       "gate_id": "M1b",
       "metrics": {
         "before_after_table": [
           {
-            "after_abs_error_cm": 0.04,
-            "after_cm": 99.96,
-            "after_error_cm": -0.04,
-            "before_abs_error_cm": 2.12,
+            "after_abs_error_cm": 0.06,
+            "after_cm": 103.94,
+            "after_error_cm": -0.06,
+            "before_abs_error_cm": 6.12,
             "before_cm": 97.88,
-            "before_error_cm": -2.12,
-            "improvement_cm": 2.08,
+            "before_error_cm": -6.12,
+            "improvement_cm": 6.06,
             "label": "Chest",
             "metric": "chest_cm",
-            "tape_cm": 100.0
+            "tape_cm": 104.0
           },
           {
-            "after_abs_error_cm": 0.02,
-            "after_cm": 87.98,
-            "after_error_cm": -0.02,
+            "after_abs_error_cm": 0.08,
+            "after_cm": 88.08,
+            "after_error_cm": 0.08,
             "before_abs_error_cm": 0.48,
             "before_cm": 87.52,
             "before_error_cm": -0.48,
-            "improvement_cm": 0.46,
+            "improvement_cm": 0.4,
             "label": "Waist",
             "metric": "waist_cm",
             "tape_cm": 88.0
           },
           {
-            "after_abs_error_cm": 0.02,
-            "after_cm": 97.98,
-            "after_error_cm": -0.02,
-            "before_abs_error_cm": 0.24,
+            "after_abs_error_cm": 0.06,
+            "after_cm": 101.94,
+            "after_error_cm": -0.06,
+            "before_abs_error_cm": 4.24,
             "before_cm": 97.76,
-            "before_error_cm": -0.24,
-            "improvement_cm": 0.22,
+            "before_error_cm": -4.24,
+            "improvement_cm": 4.18,
             "label": "Hips",
             "metric": "hips_cm",
-            "tape_cm": 98.0
+            "tape_cm": 102.0
           }
         ],
         "go_no_go": "GO",
-        "mae_after_cm": 0.027,
-        "mae_before_cm": 0.947,
-        "mae_reduction_cm": 0.92,
+        "mae_after_cm": 0.067,
+        "mae_before_cm": 3.613,
+        "mae_reduction_cm": 3.546,
         "multi_seed": {
           "all_seeds_passed": true,
-          "best_mae_cm": 0.027,
-          "best_seed": 42,
-          "max_mae_cm": 0.08,
-          "mean_mae_cm": 0.048,
+          "best_mae_cm": 0.067,
+          "best_seed": 2026,
+          "max_mae_cm": 0.077,
+          "mean_mae_cm": 0.072,
           "num_seeds": 3,
           "per_seed": [
             {
-              "mae_cm": 0.027,
+              "mae_cm": 0.073,
               "measurements_after": {
-                "chest_cm": 99.96,
-                "height_cm": 175.0,
-                "hips_cm": 97.98,
-                "waist_cm": 87.98
+                "chest_cm": 103.92,
+                "height_cm": 185.0,
+                "hips_cm": 101.94,
+                "waist_cm": 88.08
               },
+              "mesh_stats": null,
               "passes_hard_gate_lt_2cm": true,
+              "plausible": true,
               "seed": 42,
               "tuning_backend": "local-blendshape-coord-opt",
               "verdict": "PASS"
             },
             {
-              "mae_cm": 0.037,
+              "mae_cm": 0.077,
               "measurements_after": {
-                "chest_cm": 99.95,
-                "height_cm": 175.0,
-                "hips_cm": 97.96,
-                "waist_cm": 88.02
+                "chest_cm": 103.93,
+                "height_cm": 185.0,
+                "hips_cm": 101.9,
+                "waist_cm": 88.06
               },
+              "mesh_stats": null,
               "passes_hard_gate_lt_2cm": true,
+              "plausible": true,
               "seed": 137,
               "tuning_backend": "local-blendshape-coord-opt",
               "verdict": "PASS"
             },
             {
-              "mae_cm": 0.08,
+              "mae_cm": 0.067,
               "measurements_after": {
-                "chest_cm": 99.9,
-                "height_cm": 175.0,
-                "hips_cm": 97.94,
+                "chest_cm": 103.94,
+                "height_cm": 185.0,
+                "hips_cm": 101.94,
                 "waist_cm": 88.08
               },
+              "mesh_stats": null,
               "passes_hard_gate_lt_2cm": true,
+              "plausible": true,
               "seed": 2026,
               "tuning_backend": "local-blendshape-coord-opt",
               "verdict": "PASS"
@@ -163,40 +170,40 @@
             137,
             2026
           ],
-          "std_mae_cm": 0.023
+          "std_mae_cm": 0.004
         },
         "passed_hard_gate": true,
         "rows_after": [
           {
-            "abs_error_cm": 0.04,
+            "abs_error_cm": 0.06,
             "metric": "chest_cm",
-            "predicted_cm": 99.96,
-            "signed_error_cm": -0.04,
-            "tape_cm": 100.0
+            "predicted_cm": 103.94,
+            "signed_error_cm": -0.06,
+            "tape_cm": 104.0
           },
           {
-            "abs_error_cm": 0.02,
+            "abs_error_cm": 0.08,
             "metric": "waist_cm",
-            "predicted_cm": 87.98,
-            "signed_error_cm": -0.02,
+            "predicted_cm": 88.08,
+            "signed_error_cm": 0.08,
             "tape_cm": 88.0
           },
           {
-            "abs_error_cm": 0.02,
+            "abs_error_cm": 0.06,
             "metric": "hips_cm",
-            "predicted_cm": 97.98,
-            "signed_error_cm": -0.02,
-            "tape_cm": 98.0
+            "predicted_cm": 101.94,
+            "signed_error_cm": -0.06,
+            "tape_cm": 102.0
           }
         ],
         "verdict": "PASS"
       },
-      "status": "pass",
-      "summary": "smoke_test MAE 0.95cm -> 0.03cm [PASS/GO] (3 seeds, threshold < 2.0cm)",
-      "updated_at": "2026-11-29T03:10:15.140191+00:00"
+      "status": "synthetic_ok",
+      "summary": "v16_test MAE 3.61cm -> 0.07cm [PASS/GO] (3 seeds, threshold < 2.0cm)",
+      "updated_at": "2026-11-30T00:50:22.109734+00:00"
     }
   },
   "notes": "Populated automatically by spike/m0_reconstruct.py .. spike/m3_compose.py. Read by app/dev/SpikeGateScreen.tsx in __DEV__.",
   "schema_version": 1,
-  "updated_at": "2026-11-29T03:10:15.140191+00:00"
+  "updated_at": "2026-11-30T00:50:22.109734+00:00"
 }

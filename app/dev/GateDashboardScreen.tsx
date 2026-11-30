@@ -27,6 +27,8 @@ import {
   evaluateM1bHardGate,
   inToCm,
   fetchMeasurementsJson,
+  getM2DrapeCompletion,
+  isM2Gate,
   isSpikeDevEnabled,
   listSpikeGates,
   listSpikeJobs,
@@ -37,6 +39,7 @@ import {
   uploadSpikePhoto,
   type BeforeAfterMeasurementRow,
   type M1SubjectProgress,
+  type DrapePoseArtifact,
   type MeasurementsSummary,
   type SpikeArtifactUrls,
   type SpikeGateId,
@@ -188,6 +191,21 @@ function getJobBadge(status: SpikeJobRow['status']): { bg: string; fg: string; l
   }
 }
 
+function getPoseStatusBadge(
+  status: DrapePoseArtifact['status']
+): { bg: string; fg: string; label: string } {
+  switch (status) {
+    case 'complete':
+      return { bg: '#DCFCE7', fg: '#166534', label: 'DONE' };
+    case 'running':
+      return { bg: '#FEF3C7', fg: '#92400E', label: 'DRAPING' };
+    case 'failed':
+      return { bg: '#FEE2E2', fg: '#991B1B', label: 'FAILED' };
+    default:
+      return { bg: '#F1F5F9', fg: '#475569', label: 'PENDING' };
+  }
+}
+
 /**
  * Dev-only in-app Milestone Confirmation Surface (`M0a`–`M5`).
  *
@@ -234,6 +252,7 @@ function GateDashboardScreenInner() {
   // Result viewer state
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [meshChoice, setMeshChoice] = useState<MeshChoiceKey>('primary_glb');
+  const [selectedDrapePose, setSelectedDrapePose] = useState<string | null>(null);
   const [autoRotate, setAutoRotate] = useState(true);
   const [wireframe, setWireframe] = useState(false);
   const [fpsSample, setFpsSample] = useState<FpsSample | null>(null);
@@ -299,8 +318,30 @@ function GateDashboardScreenInner() {
     [jobs, selectedJobId]
   );
 
-  // Reset mesh selection when switching jobs — the job's primary mesh is
-  // auto-selected once availableMeshes resolves (see below).
+  // Reset mesh & drape pose selection when switching jobs
+  useEffect(() => {
+    setMeshChoice('primary_glb');
+    const firstPose =
+      selectedJob?.artifact_urls?.drape?.poses?.find(
+        (p) => p.status === 'complete' && Boolean(p.glb_url)
+      )?.pose ?? null;
+    setSelectedDrapePose(firstPose);
+  }, [selectedJob?.id]);
+
+  // Auto-select first completed drape pose as live poses finish
+  useEffect(() => {
+    const poses = selectedJob?.artifact_urls?.drape?.poses;
+    if (!poses || poses.length === 0) return;
+    const currentValid =
+      selectedDrapePose &&
+      poses.some((p) => p.pose === selectedDrapePose && Boolean(p.glb_url));
+    if (!currentValid) {
+      const firstReady = poses.find((p) => p.status === 'complete' && Boolean(p.glb_url));
+      if (firstReady) {
+        setSelectedDrapePose(firstReady.pose);
+      }
+    }
+  }, [selectedJob?.artifact_urls?.drape?.poses, selectedDrapePose]);
 
   // Fallback fetch of measurements_json if measurements_summary wasn't inlined
   useEffect(() => {
@@ -629,8 +670,42 @@ function GateDashboardScreenInner() {
     [gatesMap, latestJobByGate, session?.user?.id]
   );
 
-  // Resolve available GLB mesh URLs for the selected job (keep real slot names;
-  // mark whichever matches primary_glb with ★ instead of hiding its name).
+  const selectedDrape = selectedJob?.artifact_urls?.drape ?? null;
+  const isSelectedJobM2 = Boolean(selectedJob && isM2Gate(selectedJob.gate));
+  const selectedM2Completion = useMemo(
+    () =>
+      selectedJob
+        ? getM2DrapeCompletion(selectedJob.gate, selectedJob, gatesMap[selectedJob.gate])
+        : null,
+    [selectedJob, gatesMap]
+  );
+
+  const drapePoseMeshes = useMemo(() => {
+    const poses = selectedDrape?.poses ?? [];
+    return poses.filter((p) => Boolean(p.glb_url));
+  }, [selectedDrape?.poses]);
+
+  const activeDrapePose = useMemo(() => {
+    if (!selectedDrape?.poses?.length) return null;
+    if (selectedDrapePose) {
+      const match = selectedDrape.poses.find((p) => p.pose === selectedDrapePose);
+      if (match) return match;
+    }
+    return selectedDrape.poses.find((p) => Boolean(p.glb_url)) ?? selectedDrape.poses[0] ?? null;
+  }, [selectedDrape?.poses, selectedDrapePose]);
+
+  const contactSheetUrl = useMemo(() => {
+    const artifacts = selectedJob?.artifact_urls;
+    if (!artifacts) return null;
+    if (artifacts.drape?.contact_sheet_url) return artifacts.drape.contact_sheet_url;
+    if (artifacts.contact_sheet_url) return artifacts.contact_sheet_url;
+    const sheetOverlay = artifacts.overlays?.find((ov) =>
+      /drape|contact sheet/i.test(ov.label)
+    );
+    return sheetOverlay?.url ?? null;
+  }, [selectedJob?.artifact_urls]);
+
+  // Resolve available GLB mesh URLs for the selected job
   const availableMeshes = useMemo(() => {
     const artifacts = selectedJob?.artifact_urls;
     if (!artifacts) return [];
@@ -660,9 +735,15 @@ function GateDashboardScreenInner() {
   }, [selectedJob?.id, availableMeshes]);
 
   const activeGlbUri = useMemo(() => {
+    if (
+      (meshChoice === 'primary_glb' || meshChoice === 'drape_glb') &&
+      activeDrapePose?.glb_url
+    ) {
+      return activeDrapePose.glb_url;
+    }
     const chosen = availableMeshes.find((m) => m.key === meshChoice);
-    return chosen?.uri ?? availableMeshes[0]?.uri ?? null;
-  }, [availableMeshes, meshChoice]);
+    return chosen?.uri ?? activeDrapePose?.glb_url ?? availableMeshes[0]?.uri ?? null;
+  }, [availableMeshes, meshChoice, activeDrapePose?.glb_url]);
 
   const selectedM1bEval = useMemo(
     () =>
@@ -804,7 +885,10 @@ function GateDashboardScreenInner() {
             const m1bEval = isM1bGate
               ? evaluateM1bHardGate({ job: latestJob, gateRow })
               : null;
-            const confirmBlocked = Boolean(isM1bGate && !isConfirmed && !m1bEval?.canConfirmPass);
+            const m2State = getM2DrapeCompletion(gate.id, latestJob, gateRow);
+            const confirmBlocked =
+              Boolean(isM1bGate && !isConfirmed && !m1bEval?.canConfirmPass) ||
+              (!isConfirmed && m2State.isM2 && !m2State.canConfirmPass);
 
             return (
               <View
@@ -995,9 +1079,11 @@ function GateDashboardScreenInner() {
                         {isConfirmed
                           ? 'Confirmed ✓'
                           : confirmBlocked
-                            ? m1bEval?.hasReportedMae
-                              ? 'NO-GO (MAE ≥ 0.79in)'
-                              : 'NO-GO (Need <0.79in)'
+                            ? isM1bGate
+                              ? m1bEval?.hasReportedMae
+                                ? 'NO-GO (MAE ≥ 0.79in)'
+                                : 'NO-GO (Need <0.79in)'
+                              : `NO-GO (${m2State.completedPoses}/${m2State.totalPoses} poses)`
                             : isM1bGate
                               ? 'Confirm PASS (GO)'
                               : 'Confirm PASS'}
@@ -1394,7 +1480,7 @@ function GateDashboardScreenInner() {
             </View>
           )}
 
-          {/* PROMINENT M1b HARD GATE & ACCURACY PANEL */}
+{/* PROMINENT M1b HARD GATE & ACCURACY PANEL */}
           {selectedJob && showProminentM1Accuracy && (
             <View
               style={[
@@ -1605,10 +1691,191 @@ function GateDashboardScreenInner() {
             </View>
           )}
 
+{(isSelectedJobM2 || selectedDrape) && (
+            <View style={styles.card}>
+              <View style={styles.fpsHeader}>
+                <Text style={styles.cardTitle}>M2 Garment Drape (4 Standard Poses)</Text>
+                <View
+                  style={[
+                    styles.fpsBadge,
+                    {
+                      backgroundColor: selectedM2Completion?.allPosesComplete
+                        ? '#DCFCE7'
+                        : '#FEF3C7',
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.fpsBadgeText,
+                      {
+                        color: selectedM2Completion?.allPosesComplete ? '#166534' : '#92400E',
+                      },
+                    ]}
+                  >
+                    {selectedM2Completion
+                      ? `${selectedM2Completion.completedPoses}/${selectedM2Completion.totalPoses} POSES`
+                      : '0/4 POSES'}
+                  </Text>
+                </View>
+              </View>
+
+              {selectedDrape && (
+                <View style={styles.tagsRow}>
+                  <View style={styles.numericTag}>
+                    <Text style={styles.numericTagText}>
+                      {selectedDrape.is_stand_in
+                        ? 'Stand-in quad tee'
+                        : selectedDrape.garment_type || 'tee'}
+                    </Text>
+                  </View>
+                  {selectedDrape.body_source && (
+                    <View style={styles.numericTag}>
+                      <Text style={styles.numericTagText}>
+                        Body: {selectedDrape.body_source} Anny
+                      </Text>
+                    </View>
+                  )}
+                  {selectedDrape.elapsed_sec != null && (
+                    <View style={styles.numericTag}>
+                      <Text style={styles.numericTagText}>
+                        {selectedDrape.elapsed_sec.toFixed(1)}s
+                        {selectedDrape.estimated_cost_usd != null
+                          ? ` (~$${selectedDrape.estimated_cost_usd.toFixed(4)})`
+                          : ''}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              )}
+
+              {/* Distance-based Clipping / Floating Sanity Check Banner */}
+              {selectedDrape?.sanity_check && (
+                <View
+                  style={[
+                    styles.sanityBanner,
+                    selectedDrape.sanity_check.passed
+                      ? styles.sanityBannerPass
+                      : styles.sanityBannerWarn,
+                  ]}
+                >
+                  <View style={styles.fpsHeader}>
+                    <Text
+                      style={[
+                        styles.sanityTitle,
+                        {
+                          color: selectedDrape.sanity_check.passed ? '#166534' : '#92400E',
+                        },
+                      ]}
+                    >
+                      Clipping / Float Sanity Check:{' '}
+                      {selectedDrape.sanity_check.passed ? 'PASS' : 'WARNING'}
+                    </Text>
+                  </View>
+                  <Text style={styles.sanityMetricsText}>
+                    Clip verts: {selectedDrape.sanity_check.total_clipping_vertices} · Float verts:{' '}
+                    {selectedDrape.sanity_check.total_floating_vertices}
+                    {selectedDrape.sanity_check.min_clearance_mm != null
+                      ? ` · Min ${selectedDrape.sanity_check.min_clearance_mm.toFixed(1)}mm`
+                      : ''}
+                    {selectedDrape.sanity_check.max_p95_clearance_mm != null
+                      ? ` · P95 ${selectedDrape.sanity_check.max_p95_clearance_mm.toFixed(1)}mm`
+                      : ''}
+                  </Text>
+                  {selectedDrape.sanity_check.warnings &&
+                    selectedDrape.sanity_check.warnings.length > 0 && (
+                      <Text style={styles.sanityWarnDetail}>
+                        {selectedDrape.sanity_check.warnings.join(' | ')}
+                      </Text>
+                    )}
+                </View>
+              )}
+
+              {/* 4-Pose Contact Sheet Image */}
+              {contactSheetUrl ? (
+                <View style={styles.contactSheetWrap}>
+                  <Text style={styles.overlayLabel}>4-Pose Contact Sheet (Front · Side · Back · 3/4)</Text>
+                  <ExpoImage
+                    source={{ uri: contactSheetUrl }}
+                    style={styles.contactSheetImage}
+                    contentFit="contain"
+                    transition={200}
+                  />
+                </View>
+              ) : (
+                <Text style={styles.helperText}>
+                  4-pose contact sheet PNG will appear here once the worker finishes draping.
+                </Text>
+              )}
+
+              {/* Per-Pose Status List (tap any completed pose to inspect its .glb in 3D below) */}
+              {selectedDrape?.poses && selectedDrape.poses.length > 0 && (
+                <View style={styles.poseList}>
+                  <Text style={styles.overlayLabel}>Per-Pose Drape Status (tap to load 3D .glb)</Text>
+                  {selectedDrape.poses.map((poseItem) => {
+                    const pb = getPoseStatusBadge(poseItem.status);
+                    const isActivePose =
+                      activeDrapePose?.pose === poseItem.pose &&
+                      (meshChoice === 'primary_glb' || meshChoice === 'drape_glb');
+                    const canSelect = Boolean(poseItem.glb_url);
+                    return (
+                      <TouchableOpacity
+                        key={poseItem.pose}
+                        style={[
+                          styles.poseRow,
+                          isActivePose && styles.poseRowSelected,
+                          !canSelect && styles.poseRowDisabled,
+                        ]}
+                        disabled={!canSelect}
+                        onPress={() => {
+                          setSelectedDrapePose(poseItem.pose);
+                          setMeshChoice('drape_glb');
+                        }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.poseLabel}>
+                            {poseItem.label}
+                            {isActivePose ? ' · Viewing in 3D' : ''}
+                          </Text>
+                          {poseItem.sanity ? (
+                            <Text style={styles.poseMeta}>
+                              {poseItem.sanity.passed ? 'Sanity OK' : 'Sanity WARN'} · clip=
+                              {poseItem.sanity.clipping_vertex_count} · float=
+                              {poseItem.sanity.floating_vertex_count} · med{' '}
+                              {poseItem.sanity.median_clearance_mm.toFixed(1)}mm
+                            </Text>
+                          ) : poseItem.error ? (
+                            <Text style={styles.inlineErrorText} numberOfLines={2}>
+                              {poseItem.error}
+                            </Text>
+                          ) : (
+                            <Text style={styles.poseMeta}>
+                              {poseItem.status === 'running'
+                                ? 'Simulating cloth drape...'
+                                : 'Queued for draping'}
+                            </Text>
+                          )}
+                        </View>
+                        <View style={[styles.badge, { backgroundColor: pb.bg }]}>
+                          <Text style={[styles.badgeText, { color: pb.fg }]}>{pb.label}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          )}
+
+
           {/* 3D Interactive GLB Viewer (AvatarScene) */}
           <View style={styles.card}>
             <View style={styles.fpsHeader}>
-              <Text style={styles.cardTitle}>3D Body Viewer (expo-gl / R3F)</Text>
+              <Text style={styles.cardTitle}>
+                {isSelectedJobM2 && activeDrapePose
+                  ? `3D Drape Viewer — ${activeDrapePose.label}`
+                  : '3D Body Viewer (expo-gl / R3F)'}
+              </Text>
               <View
                 style={[
                   styles.fpsBadge,
@@ -1627,6 +1894,39 @@ function GateDashboardScreenInner() {
                 </Text>
               </View>
             </View>
+
+            {/* Per-pose draped .glb switcher for M2a/M2b */}
+            {drapePoseMeshes.length > 0 && (
+              <View style={[styles.chipWrap, { marginBottom: 10 }]}>
+                {drapePoseMeshes.map((poseItem) => {
+                  const isActive =
+                    activeGlbUri === poseItem.glb_url &&
+                    (meshChoice === 'primary_glb' || meshChoice === 'drape_glb');
+                  return (
+                    <TouchableOpacity
+                      key={poseItem.pose}
+                      style={[
+                        styles.presetChip,
+                        isActive && styles.presetChipActive,
+                      ]}
+                      onPress={() => {
+                        setSelectedDrapePose(poseItem.pose);
+                        setMeshChoice('drape_glb');
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.presetChipText,
+                          isActive && styles.presetChipTextActive,
+                        ]}
+                      >
+                        {poseItem.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
 
             {availableMeshes.length > 1 && (
               <View style={[styles.chipWrap, { marginBottom: 10 }]}>
@@ -1656,7 +1956,11 @@ function GateDashboardScreenInner() {
               <AvatarScene
                 bodyMesh={{
                   uri: activeGlbUri,
-                  label: selectedJob ? `${selectedJob.gate} (${selectedJob.subject_id})` : 'Placeholder',
+                  label: selectedJob
+                    ? isSelectedJobM2 && activeDrapePose
+                      ? `${selectedJob.gate} · ${activeDrapePose.label}`
+                      : `${selectedJob.gate} (${selectedJob.subject_id})`
+                    : 'Placeholder',
                 }}
                 garmentMeshes={[]}
                 autoRotate={autoRotate}
@@ -1766,10 +2070,15 @@ function GateDashboardScreenInner() {
           )}
 
           {/* Overlay Images Gallery (expo-image) */}
-          {remainingOverlays.length > 0 && (
+          {(() => {
+            const extraOverlays = remainingOverlays.filter(
+              (ov) => !((isSelectedJobM2 || selectedDrape) && contactSheetUrl && ov.url === contactSheetUrl)
+            );
+            if (extraOverlays.length === 0) return null;
+            return (
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>Diagnostic Overlay Renders</Text>
-                {remainingOverlays.map((ov, idx) => (
+                {extraOverlays.map((ov, idx) => (
                   <View key={`${ov.url}-${idx}`} style={styles.overlayItem}>
                     <Text style={styles.overlayLabel}>{ov.label}</Text>
                     <ExpoImage
@@ -1781,13 +2090,16 @@ function GateDashboardScreenInner() {
                   </View>
                 ))}
               </View>
-            )}
+            );
+          })()}
 
           {/* Direct In-App Confirmation Bar */}
           {selectedJob && (() => {
             const isM1b = selectedJob.gate === 'M1b';
             const isAlreadyConfirmed = gatesMap[selectedJob.gate]?.status === 'confirmed';
-            const blockConfirm = isM1b && !selectedM1bEval.canConfirmPass;
+            const blockConfirm =
+              (isM1b && !selectedM1bEval.canConfirmPass) ||
+              Boolean(selectedM2Completion?.isM2 && !selectedM2Completion.canConfirmPass);
             return (
               <View style={styles.card}>
                 <View style={styles.fpsHeader}>
@@ -2448,10 +2760,96 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
   },
+  confirmPassDisabledBtn: {
+    backgroundColor: '#94A3B8',
+    opacity: 0.7,
+  },
   confirmPassLargeText: {
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '800',
+  },
+  m2GateBlockText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#B45309',
+    marginTop: 6,
+  },
+  m2GateWarnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#92400E',
+    marginTop: 6,
+  },
+  sanityBanner: {
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  sanityBannerPass: {
+    backgroundColor: '#F0FDF4',
+    borderColor: '#86EFAC',
+  },
+  sanityBannerWarn: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FCD34D',
+  },
+  sanityTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  sanityMetricsText: {
+    fontSize: 12,
+    color: '#334155',
+    marginTop: 2,
+  },
+  sanityWarnDetail: {
+    fontSize: 11,
+    color: '#92400E',
+    marginTop: 4,
+  },
+  contactSheetWrap: {
+    marginTop: 12,
+  },
+  contactSheetImage: {
+    width: '100%',
+    height: 310,
+    borderRadius: 10,
+    backgroundColor: '#111318',
+  },
+  poseList: {
+    marginTop: 12,
+    gap: 6,
+  },
+  poseRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  poseRowSelected: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#2563EB',
+  },
+  poseRowDisabled: {
+    opacity: 0.65,
+  },
+  poseLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  poseMeta: {
+    fontSize: 11,
+    color: '#475569',
+    marginTop: 2,
   },
   confirmFailBtn: {
     backgroundColor: '#FEE2E2',

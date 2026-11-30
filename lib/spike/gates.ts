@@ -1,4 +1,5 @@
 import type {
+  DrapeSummary,
   GoNoGoState,
   MeasurementsSummary,
   SpikeGateId,
@@ -31,7 +32,73 @@ export const DEFAULT_SUBJECT_PRESETS = [
   'public_test',
   ...M1_TEST_SUBJECTS,
 ] as const;
+export const M2_REQUIRED_POSE_COUNT = 4;
 
+export interface M2DrapeCompletionState {
+  isM2: boolean;
+  completedPoses: number;
+  totalPoses: number;
+  allPosesComplete: boolean;
+  canConfirmPass: boolean;
+  drape: DrapeSummary | null;
+  reason: string | null;
+}
+
+export function isM2Gate(gate: SpikeGateId): boolean {
+  return gate === 'M2a' || gate === 'M2b';
+}
+
+/**
+ * Evaluate whether an M2a/M2b garment drape gate is eligible for Confirm PASS.
+ * Confirm PASS is enabled ONLY when all 4 standard poses complete.
+ */
+export function getM2DrapeCompletion(
+  gate: SpikeGateId,
+  job?: SpikeJobRow | null,
+  gateRow?: SpikeGateRow | null
+): M2DrapeCompletionState {
+  const isM2 = isM2Gate(gate);
+  const drape = job?.artifact_urls?.drape ?? gateRow?.artifact_urls?.drape ?? null;
+
+  if (!isM2) {
+    return {
+      isM2: false,
+      completedPoses: 0,
+      totalPoses: 0,
+      allPosesComplete: true,
+      canConfirmPass: true,
+      drape,
+      reason: null,
+    };
+  }
+
+  const totalPoses = Math.max(M2_REQUIRED_POSE_COUNT, drape?.total_poses ?? M2_REQUIRED_POSE_COUNT);
+  const completedPoses = Array.isArray(drape?.poses)
+    ? drape.poses.filter((p) => p.status === 'complete').length
+    : (drape?.completed_poses ?? 0);
+
+  const allPosesComplete =
+    Boolean(drape) &&
+    completedPoses >= M2_REQUIRED_POSE_COUNT &&
+    drape?.all_poses_complete !== false;
+
+  const canConfirmPass = allPosesComplete;
+  const reason = canConfirmPass
+    ? null
+    : drape
+      ? `All 4 poses must complete before confirming PASS (${completedPoses}/${totalPoses} complete).`
+      : 'Run M2 garment drape across all 4 standard poses before confirming PASS.';
+
+  return {
+    isM2: true,
+    completedPoses,
+    totalPoses,
+    allPosesComplete,
+    canConfirmPass,
+    drape,
+    reason,
+  };
+}
 export interface GateDefinition {
   id: SpikeGateId;
   group: 'M0' | 'M1' | 'M2' | 'M3' | 'M4' | 'M5';

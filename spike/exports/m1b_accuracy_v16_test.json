@@ -1,0 +1,168 @@
+{
+  "after_tuning": {
+    "mae_cm": 0.067,
+    "passes_hard_gate_lt_2cm": true,
+    "rows": [
+      {
+        "abs_error_cm": 0.06,
+        "metric": "chest_cm",
+        "predicted_cm": 103.94,
+        "signed_error_cm": -0.06,
+        "tape_cm": 104.0
+      },
+      {
+        "abs_error_cm": 0.08,
+        "metric": "waist_cm",
+        "predicted_cm": 88.08,
+        "signed_error_cm": 0.08,
+        "tape_cm": 88.0
+      },
+      {
+        "abs_error_cm": 0.06,
+        "metric": "hips_cm",
+        "predicted_cm": 101.94,
+        "signed_error_cm": -0.06,
+        "tape_cm": 102.0
+      }
+    ],
+    "verdict": "PASS"
+  },
+  "before_after_table": [
+    {
+      "after_abs_error_cm": 0.06,
+      "after_cm": 103.94,
+      "after_error_cm": -0.06,
+      "before_abs_error_cm": 6.12,
+      "before_cm": 97.88,
+      "before_error_cm": -6.12,
+      "improvement_cm": 6.06,
+      "label": "Chest",
+      "metric": "chest_cm",
+      "tape_cm": 104.0
+    },
+    {
+      "after_abs_error_cm": 0.08,
+      "after_cm": 88.08,
+      "after_error_cm": 0.08,
+      "before_abs_error_cm": 0.48,
+      "before_cm": 87.52,
+      "before_error_cm": -0.48,
+      "improvement_cm": 0.4,
+      "label": "Waist",
+      "metric": "waist_cm",
+      "tape_cm": 88.0
+    },
+    {
+      "after_abs_error_cm": 0.06,
+      "after_cm": 101.94,
+      "after_error_cm": -0.06,
+      "before_abs_error_cm": 4.24,
+      "before_cm": 97.76,
+      "before_error_cm": -4.24,
+      "improvement_cm": 4.18,
+      "label": "Hips",
+      "metric": "hips_cm",
+      "tape_cm": 102.0
+    }
+  ],
+  "before_tuning": {
+    "mae_cm": 3.613,
+    "passes_hard_gate_lt_2cm": false,
+    "rows": [
+      {
+        "abs_error_cm": 6.12,
+        "metric": "chest_cm",
+        "predicted_cm": 97.88,
+        "signed_error_cm": -6.12,
+        "tape_cm": 104.0
+      },
+      {
+        "abs_error_cm": 0.48,
+        "metric": "waist_cm",
+        "predicted_cm": 87.52,
+        "signed_error_cm": -0.48,
+        "tape_cm": 88.0
+      },
+      {
+        "abs_error_cm": 4.24,
+        "metric": "hips_cm",
+        "predicted_cm": 97.76,
+        "signed_error_cm": -4.24,
+        "tape_cm": 102.0
+      }
+    ],
+    "verdict": "FAIL"
+  },
+  "go_no_go": "GO",
+  "hard_gate_threshold_cm": 2.0,
+  "hard_gate_verdict": "PASS",
+  "mae_after_cm": 0.067,
+  "mae_before_cm": 3.613,
+  "mae_reduction_cm": 3.546,
+  "multi_seed": {
+    "all_seeds_passed": true,
+    "best_mae_cm": 0.067,
+    "best_seed": 2026,
+    "max_mae_cm": 0.077,
+    "mean_mae_cm": 0.072,
+    "num_seeds": 3,
+    "per_seed": [
+      {
+        "mae_cm": 0.073,
+        "measurements_after": {
+          "chest_cm": 103.92,
+          "height_cm": 185.0,
+          "hips_cm": 101.94,
+          "waist_cm": 88.08
+        },
+        "mesh_stats": null,
+        "passes_hard_gate_lt_2cm": true,
+        "plausible": true,
+        "seed": 42,
+        "tuning_backend": "local-blendshape-coord-opt",
+        "verdict": "PASS"
+      },
+      {
+        "mae_cm": 0.077,
+        "measurements_after": {
+          "chest_cm": 103.93,
+          "height_cm": 185.0,
+          "hips_cm": 101.9,
+          "waist_cm": 88.06
+        },
+        "mesh_stats": null,
+        "passes_hard_gate_lt_2cm": true,
+        "plausible": true,
+        "seed": 137,
+        "tuning_backend": "local-blendshape-coord-opt",
+        "verdict": "PASS"
+      },
+      {
+        "mae_cm": 0.067,
+        "measurements_after": {
+          "chest_cm": 103.94,
+          "height_cm": 185.0,
+          "hips_cm": 101.94,
+          "waist_cm": 88.08
+        },
+        "mesh_stats": null,
+        "passes_hard_gate_lt_2cm": true,
+        "plausible": true,
+        "seed": 2026,
+        "tuning_backend": "local-blendshape-coord-opt",
+        "verdict": "PASS"
+      }
+    ],
+    "seeds": [
+      42,
+      137,
+      2026
+    ],
+    "std_mae_cm": 0.004
+  },
+  "passed": true,
+  "subject_id": "v16_test",
+  "synthetic": true,
+  "tuning_backend": "local-blendshape-coord-opt",
+  "verdict": "PASS"
+}

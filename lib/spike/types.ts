@@ -138,6 +138,67 @@ export interface TimingsSummary {
   }>;
 }
 
+export interface DrapePoseSanity {
+  passed: boolean;
+  has_clipping: boolean;
+  has_floating: boolean;
+  clipping_vertex_count: number;
+  clipping_ratio?: number;
+  floating_vertex_count: number;
+  floating_ratio?: number;
+  min_clearance_mm: number;
+  median_clearance_mm: number;
+  p95_clearance_mm?: number;
+  max_clearance_mm?: number;
+  clip_threshold_mm?: number;
+  float_threshold_mm?: number;
+  warnings?: string[];
+}
+
+export type DrapePoseStatus = 'pending' | 'running' | 'complete' | 'failed';
+
+export interface DrapePoseArtifact {
+  pose: string;
+  label: string;
+  status: DrapePoseStatus;
+  glb_url?: string | null;
+  elapsed_sec?: number;
+  error?: string | null;
+  sanity?: DrapePoseSanity | null;
+}
+
+export interface DrapeSanitySummary {
+  passed: boolean;
+  clipping_poses: number;
+  floating_poses: number;
+  total_clipping_vertices: number;
+  total_floating_vertices: number;
+  min_clearance_mm?: number | null;
+  max_p95_clearance_mm?: number | null;
+  clip_threshold_mm?: number;
+  float_threshold_mm?: number;
+  warnings?: string[];
+}
+
+export interface DrapeSummary {
+  gate?: string;
+  garment_type?: string;
+  garment_source?: string;
+  is_stand_in?: boolean;
+  body_source?: 'tuned' | 'untuned' | string;
+  engine?: string;
+  contact_sheet_url?: string | null;
+  metrics_json_url?: string | null;
+  total_poses: number;
+  completed_poses: number;
+  all_poses_complete: boolean;
+  elapsed_sec?: number;
+  estimated_cost_usd?: number;
+  within_budget?: boolean;
+  sanity_check?: DrapeSanitySummary | null;
+  poses: DrapePoseArtifact[];
+}
+
 export interface SpikeArtifactUrls {
   primary_glb?: string | null;
   mhr_glb?: string | null;
@@ -145,6 +206,7 @@ export interface SpikeArtifactUrls {
   tuned_glb?: string | null;
   drape_glb?: string | null;
   dressed_glb?: string | null;
+  contact_sheet_url?: string | null;
   thumbnail_url?: string | null;
   tuning_overlay_png?: string | null;
   mae_table_png?: string | null;
@@ -157,6 +219,7 @@ export interface SpikeArtifactUrls {
   hard_gate_verdict?: HardGateVerdict | null;
   go_no_go?: GoNoGoState | null;
   determinism?: DeterminismSummary | null;
+  drape?: DrapeSummary | null;
   timings?: TimingsSummary | null;
 }
 
