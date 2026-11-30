@@ -36,6 +36,13 @@ from common import (
     set_deterministic,
     update_exports_manifest,
 )
+# v15: rest-frame machinery from the M0b fit (proven 24-rotation detection +
+# plausibility gate + chamfer) reused by the autograd tuning path.
+from m0_mhr_to_anny import (  # noqa: E402
+    _axis_aligned_rotations,
+    _mesh_plausibility,
+    chamfer_distance_torch,
+)
 
 # Relative vertical landmark levels (fraction of total height, Y-up) for
 # fallback cross-sectional extraction when clad-body is unavailable locally.
@@ -440,6 +447,50 @@ def tune_anny_to_measurements(
             )
             pose_eye = torch.eye(4, device=device)[None, None].repeat(1, model.bone_count, 1, 1)
 
+            # v15: REST-FRAME FIX. Anny's Blender rest pose is NOT Y-up (the
+            # M0b lesson: the neutral base lies along Z — h~0.46m on Y). The
+            # M0b fit auto-detects the rest rotation before anything; the v14
+            # tuner did NOT, so it read the body's DEPTH as "height", the
+            # height loss stretched the wrong axis toward the target (M1b
+            # 2026-11-29: tuned heights hit the 0.50m floor clamp, seeds
+            # diverged 9-55cm MAE), and the returned raw-frame mesh measured
+            # as garbage. Fix: detect the rotation ONCE on the first forward
+            # pass (plausibility-gated 24-rotation sweep, best-aligned to the
+            # known-Y-up input Anny mesh by chamfer), then rotate EVERY
+            # forward pass into Y-up + floor-pin before computing losses.
+            base_R = None
+
+            def _yup_frame(v_raw: "torch.Tensor") -> "torch.Tensor":
+                """Rotate the raw rest-frame forward pass into pipeline Y-up + floor-pin."""
+                nonlocal base_R
+                if base_R is None:
+                    st = _mesh_plausibility(v_raw.detach())
+                    if st["plausible"]:
+                        base_R = torch.eye(3, device=device, dtype=v_raw.dtype)
+                    else:
+                        best = None
+                        for R in _axis_aligned_rotations(device):
+                            rv = (v_raw @ R.transpose(0, 1)).detach()
+                            st = _mesh_plausibility(rv)
+                            if not st["plausible"]:
+                                continue
+                            rv = rv - rv.mean(dim=0, keepdim=True)
+                            rv[:, 1] -= rv[:, 1].min()
+                            cd = float(chamfer_distance_torch(rv, ref_verts_t))
+                            if best is None or cd < best[0]:
+                                best = (cd, R)
+                        base_R = best[1] if best is not None else torch.eye(3, device=device, dtype=v_raw.dtype)
+                v = v_raw @ base_R.transpose(0, 1)
+                v = v - v.mean(dim=0, keepdim=True)
+                v = v - v[:, 1].min() * torch.tensor([0.0, 1.0, 0.0], device=device, dtype=v.dtype)
+                return v
+
+            ref_verts_t = torch.tensor(
+                np.asarray(anny_vertices, dtype=np.float32), device=device
+            )
+            ref_verts_t = ref_verts_t - ref_verts_t.mean(dim=0, keepdim=True)
+            ref_verts_t[:, 1] -= ref_verts_t[:, 1].min()
+
             opt_params = [pheno_logits] + ([local_param] if local_param is not None else [])
             opt = torch.optim.Adam(opt_params, lr=0.04)
             best_verts = anny_vertices
@@ -457,7 +508,7 @@ def tune_anny_to_measurements(
                     phenotype_kwargs=pheno_kwargs,
                     local_changes_kwargs=local_kwargs,
                 )
-                verts_t = out["vertices"].squeeze(0)
+                verts_t = _yup_frame(out["vertices"].squeeze(0))
                 y_min = verts_t[:, 1].min()
                 y_span = (verts_t[:, 1].max() - y_min).clamp(min=0.5)
 
@@ -614,24 +665,49 @@ def tune_anny_multi_seed(
         after_eval = compute_mae_table(after["measurements"], targets)
         mae_cm = float(after_eval["mae_cm"])
         passed = bool(after_eval["passes_hard_gate_lt_2cm"])
+        # v15: per-seed human-plausibility gate — a contorted body can never
+        # win the selection, even if its measured MAE looks small (measuring
+        # a collapsed mesh is meaningless — see the 0.50m-floor-clamp incident
+        # of 2026-11-29). Applied on the autograd backend; the local fallback
+        # deformation is inherently sane, and the gate must never mask
+        # results when torch is unavailable.
+        plausible = True
+        tuned_stats = None
+        if tuned.get("tuning_backend") == "anny-autograd-adam":
+            try:
+                import torch as _torch
+
+                tuned_stats = _mesh_plausibility(
+                    _torch.from_numpy(np.asarray(tuned["vertices"], dtype=np.float32))
+                )
+                plausible = bool(tuned_stats["plausible"])
+            except Exception:
+                tuned_stats = None
+                plausible = True
         candidates.append({
             "seed": seed,
             "tuned": tuned,
             "after": after,
             "after_eval": after_eval,
             "mae_cm": mae_cm,
+            "plausible": plausible,
         })
         per_seed_records.append({
             "seed": seed,
             "mae_cm": round(mae_cm, 3),
             "passes_hard_gate_lt_2cm": passed,
+            "plausible": plausible,
+            "mesh_stats": tuned_stats,
             "verdict": "PASS" if passed else "FAIL",
             "measurements_after": after["measurements"],
             "tuning_backend": tuned["tuning_backend"],
         })
 
-    # Select lowest MAE deterministically (tie-break by seed list order)
-    best = min(candidates, key=lambda c: c["mae_cm"])
+    # Select lowest MAE deterministically (tie-break by seed list order).
+    # v15: implausible seeds are disqualified first; if every seed produced a
+    # contorted body, fall back to the raw best (verdict will FAIL honestly).
+    eligible = [c for c in candidates if c["plausible"]] or candidates
+    best = min(eligible, key=lambda c: c["mae_cm"])
     maes = [c["mae_cm"] for c in candidates]
     all_passed = all(c["after_eval"]["passes_hard_gate_lt_2cm"] for c in candidates)
 
@@ -856,7 +932,7 @@ def run_measurements_and_tuning(
     resolved_seeds = _resolve_tuning_seeds(seeds) if has_targets else []
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "algo_version": "m0c_v14_2",
+        "algo_version": "m0c_v15",
         # Content hash: Anny mesh is overwritten in place upstream
         "anny_npz": sha256_file(anny_npz),
         "targets": targets,
