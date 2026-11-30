@@ -61,6 +61,7 @@ from common import (  # noqa: E402
     atomic_write_json,
     ensure_drive_cache,
     export_glb,
+    ensure_upright_y_up,
     hash_inputs,
     render_mesh_panels,
     sha256_file,
@@ -1344,6 +1345,9 @@ def run_drape(
 
     body_data = np.load(resolved_body_npz)
     base_body_verts = np.asarray(body_data["vertices"], dtype=np.float32)
+    # v16 (Neon H0) upright guard: pre-v16 legacy meshes on Drive are
+    # UPSIDE-DOWN; drape placement assumes head-up Y-up. Idempotent.
+    base_body_verts, _ = ensure_upright_y_up(base_body_verts)
     body_faces = np.asarray(body_data["faces"], dtype=np.int32)
     spec = GARMENT_SPECS.get(garment_type, GARMENT_SPECS["tee"])
 
