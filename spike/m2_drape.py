@@ -2339,15 +2339,36 @@ def render_drape_contact_sheet(
     out_path: Path,
     suptitle: str = "",
     dpi: int = 120,
+    renderer: str = "studio",
+    backend: str = "auto",
+    ssaa: int = 2,
+    theme: str = "light",
 ) -> Path:
     """Render a deterministic 4-pose contact sheet PNG (2x2 grid for 4 poses).
 
-    Uses matplotlib Agg backend (matching `common.render_mesh_panels`) when
-    available, with a deterministic pure-PIL orthographic fallback when
-    matplotlib is absent in bare local test environments.
+    M-R1: Routes through `render_studio.render_studio_panels` by default for
+    full-resolution Z-buffered smooth PBR studio rendering, keeping matplotlib
+    and pure-PIL fallbacks for legacy/explicit `renderer="matplotlib"` calls.
     """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if renderer == "studio" and not any(bool(p.get("rings")) for p in panels):
+        try:
+            from render_studio import render_studio_panels
+
+            ncols = 2 if len(panels) == 4 else max(1, len(panels))
+            return render_studio_panels(
+                panels=panels,
+                out_path=out_path,
+                suptitle=suptitle,
+                backend=backend,
+                ssaa=ssaa,
+                theme=theme,
+                ncols=ncols,
+            )
+        except ImportError:
+            pass
 
     try:
         import matplotlib
@@ -2680,8 +2701,8 @@ def run_drape(
                         f"med={sanity['median_clearance_mm']:.1f}mm)"
                     ),
                     "meshes": [
-                        {"vertices": posed_body, "faces": body_faces, "color": "#D6BFA9", "alpha": 1.0},
-                        {"vertices": draped_verts, "faces": g_faces, "color": spec["color_hex"], "alpha": 0.96},
+                        {"name": "anny_body", "vertices": posed_body, "faces": body_faces, "color": "#D6BFA9", "alpha": 1.0},
+                        {"name": f"draped_{garment_type}", "vertices": draped_verts, "faces": g_faces, "color": spec["color_hex"], "alpha": 0.96},
                     ],
                     "azim": cam_azim,
                     "elev": float(POSE_SPECS.get(pose_name, {}).get("elev", 8.0)),

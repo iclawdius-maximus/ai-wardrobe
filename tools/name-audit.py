@@ -13,11 +13,19 @@ Usage: venv-python tools/name-audit.py  -> exit 1 if any issues found.
 """
 import ast, builtins, sys, os
 
-MODULES = ["m0_mhr_to_anny.py", "m0_measurements.py", "m2_drape.py", "m3_compose.py"]
+MODULES = [
+    "common.py",
+    "render_studio.py",
+    "m0_mhr_to_anny.py",
+    "m0_measurements.py",
+    "m2_drape.py",
+    "m3_compose.py",
+]
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Names available without local binding: builtins + imported/typing names used in this codebase
+# Names available without local binding: builtins + module dunders + imported/typing names used in this codebase
 SAFE = set(dir(builtins)) | {
+    "__file__", "__name__", "__package__", "__doc__",
     "torch", "np", "F", "Optional", "Dict", "List", "Tuple", "Any", "Sequence",
     "Path", "Iterable", "deque", "time", "json", "os", "re", "math",
 }

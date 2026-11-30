@@ -35,11 +35,16 @@ export interface FpsSample {
   meetsM4bTarget: boolean;
 }
 
+export type StudioTheme = 'light' | 'dark';
+
 export interface AvatarSceneProps {
   bodyMesh?: AvatarMeshSource | null;
   garmentMeshes?: GarmentLayerMesh[];
   autoRotate?: boolean;
   wireframe?: boolean;
+  /** Editorial Light Studio ('light', #E8EAEF) default with Dark Studio ('dark', #181B22) toggle. */
+  studioTheme?: StudioTheme;
+  onStudioThemeChange?: (theme: StudioTheme) => void;
   backgroundColor?: string;
   onFpsUpdate?: (sample: FpsSample) => void;
   onLoadError?: (errorMessage: string) => void;

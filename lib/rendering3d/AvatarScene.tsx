@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   PanResponder,
+  PixelRatio,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -15,7 +16,19 @@ import {
   disposeObject3D,
   loadGltfFromUri,
 } from './gltfLoader';
-import type { AvatarMeshSource, AvatarSceneProps, FpsSample, GarmentLayerMesh } from './types';
+import {
+  inferMaterialRole,
+  setObjectWireframe,
+  upgradeLoadedMaterials,
+} from './materials';
+import StudioLighting, { STUDIO_THEME_COLORS } from './StudioLighting';
+import type {
+  AvatarMeshSource,
+  AvatarSceneProps,
+  FpsSample,
+  GarmentLayerMesh,
+  StudioTheme,
+} from './types';
 
 interface RotationRef {
   rotY: number;
@@ -99,11 +112,14 @@ function BodyMeshNode({
   onLoadingChange?: (loading: boolean) => void;
 }) {
   const [loadedGroup, setLoadedGroup] = useState<THREE.Group | null>(null);
+  const wireframeRef = useRef(wireframe);
+  wireframeRef.current = wireframe;
 
-  const fallbackGroup = useMemo(
-    () => createPlaceholderAnnyBodyGroup(source?.color, wireframe),
-    [source?.color, wireframe]
-  );
+  const fallbackGroup = useMemo(() => {
+    const grp = createPlaceholderAnnyBodyGroup(source?.color, wireframe);
+    upgradeLoadedMaterials(grp, wireframe, 'skin');
+    return grp;
+  }, [source?.color, wireframe]);
 
   useEffect(() => {
     return () => disposeObject3D(fallbackGroup);
@@ -124,17 +140,8 @@ function BodyMeshNode({
           disposeObject3D(group);
           return;
         }
-        group.traverse((child) => {
-          const mesh = child as THREE.Mesh;
-          if (mesh.isMesh && mesh.material) {
-            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-            mats.forEach((m) => {
-              if ('wireframe' in m) {
-                (m as THREE.MeshStandardMaterial).wireframe = wireframe;
-              }
-            });
-          }
-        });
+        // Upgrade loaded GLB meshes to calibrated studio PBR materials (unchanged control geometry)
+        upgradeLoadedMaterials(group, wireframeRef.current, 'skin');
         setLoadedGroup((prev) => {
           disposeObject3D(prev);
           return group;
@@ -154,7 +161,11 @@ function BodyMeshNode({
     return () => {
       cancelled = true;
     };
-  }, [source?.uri, wireframe, onError, onLoadingChange]);
+  }, [source?.uri, onError, onLoadingChange]);
+
+  useEffect(() => {
+    setObjectWireframe(loadedGroup, wireframe);
+  }, [loadedGroup, wireframe]);
 
   useEffect(() => {
     return () => disposeObject3D(loadedGroup);
@@ -173,11 +184,19 @@ function GarmentMeshNode({
   onError?: (msg: string) => void;
 }) {
   const [loadedGroup, setLoadedGroup] = useState<THREE.Group | null>(null);
+  const wireframeRef = useRef(wireframe);
+  wireframeRef.current = wireframe;
 
-  const fallbackGroup = useMemo(
-    () => createPlaceholderGarmentGroup(garment, wireframe),
-    [garment, wireframe]
+  const garmentRole = useMemo(
+    () => inferMaterialRole(`${garment.category} ${garment.name}`, 'garment'),
+    [garment.category, garment.name]
   );
+
+  const fallbackGroup = useMemo(() => {
+    const grp = createPlaceholderGarmentGroup(garment, wireframe);
+    upgradeLoadedMaterials(grp, wireframe, garmentRole);
+    return grp;
+  }, [garment, wireframe, garmentRole]);
 
   useEffect(() => {
     return () => disposeObject3D(fallbackGroup);
@@ -196,18 +215,11 @@ function GarmentMeshNode({
           disposeObject3D(group);
           return;
         }
+        upgradeLoadedMaterials(group, wireframeRef.current, garmentRole);
         group.traverse((child) => {
           const mesh = child as THREE.Mesh;
           if (mesh.isMesh) {
             mesh.renderOrder = garment.layerOrder;
-            if (mesh.material) {
-              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-              mats.forEach((m) => {
-                if ('wireframe' in m) {
-                  (m as THREE.MeshStandardMaterial).wireframe = wireframe;
-                }
-              });
-            }
           }
         });
         setLoadedGroup((prev) => {
@@ -226,7 +238,11 @@ function GarmentMeshNode({
     return () => {
       cancelled = true;
     };
-  }, [garment.uri, garment.layerOrder, garment.name, wireframe, onError]);
+  }, [garment.uri, garment.layerOrder, garment.name, garmentRole, onError]);
+
+  useEffect(() => {
+    setObjectWireframe(loadedGroup, wireframe);
+  }, [loadedGroup, wireframe]);
 
   useEffect(() => {
     return () => disposeObject3D(loadedGroup);
@@ -247,15 +263,34 @@ export default function AvatarScene({
   garmentMeshes = [],
   autoRotate = false,
   wireframe = false,
-  backgroundColor = '#111318',
+  studioTheme,
+  onStudioThemeChange,
+  backgroundColor,
   onFpsUpdate,
   onLoadError,
   style,
 }: AvatarSceneProps) {
   const [loadingMesh, setLoadingMesh] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [internalTheme, setInternalTheme] = useState<StudioTheme>(studioTheme ?? 'light');
   const rotationRef = useRef<RotationRef>({ rotY: 0, rotX: 0.08, zoom: 2.7 });
   const dragStartRef = useRef<{ rotY: number; rotX: number }>({ rotY: 0, rotX: 0.08 });
+
+  useEffect(() => {
+    if (studioTheme !== undefined) {
+      setInternalTheme(studioTheme);
+    }
+  }, [studioTheme]);
+
+  const activeTheme: StudioTheme = studioTheme ?? internalTheme;
+  const resolvedBg = backgroundColor ?? STUDIO_THEME_COLORS[activeTheme].background;
+  const isLightTheme = activeTheme === 'light';
+
+  const toggleStudioTheme = () => {
+    const next: StudioTheme = activeTheme === 'light' ? 'dark' : 'light';
+    setInternalTheme(next);
+    onStudioThemeChange?.(next);
+  };
 
   // Deterministic inner-to-outer garment layer ordering (mirrors spike/m3_compose.py)
   const orderedGarments = useMemo(
@@ -313,13 +348,25 @@ export default function AvatarScene({
   };
 
   return (
-    <View style={[styles.container, { backgroundColor }, style]}>
+    <View style={[styles.container, { backgroundColor: resolvedBg }, style]}>
       <View style={styles.canvasWrap} {...panResponder.panHandlers}>
-        <Canvas camera={{ position: [0, 0.1, 2.7], fov: 42 }}>
-          <color attach="background" args={[backgroundColor]} />
-          <ambientLight intensity={0.7} />
-          <directionalLight position={[2.5, 4.0, 3.0]} intensity={1.1} />
-          <directionalLight position={[-2.5, 1.5, -2.5]} intensity={0.45} />
+        <Canvas
+          shadows
+          camera={{ position: [0, 0.1, 2.7], fov: 42 }}
+          gl={{
+            antialias: true,
+            toneMapping: THREE.ACESFilmicToneMapping,
+            toneMappingExposure: 1.05,
+            outputColorSpace: THREE.SRGBColorSpace,
+          }}
+          onCreated={({ setDpr }) => {
+            // Clamp native DPR to [1, 2] to keep fill-rate >= 28fps on 3x Retina devices
+            const clampedDpr = Math.max(1, Math.min(2, PixelRatio.get()));
+            setDpr(clampedDpr);
+          }}
+        >
+          <color attach="background" args={[resolvedBg]} />
+          <StudioLighting theme={activeTheme} />
 
           <TurntableRig
             rotationRef={rotationRef}
@@ -341,12 +388,6 @@ export default function AvatarScene({
               />
             ))}
           </TurntableRig>
-
-          {/* Ground reference disc */}
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.89, 0]}>
-            <circleGeometry args={[0.75, 32]} />
-            <meshStandardMaterial color="#1f2430" roughness={0.9} />
-          </mesh>
         </Canvas>
       </View>
 
@@ -369,22 +410,46 @@ export default function AvatarScene({
       )}
 
       <View style={styles.controlsRow}>
-        <Text style={styles.hintText}>Drag to rotate</Text>
+        <Text style={[styles.hintText, isLightTheme && styles.hintTextLight]}>Drag to rotate</Text>
         <View style={styles.controlButtons}>
-          <TouchableOpacity style={styles.ctrlBtn} onPress={() => adjustZoom(-0.35)}>
-            <Text style={styles.ctrlBtnText}>+</Text>
+          <TouchableOpacity
+            style={[styles.ctrlBtn, isLightTheme && styles.ctrlBtnLight]}
+            onPress={toggleStudioTheme}
+            accessibilityLabel="Toggle studio backdrop theme"
+          >
+            <Text style={[styles.ctrlBtnText, isLightTheme && styles.ctrlBtnTextLight]}>
+              {isLightTheme ? 'Dark' : 'Light'}
+            </Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.ctrlBtn} onPress={() => adjustZoom(0.35)}>
-            <Text style={styles.ctrlBtnText}>−</Text>
+          <TouchableOpacity
+            style={[styles.ctrlBtn, isLightTheme && styles.ctrlBtnLight]}
+            onPress={() => adjustZoom(-0.35)}
+          >
+            <Text style={[styles.ctrlBtnText, isLightTheme && styles.ctrlBtnTextLight]}>+</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.ctrlBtn} onPress={resetCamera}>
-            <Text style={styles.ctrlBtnText}>Reset</Text>
+          <TouchableOpacity
+            style={[styles.ctrlBtn, isLightTheme && styles.ctrlBtnLight]}
+            onPress={() => adjustZoom(0.35)}
+          >
+            <Text style={[styles.ctrlBtnText, isLightTheme && styles.ctrlBtnTextLight]}>−</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.ctrlBtn} onPress={flipVertical}>
-            <Text style={styles.ctrlBtnText}>Flip</Text>
+          <TouchableOpacity
+            style={[styles.ctrlBtn, isLightTheme && styles.ctrlBtnLight]}
+            onPress={resetCamera}
+          >
+            <Text style={[styles.ctrlBtnText, isLightTheme && styles.ctrlBtnTextLight]}>Reset</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.ctrlBtn} onPress={yawQuarter}>
-            <Text style={styles.ctrlBtnText}>Yaw</Text>
+          <TouchableOpacity
+            style={[styles.ctrlBtn, isLightTheme && styles.ctrlBtnLight]}
+            onPress={flipVertical}
+          >
+            <Text style={[styles.ctrlBtnText, isLightTheme && styles.ctrlBtnTextLight]}>Flip</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.ctrlBtn, isLightTheme && styles.ctrlBtnLight]}
+            onPress={yawQuarter}
+          >
+            <Text style={[styles.ctrlBtnText, isLightTheme && styles.ctrlBtnTextLight]}>Yaw</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -456,21 +521,31 @@ const styles = StyleSheet.create({
     color: '#9CA3AF',
     fontSize: 12,
   },
+  hintTextLight: {
+    color: '#4B5563',
+  },
   controlButtons: {
     flexDirection: 'row',
-    gap: 6,
+    gap: 5,
   },
   ctrlBtn: {
     backgroundColor: 'rgba(31, 36, 48, 0.85)',
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 6,
     borderWidth: 1,
     borderColor: '#374151',
   },
+  ctrlBtnLight: {
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    borderColor: '#CBD2DF',
+  },
   ctrlBtnText: {
     color: '#F9FAFB',
     fontSize: 12,
     fontWeight: '600',
+  },
+  ctrlBtnTextLight: {
+    color: '#1F2937',
   },
 });

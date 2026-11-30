@@ -39,6 +39,7 @@ from common import (
     sha256_file,
     update_exports_manifest,
 )
+from render_studio import render_studio_panels
 from m2_drape import (  # v19 (Neon M3a): body-tailored builders + exact QA
     GARMENT_BUILDER_VERSION,
     GARMENT_SPECS,
@@ -346,7 +347,7 @@ def _compose_and_render_once(
         ("anny_body", body_verts, body_faces, (206, 178, 156, 255))
     ]
     render_specs: List[Dict[str, Any]] = [
-        {"vertices": body_verts, "faces": body_faces, "color": "#D6BFA9", "alpha": 1.0}
+        {"name": "anny_body", "vertices": body_verts, "faces": body_faces, "color": "#D6BFA9", "alpha": 1.0}
     ]
     layer_qa: Dict[str, Any] = {}
 
@@ -364,6 +365,7 @@ def _compose_and_render_once(
         spec = GARMENT_SPECS[garment_type]
         scene_meshes.append((f"layer_{rank}_{garment_type}", g_verts, g_faces, spec["rgba"]))
         render_specs.append({
+            "name": f"layer_{rank}_{garment_type}",
             "vertices": g_verts,
             "faces": g_faces,
             "color": spec["color_hex"],
@@ -372,14 +374,17 @@ def _compose_and_render_once(
         layer_qa[garment_type] = qa
         inner_layers.append((g_verts, g_faces))
 
-    render_mesh_panels(
+    render_studio_panels(
         [
-            {"title": "Front View", "meshes": render_specs, "azim": 90.0},
-            {"title": "3/4 View", "meshes": render_specs, "azim": 55.0},
-            {"title": "Back View", "meshes": render_specs, "azim": -90.0},
+            {"title": "Front View", "meshes": render_specs, "azim": 90.0, "elev": 8.0},
+            {"title": "3/4 View", "meshes": render_specs, "azim": 55.0, "elev": 8.0},
+            {"title": "Back View", "meshes": render_specs, "azim": -90.0, "elev": 8.0},
         ],
         out_png,
         suptitle=title,
+        backend="auto",
+        ssaa=2,
+        theme="light",
     )
     return scene_meshes, layer_qa
 
@@ -456,7 +461,7 @@ def run_compose(
         "tuck_mode": tuck_mode,
         "pose_name": pose_name,
         "seed": seed,
-        "version": "m3_v5",
+        "version": "m3_v6",
     })
 
     if not force and ckpt.is_done(f"compose_{gate_id}", input_sig, [render_1, diff_png, dressed_glb, det_json]):

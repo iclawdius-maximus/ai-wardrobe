@@ -13,7 +13,7 @@ import {
 import { Image as ExpoImage } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { useAuth } from '../../lib/authContext';
-import { AvatarScene, type FpsSample } from '../../lib/rendering3d';
+import { AvatarScene, type FpsSample, type StudioTheme } from '../../lib/rendering3d';
 import ErrorBoundary from '../../lib/ota/ErrorBoundary';
 import {
   CM_PER_IN,
@@ -255,6 +255,7 @@ function GateDashboardScreenInner() {
   const [selectedDrapePose, setSelectedDrapePose] = useState<string | null>(null);
   const [autoRotate, setAutoRotate] = useState(true);
   const [wireframe, setWireframe] = useState(false);
+  const [studioTheme, setStudioTheme] = useState<StudioTheme>('light');
   const [fpsSample, setFpsSample] = useState<FpsSample | null>(null);
   const [remoteMeasurements, setRemoteMeasurements] = useState<MeasurementsSummary | null>(null);
 
@@ -1965,6 +1966,8 @@ function GateDashboardScreenInner() {
                 garmentMeshes={[]}
                 autoRotate={autoRotate}
                 wireframe={wireframe}
+                studioTheme={studioTheme}
+                onStudioThemeChange={setStudioTheme}
                 onFpsUpdate={setFpsSample}
               />
             </ErrorBoundary>
@@ -1977,6 +1980,13 @@ function GateDashboardScreenInner() {
               <View style={styles.toggleItem}>
                 <Text style={styles.toggleLabel}>Wireframe</Text>
                 <Switch value={wireframe} onValueChange={setWireframe} />
+              </View>
+              <View style={styles.toggleItem}>
+                <Text style={styles.toggleLabel}>Dark studio</Text>
+                <Switch
+                  value={studioTheme === 'dark'}
+                  onValueChange={(dark) => setStudioTheme(dark ? 'dark' : 'light')}
+                />
               </View>
             </View>
 

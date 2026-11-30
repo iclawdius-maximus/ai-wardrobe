@@ -454,30 +454,130 @@ def auto_upright_vertices(vertices: np.ndarray) -> np.ndarray:
     return upright
 
 
+def _coerce_pil_image(img_like: Any, mode: str = "RGB") -> Any:
+    """Convert a PIL Image or ndarray into a PIL Image in the requested mode."""
+    from PIL import Image
+
+    if isinstance(img_like, Image.Image):
+        return img_like.convert(mode)
+    arr = np.asarray(img_like)
+    if arr.dtype != np.uint8:
+        if float(arr.max()) <= 1.0:
+            arr = np.round(np.clip(arr, 0.0, 1.0) * 255.0).astype(np.uint8)
+        else:
+            arr = np.clip(arr, 0, 255).astype(np.uint8)
+    return Image.fromarray(arr).convert(mode)
+
+
+def _pack_metallic_roughness_image(roughness_img: Any, metallic_factor: float = 0.0) -> Any:
+    """Pack grayscale roughness map into glTF 2.0 metallicRoughnessTexture (G=rough, B=metal)."""
+    from PIL import Image
+
+    if isinstance(roughness_img, Image.Image) and roughness_img.mode in ("RGB", "RGBA"):
+        return roughness_img.convert("RGB")
+    arr = np.asarray(roughness_img)
+    if arr.ndim == 3 and arr.shape[2] >= 3:
+        return _coerce_pil_image(arr[:, :, :3], mode="RGB")
+    gray = np.asarray(_coerce_pil_image(roughness_img, mode="L"), dtype=np.uint8)
+    metal_u8 = int(round(float(np.clip(metallic_factor, 0.0, 1.0)) * 255.0))
+    rgb = np.zeros((gray.shape[0], gray.shape[1], 3), dtype=np.uint8)
+    rgb[:, :, 0] = 255
+    rgb[:, :, 1] = gray
+    rgb[:, :, 2] = metal_u8
+    return Image.fromarray(rgb, mode="RGB")
+
+
 def export_glb(
-    meshes: Sequence[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]],
+    meshes: Sequence[Any],
     out_path: Path,
     auto_upright: bool = True,
 ) -> Path:
-    """Export one or more named (vertices, faces, rgba) meshes to a single GLB.
+    """Export one or more named meshes to a single binary glTF 2.0 (.glb).
+
+    Backward-compatible item formats:
+      - 4-tuple: `(name, verts, faces, rgba)`
+      - 5-tuple: `(name, verts, faces, rgba, pbr_dict)`
+      - dict:    `{"name", "vertices", "faces", "rgba", "pbr"?}`
+
+    Optional `pbr_dict` keys (M-R1 / M-R3):
+      `roughness`, `metallic`, `double_sided`, `uv`, `albedo_image`,
+      `normal_image`, `roughness_image`, `vertex_colors`.
 
     v19 (Neon M3a): auto_upright=False preserves exact co-registered vertical
-    coordinates for pre-aligned multi-mesh scenes (body + garments) — the
-    auto-upright pass independently shifted full-length pants down to y=0
-    inside composed GLB exports (10cm below the ankles).
+    coordinates for pre-aligned multi-mesh scenes (body + garments).
     """
     import trimesh
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     scene = trimesh.Scene()
-    for name, verts, faces, rgba in meshes:
+    for item in meshes:
+        pbr: Optional[Dict[str, Any]] = None
+        if isinstance(item, dict):
+            name = str(item["name"])
+            verts = item["vertices"]
+            faces = item["faces"]
+            rgba = item.get("rgba", (206, 178, 156, 255))
+            pbr = item.get("pbr")
+        elif len(item) >= 5:
+            name, verts, faces, rgba, pbr = item[0], item[1], item[2], item[3], item[4]
+        else:
+            name, verts, faces, rgba = item[0], item[1], item[2], item[3]
+
         verts_arr = np.asarray(verts, dtype=np.float32)
         if auto_upright:
             verts_arr = auto_upright_vertices(verts_arr)
         mesh = trimesh.Trimesh(vertices=verts_arr, faces=np.asarray(faces), process=False)
         color = np.asarray(rgba, dtype=np.uint8)
-        mesh.visual.vertex_colors = np.tile(color, (len(mesh.vertices), 1))
+
+        if pbr and isinstance(pbr, dict):
+            roughness = float(pbr.get("roughness", 0.75))
+            metallic = float(pbr.get("metallic", 0.0))
+            double_sided = bool(pbr.get("double_sided", False))
+            uv = pbr.get("uv")
+            albedo_img = pbr.get("albedo_image")
+            normal_img = pbr.get("normal_image")
+            roughness_img = pbr.get("roughness_image")
+            vertex_colors = pbr.get("vertex_colors")
+
+            mat_kwargs: Dict[str, Any] = {
+                "name": f"{name}_pbr",
+                "roughnessFactor": roughness,
+                "metallicFactor": metallic,
+                "doubleSided": double_sided,
+            }
+            if albedo_img is not None:
+                mat_kwargs["baseColorTexture"] = _coerce_pil_image(albedo_img, mode="RGB")
+                mat_kwargs["baseColorFactor"] = [255, 255, 255, 255]
+            elif vertex_colors is not None:
+                mat_kwargs["baseColorFactor"] = [255, 255, 255, 255]
+            else:
+                mat_kwargs["baseColorFactor"] = [int(c) for c in color[:4]]
+
+            if normal_img is not None:
+                mat_kwargs["normalTexture"] = _coerce_pil_image(normal_img, mode="RGB")
+            if roughness_img is not None:
+                mat_kwargs["metallicRoughnessTexture"] = _pack_metallic_roughness_image(
+                    roughness_img, metallic_factor=metallic
+                )
+
+            pbr_mat = trimesh.visual.material.PBRMaterial(**mat_kwargs)
+            has_tex = any(x is not None for x in (albedo_img, normal_img, roughness_img))
+            if vertex_colors is not None and not has_tex:
+                vc = np.asarray(vertex_colors, dtype=np.float32)
+                if vc.max() <= 1.0:
+                    vc = np.round(np.clip(vc, 0.0, 1.0) * 255.0)
+                if vc.shape[1] == 3:
+                    vc = np.hstack([vc, np.full((len(vc), 1), 255.0, dtype=np.float32)])
+                mesh.visual = trimesh.visual.ColorVisuals(
+                    mesh=mesh, vertex_colors=np.clip(vc, 0, 255).astype(np.uint8)
+                )
+            else:
+                uv_arr = np.asarray(uv, dtype=np.float32) if uv is not None else None
+                mesh.visual = trimesh.visual.TextureVisuals(uv=uv_arr, material=pbr_mat)
+        else:
+            mesh.visual.vertex_colors = np.tile(color, (len(mesh.vertices), 1))
+
         scene.add_geometry(mesh, node_name=name, geom_name=name)
     # v20.1 (J grid-pattern report): default trimesh GLB export omits NORMAL
     # attributes -> viewers flat-shade every quad -> the ring mesh reads as a
@@ -497,13 +597,36 @@ def render_mesh_panels(
     suptitle: str = "",
     figsize: Optional[Tuple[float, float]] = None,
     dpi: int = 120,
+    renderer: str = "studio",
+    backend: str = "auto",
+    ssaa: int = 2,
+    theme: str = "light",
 ) -> Path:
     """Deterministically render 1..N panels of 3D meshes (+ optional ring overlays).
 
-    Uses matplotlib Agg backend with fixed camera elevation/azimuth and sorted
-    Poly3DCollection depth ordering so outputs are 100% deterministic across runs
-    without requiring EGL/OpenGL drivers.
+    M-R1: When `renderer="studio"` (default) and no panel requests matplotlib 3D
+    ring overlays (M0c), routes through `render_studio.render_studio_panels` for
+    true Z-buffered smooth PBR studio rendering. Falls back to matplotlib Agg
+    strictly for M0c measurement ring overlays or explicit `renderer="matplotlib"`.
     """
+    has_rings = any(bool(p.get("rings")) for p in panels)
+    if renderer == "studio" and not has_rings:
+        import sys
+
+        spike_dir = str(Path(__file__).resolve().parent)
+        if spike_dir not in sys.path:
+            sys.path.insert(0, spike_dir)
+        from render_studio import render_studio_panels
+
+        return render_studio_panels(
+            panels=panels,
+            out_path=out_path,
+            suptitle=suptitle,
+            backend=backend,
+            ssaa=ssaa,
+            theme=theme,
+        )
+
     import matplotlib
 
     matplotlib.use("Agg")
