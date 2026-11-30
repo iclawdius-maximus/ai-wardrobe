@@ -440,6 +440,42 @@ def _compute_body_vertex_normals(
     return vn
 
 
+def _fix_garment_winding(
+    garment_verts: np.ndarray,
+    garment_faces: np.ndarray,
+    body_verts: np.ndarray,
+    body_faces: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Enforce OUTWARD triangle winding on a garment mesh (v19.1).
+
+    J bug report 2026-11-30 00:26: the 3D viewer showed the torso THROUGH the
+    tee. Measurement: tailored tee triangles were ~29-35% outward-wound —
+    FrontSide renderers (three.js/expo-gl cull back-faces) dropped most of the
+    shirt surface. The 2D matplotlib contact sheets render double-sided, which
+    is why M2a/M2b sheets hid it. Fix: flip any triangle whose face normal
+    disagrees with the outward body-surface normal at its nearest body vertex.
+    Deterministic; geometry untouched (index swap only).
+    """
+    gv = np.asarray(garment_verts, dtype=np.float64).copy()
+    gf = np.asarray(garment_faces, dtype=np.int64).copy()
+    bv = np.asarray(body_verts, dtype=np.float64)
+    if len(gf) == 0 or len(bv) == 0:
+        return gv.astype(np.float32), gf.astype(np.int32)
+    bn = _compute_body_vertex_normals(bv, np.asarray(body_faces, dtype=np.int64))
+    v0, v1, v2 = gv[gf[:, 0]], gv[gf[:, 1]], gv[gf[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fl = np.linalg.norm(fn, axis=1)
+    valid = fl > 1e-12
+    n = fn / np.maximum(fl, 1e-12)[:, None]
+    c = (v0 + v1 + v2) / 3.0
+    _, idxs = _nearest_body_points(c, bv)
+    dots = np.einsum("ij,ij->i", n, bn[idxs])
+    flip = valid & (dots < 0.0)
+    if np.any(flip):
+        gf[flip] = gf[flip][:, [0, 2, 1]]
+    return gv.astype(np.float32), gf.astype(np.int32)
+
+
 def _detect_body_frame(
     body_verts: np.ndarray,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
@@ -900,7 +936,7 @@ def build_body_tailored_tee(
     return world, np.asarray(tris, dtype=np.int32), meta
 
 
-GARMENT_BUILDER_VERSION = "v19_tailored"
+GARMENT_BUILDER_VERSION = "v19_1_tailored"
 
 
 def _strip_lateral_outliers_1d(
@@ -1480,6 +1516,8 @@ def load_or_build_garment(
                     t_verts, t_faces, np.asarray(body_vertices, dtype=np.float64), body_norms,
                     pinned_mask=pinned,
                 ).astype(np.float32)
+            # v19.1: enforce outward winding (3D viewer occlusion)
+            t_verts, t_faces = _fix_garment_winding(t_verts, t_faces, body_vertices, body_faces)
         return t_verts, t_faces, pinned, {
             "garment_source": "bundled_standin_quad_tee",
             "is_stand_in": True,
@@ -1508,6 +1546,8 @@ def load_or_build_garment(
                     p_verts, p_faces, np.asarray(body_vertices, dtype=np.float64), body_norms,
                     pinned_mask=p_pinned,
                 ).astype(np.float32)
+            # v19.1: enforce outward winding (3D viewer occlusion)
+            p_verts, p_faces = _fix_garment_winding(p_verts, p_faces, body_vertices, body_faces)
         return p_verts, p_faces, p_pinned, {
             "garment_source": "body_tailored_pants",
             "is_stand_in": True,
@@ -2292,7 +2332,7 @@ def run_drape(
         "garment_mesh": str(garment_mesh.resolve()) if garment_mesh else "bundled_standin_quad_tee",
         "poses": pose_list,
         "engine": engine,
-        "version": "m2_v3" if garment_type == "tee" else f"m2_v3_{garment_type}_v1",
+        "version": "m2_v4" if garment_type == "tee" else f"m2_v4_{garment_type}_v1",
     })
 
     required_files = [sheet_path, manifest_json] + [

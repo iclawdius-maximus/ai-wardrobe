@@ -195,6 +195,13 @@ def load_or_drape_layer(
             pinned_mask=None,
         ).astype(np.float32)
 
+    # v19.1: re-enforce outward winding AFTER draping — PBD/clearance vertex
+    # movement can tilt faces so their normals disagree with the body again
+    # (3D viewers cull back-faces: torso showed through the tee, J 2026-11-30).
+    if body_faces is not None:
+        from m2_drape import _fix_garment_winding
+        draped_verts, faces = _fix_garment_winding(draped_verts, faces, body_verts, body_faces)
+
     # Per-layer sanity QA strictly against BODY (thresholds unchanged)
     sanity = evaluate_drape_sanity(draped_verts, body_verts, body_faces=body_faces)
     qa_out = {
@@ -344,7 +351,7 @@ def run_compose(
         "tuck_mode": tuck_mode,
         "pose_name": pose_name,
         "seed": seed,
-        "version": "m3_v2",
+        "version": "m3_v3",
     })
 
     if not force and ckpt.is_done(f"compose_{gate_id}", input_sig, [render_1, diff_png, dressed_glb, det_json]):
