@@ -712,6 +712,128 @@ def _push_garment_outside_body(
 
 
 
+def _clean_carved_armhole_mask(
+    mask: np.ndarray,
+    n_rows: int,
+    n_cols: int,
+) -> np.ndarray:
+    """Keep only the largest 4-connected carved component; fill interior
+    uncarved islands; remove diagonal pinch corners (v20, Neon topology plan).
+
+    Guarantees the carved region is simply connected and every boundary vertex
+    has exact degree 2 so the extracted boundary loop is a single simple cycle.
+    Column index wraps (c mod n_cols) since the torso ring grid is circular.
+    """
+    from collections import deque
+
+    m = mask.copy()
+    if not m.any():
+        return m
+
+    def neighbors4(r, c):
+        for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            rr, cc = r + dr, (c + dc) % n_cols
+            if 0 <= rr < n_rows:
+                yield rr, cc
+
+    # Largest 4-connected carved component
+    seen = np.zeros_like(m, dtype=bool)
+    best = None
+    for r in range(n_rows):
+        for c in range(n_cols):
+            if m[r, c] and not seen[r, c]:
+                comp = []
+                q = deque([(r, c)])
+                seen[r, c] = True
+                while q:
+                    rr, cc = q.popleft()
+                    comp.append((rr, cc))
+                    for nr, nc in neighbors4(rr, cc):
+                        if m[nr, nc] and not seen[nr, nc]:
+                            seen[nr, nc] = True
+                            q.append((nr, nc))
+                if best is None or len(comp) > len(best):
+                    best = comp
+    keep = np.zeros_like(m, dtype=bool)
+    if best:
+        for rr, cc in best:
+            keep[rr, cc] = True
+    m = keep
+    if not m.any():
+        return m
+
+    # Fill interior uncarved islands not reachable from row 0 / n_rows-1
+    outside = np.zeros_like(m, dtype=bool)
+    q = deque()
+    for r in range(n_rows):
+        for c in range(n_cols):
+            if not m[r, c] and r in (0, n_rows - 1) and not outside[r, c]:
+                outside[r, c] = True
+                q.append((r, c))
+    while q:
+        rr, cc = q.popleft()
+        for nr, nc in neighbors4(rr, cc):
+            if not m[nr, nc] and not outside[nr, nc]:
+                outside[nr, nc] = True
+                q.append((nr, nc))
+    m = m | (~outside)
+
+    # Remove 2x2 diagonal pinch corners strictly within interior rows so every
+    # boundary vertex has exact degree 2
+    changed = True
+    while changed:
+        changed = False
+        for r in range(1, n_rows - 1):
+            for c in range(n_cols):
+                c1 = (c + 1) % n_cols
+                if (
+                    m[r, c] and m[r, c1]
+                    and m[r - 1, c] and m[r - 1, c1]
+                    and not (m[r - 1, c] and m[r - 1, c1] and m[r, c] and m[r, c1])
+                ):
+                    pass
+                # diagonal pair cases: carved (r,c)+(r-1,c1) but not (r,c1)+(r-1,c)
+                if m[r, c] and m[r - 1, c1] and not m[r, c1] and not m[r - 1, c]:
+                    m[r - 1, c1] = True
+                    changed = True
+                elif m[r, c1] and m[r - 1, c] and not m[r, c] and not m[r - 1, c1]:
+                    m[r - 1, c] = True
+                    changed = True
+    return m
+
+
+def _extract_carved_boundary_loop(
+    carved_quads: Sequence[Tuple[int, int, int, int]],
+) -> List[int]:
+    """Trace the single ordered boundary loop of an outward-wound carved quad
+    patch (v20). Returns [] if the half-edge graph is not one simple cycle."""
+    next_map: Dict[Tuple[int, int], int] = {}
+    for (a, b, c, d) in carved_quads:
+        # outward-wound quad (a, d, c, b): directed half-edges
+        for u, v in ((a, d), (d, c), (c, b), (b, a)):
+            next_map[(u, v)] = u
+    # boundary half-edges = those whose reverse is absent
+    boundary = {uv: uv[1] for uv in next_map if (uv[1], uv[0]) not in next_map}
+    if not boundary:
+        return []
+    start = min(boundary.keys())
+    loop = [start[0]]
+    cur = start
+    guard = 0
+    while guard < 10 * len(next_map) + 10:
+        nxt = boundary.get(cur)
+        if nxt is None:
+            return []
+        if nxt == start[0]:
+            break
+        loop.append(nxt)
+        cur = (cur[1], nxt)
+        guard += 1
+    else:
+        return []
+    return loop if len(loop) == len(boundary) else []
+
+
 def build_body_tailored_tee(
     body_vertices: np.ndarray,
     body_faces: Optional[np.ndarray] = None,
@@ -731,101 +853,78 @@ def build_body_tailored_tee(
     local_b = _world_to_body_local(np.asarray(body_vertices, dtype=np.float64), origin_xz, u_x, u_z)
     anat = _extract_body_anatomy(local_b, y_min, height_m)
 
+    # v20 (Neon manifold plan): arm-stripped contour rings via the proven
+    # _sample_contour_ring + _strip_lateral_outliers_1d machinery (fixes the
+    # Z=0-origin depth bias + hem/collar circular-smoothing bleed of v18/19).
     y_hem = y_min + 0.525 * height_m
     y_collar = y_min + float(np.clip(anat["neck_ratio"] - 0.002, 0.842, 0.862)) * height_m
     cx0 = anat["cx0"]
     torso_hw = anat["torso_hw_below"]
     sh_hw = anat["sh_hw"]
     axilla_y = y_min + anat["axilla_ratio"] * height_m
+    n_radial = 36
+    theta = np.pi / 2.0 - np.linspace(0.0, 2.0 * np.pi, n_radial, endpoint=False)
 
-    # ── Torso ring extraction (arm-stripped below 0.715H) ──
     ring_ys = np.linspace(y_hem, y_collar, n_rings)
-    ring_rx = np.zeros(n_rings)
-    ring_rz = np.zeros(n_rings)
-    ring_cx = np.zeros(n_rings)
-    ring_cz = np.zeros(n_rings)
-    chest_r = None
+    rings = np.zeros((n_rings, n_radial, 3), dtype=np.float64)
     for i, yv in enumerate(ring_ys):
-        sl = local_b[np.abs(local_b[:, 1] - yv) <= 0.009 * height_m]
+        ratio = (yv - y_min) / height_m
+        band = 0.010 * height_m
+        sl = local_b[np.abs(local_b[:, 1] - yv) <= band]
         if len(sl) < 8:
-            # nearest available band
             for grow in range(1, 6):
-                sl = local_b[np.abs(local_b[:, 1] - yv) <= (0.009 + 0.004 * grow) * height_m]
+                sl = local_b[np.abs(local_b[:, 1] - yv) <= band + 0.004 * grow * height_m]
                 if len(sl) >= 8:
                     break
-        ratio = (yv - y_min) / height_m
-        # Arm-stripping: below the axilla keep only |x - cx0| <= torso_hw + margin
-        hw_limit = torso_hw + 0.014 if ratio < 0.715 else sh_hw + 0.005
-        strip = sl[np.abs(sl[:, 0] - cx0) <= hw_limit] if len(sl) else sl
-        if len(strip) < 6:
-            strip = sl
-        # 85th-percentile tight sector sampling
-        xs = strip[:, 0] - cx0
-        zs = strip[:, 2]
-        ang = np.arctan2(zs, xs)
-        sector = 1.55 * np.pi / n_radial
-        keep = np.zeros(len(strip), dtype=bool)
-        for k in range(n_radial):
-            a0 = -np.pi + (2 * np.pi * k) / n_radial
-            in_sector = np.abs(((ang - a0 + np.pi) % (2 * np.pi)) - np.pi) <= sector / 2
-            if np.any(in_sector):
-                idx = np.where(in_sector)[0]
-                r = np.hypot(xs[idx], zs[idx])
-                keep[idx[np.argmax(r)]] = True
-        sel = strip[keep]
-        if len(sel) < 4:
-            sel = strip
-        if chest_r is None and ratio >= 0.72:
-            chest_r = float(np.median(np.hypot(sel[:, 0] - cx0, sel[:, 2])))
-        ring_rx[i] = float(np.percentile(np.abs(sel[:, 0] - cx0), 90)) + ease_m
-        ring_rz[i] = float(np.percentile(np.abs(sel[:, 2]), 90)) + ease_m
-        ring_cx[i] = float(np.median(sel[:, 0]))
-        ring_cz[i] = float(np.median(sel[:, 2]))
+        if ratio < anat["axilla_ratio"] - 0.005:
+            sl = _strip_lateral_outliers_1d(sl, cx0, height_m, max_hw=torso_hw + 0.014)
+        else:
+            sl = sl[np.abs(sl[:, 0] - cx0) <= sh_hw + 0.008] if len(sl) >= 8 else sl
+        if len(sl) < 6:
+            sl = local_b[np.abs(local_b[:, 1] - yv) <= 0.02 * height_m]
+        # mild cotton drape ease toward hem
+        t_ease = ease_m + 0.004 * float(np.clip((0.66 - ratio) / 0.14, 0.0, 1.0))
+        xs, zs, _, _ = _sample_contour_ring(sl, theta, t_ease, pct=92.0)
+        rings[i, :, 0] = xs
+        rings[i, :, 1] = yv
+        rings[i, :, 2] = zs
 
-    # 3-tap circular smoothing (vertical) on radii and centers
-    def smooth3(a: np.ndarray) -> np.ndarray:
-        out = a.copy()
-        for _ in range(2):
-            out = np.convolve(np.r_[a[-1], out, a[0]], [0.25, 0.5, 0.25], "valid")
-        return out
+    # Edge-clamped vertical smoothing (never wraps hem into collar)
+    for _ in range(2):
+        for i in range(1, n_rings - 1):
+            rings[i, :, 0] = 0.25 * rings[i - 1, :, 0] + 0.50 * rings[i, :, 0] + 0.25 * rings[i + 1, :, 0]
+            rings[i, :, 2] = 0.25 * rings[i - 1, :, 2] + 0.50 * rings[i, :, 2] + 0.25 * rings[i + 1, :, 2]
 
-    ring_rx = smooth3(ring_rx)
-    ring_rz = smooth3(ring_rz)
-    ring_cx = smooth3(ring_cx)
-    ring_cz = smooth3(ring_cz)
+    # Graded 3-ring crew-neck front scoop (monotonic Y — no fold-over)
+    scoop_weights = {0: 1.0, 1: 0.55, 2: 0.20}
+    front_z = rings[n_rings - 1, :, 2]
+    z_norm = (front_z - front_z.min()) / max(front_z.max() - front_z.min(), 1e-9)
+    scoop_w = np.clip((z_norm - 0.25) / 0.75, 0.0, 1.0) ** 1.5
+    for ring_off, w in scoop_weights.items():
+        ri = n_rings - 1 - ring_off
+        rings[ri, :, 1] -= 0.028 * w * scoop_w
 
-    # Mild cotton drape fill below chest (fabric hangs a touch looser under chest)
-    if chest_r is None:
-        chest_r = float(np.median(ring_rx))
-    for i, yv in enumerate(ring_ys):
-        if yv < y_min + 0.62 * height_m:
-            r_now = 0.5 * (ring_rx[i] + ring_rz[i])
-            r_fill = 0.88 * r_now + 0.12 * chest_r + ease_m
-            r_fill = min(r_fill, r_now + 0.007)
-            ring_rx[i] = r_fill
-            ring_rz[i] = r_fill
+    quad_v_arr = rings.reshape(-1, 3)
 
-    # ── Build torso quad grid ──
-    theta = np.linspace(-np.pi, np.pi, n_radial, endpoint=False)
-    quad_v: List[List[float]] = []
-    for i in range(n_rings):
-        for k in range(n_radial):
-            quad_v.append([
-                cx0 + ring_cx[i] - cx0 + ring_rx[i] * np.cos(theta[k]),
-                ring_ys[i],
-                ring_cz[i] + ring_rz[i] * np.sin(theta[k]),
-            ])
-    quad_v_arr = np.asarray(quad_v, dtype=np.float64)
+    # Interior armhole carving (rows 1..n_rings-3) + 4-connected cleanup
+    carved_side: Dict[str, np.ndarray] = {}
+    if anat["has_arms"]:
+        for side, sign in (("right", +1.0), ("left", -1.0)):
+            mask = np.zeros((n_rings, n_radial), dtype=bool)
+            for i in range(1, n_rings - 2):
+                for k in range(n_radial):
+                    ids = [i * n_radial + k, i * n_radial + ((k + 1) % n_radial),
+                           (i + 1) * n_radial + ((k + 1) % n_radial), (i + 1) * n_radial + k]
+                    ys = quad_v_arr[ids, 1]
+                    xs_l = quad_v_arr[ids, 0]
+                    band_ok = (ys >= axilla_y - 0.002) & (ys <= y_min + 0.825 * height_m)
+                    if band_ok.all() and np.all((xs_l - cx0) * sign > torso_hw - 0.006):
+                        mask[i, k] = True
+            carved_side[side] = _clean_carved_armhole_mask(mask, n_rings, n_radial)
 
-    # Front crew-neck scoop: lower the top ring's front arc by 2.8cm along +u_z
-    top_local_x = quad_v_arr[(n_rings - 1) * n_radial:, 0] - cx0
-    top_local_z = quad_v_arr[(n_rings - 1) * n_radial:, 2] - ring_cz[-1]
-    front_mask = top_local_z > 0.35 * ring_rz[-1]
-    scoop_idx = np.where(front_mask)[0] + (n_rings - 1) * n_radial
-    quad_v_arr[scoop_idx, 1] -= 0.028
-
+    # Torso quads: outward-wound (a, d, c, b)
     quads: List[Tuple[int, int, int, int]] = []
-    sleeve_holes: Dict[str, List[int]] = {"left": [], "right": []}
+    carved_quads_by_side: Dict[str, List[Tuple[int, int, int, int]]] = {"right": [], "left": []}
     for i in range(n_rings - 1):
         for k in range(n_radial):
             k1 = (k + 1) % n_radial
@@ -833,98 +932,125 @@ def build_body_tailored_tee(
             b = i * n_radial + k1
             c = (i + 1) * n_radial + k1
             d = (i + 1) * n_radial + k
-            # Armhole carving: skip quads whose 4 verts sit laterally outside
-            # the torso in the band axilla..shoulder (0.715..0.825H)
-            ys = quad_v_arr[[a, b, c, d], 1]
-            xs_l = quad_v_arr[[a, b, c, d], 0]
-            if anat["has_arms"]:
-                band = (ys >= axilla_y - 0.002) & (ys <= y_min + 0.825 * height_m)
-                if band.all():
-                    for side, sign in (("right", +1.0), ("left", -1.0)):
-                        if np.all((xs_l - cx0) * sign > torso_hw - 0.006):
-                            sleeve_holes[side].append(len(quads))  # placeholder idx; remapped below
-                            quads.append(None)  # carved; fixed after loops
-                            break
-                    else:
-                        quads.append((a, b, c, d))
-                else:
-                    quads.append((a, b, c, d))
+            carved_here = None
+            for side in ("right", "left"):
+                if side in carved_side and carved_side[side][i, k]:
+                    carved_here = side
+                    break
+            if carved_here:
+                carved_quads_by_side[carved_here].append((a, d, c, b))
             else:
-                quads.append((a, b, c, d))
+                quads.append((a, d, c, b))
 
-    # Resolve carved placeholders: rebuild quad list without None
-    carved_count = sum(1 for q in quads if q is None)
-    quads = [q for q in quads if q is not None]
-
-    # ── Sleeves (extruded from armhole boundary along measured arm axes) ──
-    sleeve_verts: List[List[float]] = []
+    # Watertight sleeves: ring 0 = boundary loop verts; extrude along arm axis
+    verts_list: List[List[float]] = quad_v_arr.tolist()
     sleeve_quads: List[Tuple[int, int, int, int]] = []
-    base_offset = len(quad_v_arr)
+    sleeve_loop_sizes: List[int] = []
     has_sleeves = False
     if anat["has_arms"]:
         for side, sign in (("right", +1.0), ("left", -1.0)):
             arm = anat["arms"].get(side)
-            if not arm:
+            cq = carved_quads_by_side[side]
+            loop = _extract_carved_boundary_loop(cq) if cq else []
+            if not arm or len(loop) < 4:
+                # restore carved quads — never leave an open hole
+                quads.extend(cq)
                 continue
-            p_sh = arm["p_shoulder"]
+            has_sleeves = True
+            sleeve_loop_sizes.append(len(loop))
+
+            loop_pts = np.asarray([verts_list[idx] for idx in loop], dtype=np.float64)
+            c_loop = loop_pts.mean(axis=0)
             axis = arm["axis_dir"]
+            # deterministic orthonormal frame perpendicular to the arm axis
+            ref = np.array([0.0, 0.0, 1.0]) if abs(axis[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+            e1 = np.cross(axis, ref)
+            e1 = e1 / (np.linalg.norm(e1) + 1e-12)
+            e2 = np.cross(axis, e1)
+            rel = loop_pts - c_loop
+            loop_angles = np.arctan2(rel @ e2, rel @ e1)
+            s_loop_off = rel @ axis
+            p_sh = arm["p_shoulder"]
+            p_cuff = arm["p_cuff"]
             bicep_r = arm["bicep_r"]
             sleeve_ease = ease_m + 0.0025
-            # Armhole center in torso grid: at (cx0 + sign*(torso_hw+0.006), ~0.775H)
-            hole_cx = p_sh[0] + 0.0
-            hole_y0 = y_min + 0.825 * height_m
-            hole_y1 = y_min + anat["axilla_ratio"] * height_m
-            ring_offsets = np.linspace(0.0, 1.0, n_sleeve_rings)
-            prev_ring_idx: List[int] = []
-            for ri, t in enumerate(ring_offsets):
-                y_r = hole_y0 + (hole_y1 - hole_y0) * t
-                c = p_sh + axis * (y_r - p_sh[1]) / max(axis[1], 0.2) if axis[1] > 0.2 else p_sh
-                r = bicep_r + sleeve_ease
-                ring_idx: List[int] = []
-                for k in range(n_radial):
-                    ang = theta[k]
-                    offset_local = np.array([np.cos(ang) * r, 0.0, np.sin(ang) * r])
-                    # build orthonormal frame around arm axis
-                    perp1 = np.cross(axis, np.array([0.0, 1.0, 0.0]))
-                    if np.linalg.norm(perp1) < 1e-6:
-                        perp1 = np.cross(axis, np.array([1.0, 0.0, 0.0]))
-                    perp1 = perp1 / np.linalg.norm(perp1)
-                    perp2 = np.cross(axis, perp1)
-                    p = c + perp1 * offset_local[0] + perp2 * offset_local[2]
-                    sleeve_verts.append([p[0], y_r, p[2]])
-                    ring_idx.append(base_offset + len(sleeve_verts) - 1)
-                if prev_ring_idx:
-                    for k in range(n_radial):
-                        k1 = (k + 1) % n_radial
-                        sleeve_quads.append((
-                            prev_ring_idx[k], prev_ring_idx[k1],
-                            ring_idx[k1], ring_idx[k],
-                        ))
-                prev_ring_idx = ring_idx
-            has_sleeves = True
 
-    # ── Merge + triangulate ──
-    all_verts = np.vstack([quad_v_arr, np.asarray(sleeve_verts, dtype=np.float64)]) if sleeve_verts else quad_v_arr
+            s_start = float((c_loop - p_sh) @ axis)
+            s_end = max(s_start + 0.12, float((p_cuff - p_sh) @ axis))
+
+            prev_idx = list(loop)
+            for ri in range(1, n_sleeve_rings):
+                t = ri / (n_sleeve_rings - 1)
+                s = s_start + (s_end - s_start) * t
+                center = p_sh + axis * s
+                # arm slice pts near this station
+                near = local_b[(np.abs((local_b - center) @ axis) <= 0.012 * height_m)]
+                # tube filter around arm centerline
+                dist2 = np.linalg.norm(
+                    (near - center) - np.outer((near - center) @ axis, axis), axis=1
+                )
+                arm_sl = near[dist2 <= max(0.14, 2.3 * bicep_r)]
+                if len(arm_sl) < 6:
+                    arm_sl = near
+                # sample per-angle radii around loop angles
+                acx = arm_sl - center
+                rad = np.linalg.norm(acx - np.outer(acx @ axis, axis), axis=1)
+                ang = np.arctan2(acx @ e2, acx @ e1)
+                rs = np.empty(len(loop_angles), dtype=np.float64)
+                sector = 2.6 * np.pi / len(loop_angles)
+                for j, th in enumerate(loop_angles):
+                    adiff = np.abs(np.arctan2(np.sin(ang - th), np.cos(ang - th)))
+                    near_mask = adiff <= sector
+                    rs[j] = (float(np.percentile(rad[near_mask], 92)) if np.any(near_mask)
+                             else float(np.percentile(rad, 85))) + sleeve_ease
+                for _ in range(2):
+                    rs = np.convolve(np.r_[rs[-1], rs, rs[0]], [0.25, 0.5, 0.25], "valid")
+                tilt_w = max(0.0, 1.0 - 1.5 * t) ** 2
+                curr_idx: List[int] = []
+                for j, th in enumerate(loop_angles):
+                    r = rs[j]
+                    p = (center
+                         + e1 * (r * np.cos(th)) * 1.0
+                         + e2 * (r * np.sin(th)) * 1.0)
+                    # blend loop-plane tilt at ring 1
+                    lp = verts_list[loop[j]]
+                    blend = (tilt_w * lp + (1.0 - tilt_w) * p)
+                    blend[1] = p[1]  # axial station drives Y via center path
+                    curr_idx.append(len(verts_list))
+                    verts_list.append([float(blend[0]), float(blend[1]), float(blend[2])])
+                for j in range(len(loop)):
+                    j1 = (j + 1) % len(loop)
+                    sleeve_quads.append((prev_idx[j], prev_idx[j1], curr_idx[j1], curr_idx[j]))
+                prev_idx = curr_idx
+
+    # Triangulate (outward-wound quads (a, d, c, b) -> (a, d, c), (a, c, b))
     tris: List[Tuple[int, int, int]] = []
-    for (a, b, c, d) in quads:
-        tris.append((a, b, c))
-        tris.append((a, c, d))
-    for (a, b, c, d) in sleeve_quads:
+    for (a, b, c, d) in quads + sleeve_quads:
         tris.append((a, b, c))
         tris.append((a, c, d))
 
-    # Pin top 2 collar/shoulder rings
+    all_verts = np.asarray(verts_list, dtype=np.float64)
+
+    # Pin top-2 COLLAR rings (rings n_rings-2, n_rings-1) — v20 fixes the
+    # v18-19 inverted pinning that froze the HEM and let the collar sag.
     pinned = np.zeros(len(all_verts), dtype=bool)
-    pinned[: 2 * n_radial] = True
+    pinned[(n_rings - 2) * n_radial : n_rings * n_radial] = True
 
-    # Back to world
+    # Compact unreferenced orphan vertices
+    used = np.unique(np.asarray(tris, dtype=np.int64))
+    remap = np.full(len(all_verts), -1, dtype=np.int32)
+    remap[used] = np.arange(len(used), dtype=np.int32)
+    all_verts = all_verts[used]
+    tris_arr = remap[np.asarray(tris, dtype=np.int64)].astype(np.int32)
+    pinned = pinned[used]
+
     world = _body_local_to_world(all_verts, origin_xz, u_x, u_z).astype(np.float32)
-
     meta = {
         "has_sleeves": has_sleeves,
         "quad_count": len(quads) + len(sleeve_quads),
-        "triangle_count": len(tris),
-        "carved_armholes": carved_count,
+        "triangle_count": len(tris_arr),
+        "pinned_mask": pinned,
+        "sleeve_loop_sizes": sleeve_loop_sizes,
         "anatomy": {
             "has_arms": anat["has_arms"],
             "axilla_ratio": anat["axilla_ratio"],
@@ -933,10 +1059,10 @@ def build_body_tailored_tee(
             "sh_hw": sh_hw,
         },
     }
-    return world, np.asarray(tris, dtype=np.int32), meta
+    return world, tris_arr, meta
 
 
-GARMENT_BUILDER_VERSION = "v19_1_tailored"
+GARMENT_BUILDER_VERSION = "v20_manifold_tee"
 
 
 def _strip_lateral_outliers_1d(
@@ -1502,19 +1628,19 @@ def load_or_build_garment(
             body_faces=body_faces,
             ease_m=0.009,  # v18 calibrated cotton-jersey ease (independent of legacy spec)
         )
-        # Pin top 2 collar/shoulder rings (first 2*n_radial verts of the torso grid)
-        n_radial = 36
-        pinned = np.zeros(len(t_verts), dtype=bool)
-        pinned[: 2 * n_radial] = True
+        # v20: exact compacted top-2 collar-ring pin mask from the builder
+        pinned = np.asarray(t_meta["pinned_mask"], dtype=bool)
         if body_faces is not None:
             body_norms = _compute_body_vertex_normals(
                 np.asarray(body_vertices, dtype=np.float64),
                 np.asarray(body_faces, dtype=np.int64),
             )
+            # v20 (Neon): pinned_mask=None so the scooped collar rings also start
+            # cleanly outside the neck/collarbone (eliminates collar clip verts)
             for _ in range(3):
                 t_verts = _push_garment_outside_body(
                     t_verts, t_faces, np.asarray(body_vertices, dtype=np.float64), body_norms,
-                    pinned_mask=pinned,
+                    pinned_mask=None,
                 ).astype(np.float32)
             # v19.1: enforce outward winding (3D viewer occlusion)
             t_verts, t_faces = _fix_garment_winding(t_verts, t_faces, body_vertices, body_faces)
@@ -2332,7 +2458,7 @@ def run_drape(
         "garment_mesh": str(garment_mesh.resolve()) if garment_mesh else "bundled_standin_quad_tee",
         "poses": pose_list,
         "engine": engine,
-        "version": "m2_v4" if garment_type == "tee" else f"m2_v4_{garment_type}_v1",
+        "version": "m2_v5" if garment_type == "tee" else f"m2_v5_{garment_type}_v1",
     })
 
     required_files = [sheet_path, manifest_json] + [
@@ -2418,6 +2544,12 @@ def run_drape(
                         max_ease_m=float(spec.get("max_ease_m", 0.048)),
                         body_faces=body_faces,
                     )
+                    # v20 (Neon): re-enforce outward winding post-drape so M2 GLBs
+                    # also guarantee >= 0.995 outward winding (viewer occlusion)
+                    if body_faces is not None:
+                        draped_verts, g_faces = _fix_garment_winding(
+                            draped_verts, g_faces, posed_body, body_faces
+                        )
                     sanity = qa["sanity"]
                     _export_glb_with_fallback(
                         [
@@ -2425,6 +2557,7 @@ def run_drape(
                             (f"draped_{garment_type}", draped_verts, g_faces, spec["rgba"]),
                         ],
                         pose_glb,
+                        auto_upright=False,
                     )
 
                 np.savez_compressed(

@@ -351,7 +351,7 @@ def run_compose(
         "tuck_mode": tuck_mode,
         "pose_name": pose_name,
         "seed": seed,
-        "version": "m3_v3",
+        "version": "m3_v4",
     })
 
     if not force and ckpt.is_done(f"compose_{gate_id}", input_sig, [render_1, diff_png, dressed_glb, det_json]):
