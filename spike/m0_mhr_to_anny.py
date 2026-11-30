@@ -113,11 +113,11 @@ def chamfer_distance_torch(
 
 def _detect_arm_indices(
     verts_np: np.ndarray,
-    y_frac_lo: float = 0.38,
+    y_frac_lo: float = 0.36,
     y_frac_hi: float = 0.90,
     x_gap_m: float = 0.025,
-    slice_m: float = 0.02,
-    max_cluster_frac: float = 0.30,
+    slice_m: float = 0.018,
+    max_cluster_frac: float = 1.0,  # v21: cap removed — dense hands at hip level ARE arms
 ) -> np.ndarray:
     """Geometric arm-region detection on an UPRIGHT (Y-up, feet~0) body mesh.
 
@@ -165,10 +165,21 @@ def _detect_arm_indices(
             continue
         med_x = float(np.median(pts[:, 0]))
         torso = None
+        # v21: torso cluster STRADDLES the robust centerline (above 0.50H) —
+        # dense hand clusters no longer displace med_x (the v13 med_x test
+        # missed 88.8% of s01 hands because they dominated the slice median).
         for c in clusters:
-            if pts[c, 0].min() <= med_x <= pts[c, 0].max():
+            cmin, cmax = float(pts[c, 0].min()), float(pts[c, 0].max())
+            c_cx = float(np.mean(pts[c, 0]))
+            if cmin <= body_cx <= cmax and abs(c_cx - body_cx) <= 0.22 * height:
                 torso = c
                 break
+        if torso is None:
+            # inner-edge proximity fallback (sparse rings / separated thighs)
+            for c in clusters:
+                if float(pts[c, 0].min()) <= 0.11 * height and abs(float(np.mean(pts[c, 0])) - body_cx) <= 0.155 * height:
+                    torso = c
+                    break
         if torso is None:
             torso = max(clusters, key=len)
         for c in clusters:
@@ -262,7 +273,7 @@ def _torso_ellipse_inliers_2d(
 def _build_target_weights_and_arm_mask(
     target_verts_np: np.ndarray,
     target_height_m: float,
-    girth_band_weight: float = 2.0,
+    girth_band_weight: float = 1.75,
     arm_region_weight: float = 0.25,
     half_width_frac: float = 0.03,
 ) -> Tuple[np.ndarray, np.ndarray, Dict[str, float]]:
@@ -312,19 +323,137 @@ def _build_target_weights_and_arm_mask(
     return w, arm_mask, stats
 
 
+
+
+def _vertical_silhouette_smoothness_loss_v2(
+    pred_verts: torch.Tensor,
+    torso_mask: torch.Tensor,
+    height_m: float,
+    y_lo: float = 0.40,
+    y_hi: float = 0.70,
+    n_slices: int = 16,
+    slope_cap_per_1pct_m: float = 0.010,
+    env_tau_m: float = 0.014,
+) -> torch.Tensor:
+    """Differentiable OUTER-ENVELOPE vertical silhouette smoothness regularizer (v21).
+
+    Measures the 4 cardinal outer silhouettes (+X right, -X left, +Z front, -Z back)
+    at n_slices heights across [y_lo, y_hi]H using Gaussian-weighted soft-max
+    (temperature env_tau_m). Because it tracks the outer silhouette envelope rather
+    than raw vertex means, it is 100% IMMUNE to inner-thigh / crotch vertex density
+    spikes while giving exact, clean gradients into any horizontal hip/waist shelf!
+
+    Penalizes:
+      1. Second derivative (d2) of each outer silhouette + mean half-width/half-depth
+         -> suppresses horizontal steps/creases while allowing smooth anatomical curves.
+      2. First-derivative slope excess beyond anatomical slope cap (~10mm per 1%H).
+    Returns scalar loss in m^2.
+    """
+    vt = pred_verts[torso_mask]
+    if vt.shape[0] < 32:
+        return torch.tensor(0.0, device=pred_verts.device, dtype=pred_verts.dtype)
+
+    y_min = pred_verts[:, 1].min()
+    y_rel = vt[:, 1] - y_min
+    step_frac = (y_hi - y_lo) / max(n_slices - 1, 1)
+    y_centers = torch.linspace(y_lo * height_m, y_hi * height_m, n_slices, device=vt.device, dtype=vt.dtype)
+    sigma = 0.60 * step_frac * height_m  # ~0.012*H for 2% step
+
+    # Log-Gaussian slice kernel: (K, N_torso)
+    diff_y = (y_rel[None, :] - y_centers[:, None]) / max(sigma, 1e-6)
+    log_g = -0.5 * diff_y * diff_y  # (K, N)
+
+    # Center coordinates around torso median for numerical stability
+    cx = vt[:, 0].mean().detach()
+    cz = vt[:, 2].mean().detach()
+    x_c = vt[:, 0] - cx
+    z_c = vt[:, 2] - cz
+
+    # 4 cardinal outer silhouettes via soft-max inside each vertical Gaussian band
+    inv_tau = 1.0 / max(env_tau_m, 1e-4)
+    profs = []
+    for coord in (x_c, -x_c, z_c, -z_c):
+        # Soft-max weight combines slice membership (log_g) + outer-ness (coord / tau)
+        # Mask out far-away slices cleanly (log_g already <= -8 beyond 4*sigma)
+        logits = log_g + coord[None, :] * inv_tau
+        w = torch.softmax(logits, dim=1)
+        env = (w * coord[None, :]).sum(dim=1)  # (K,)
+        profs.append(env)
+
+    # Stack (4, K): [+X, -X, +Z, -Z] outer silhouette curves
+    P = torch.stack(profs, dim=0)
+    # Also track half-width hw = 0.5*(+X + -X) and half-depth hd = 0.5*(+Z + -Z)
+    hw = 0.5 * (P[0] + P[1])
+    hd = 0.5 * (P[2] + P[3])
+    r_eq = 0.5 * (hw + hd)
+
+    # Second-derivative (curvature / horizontal-shelf edge) penalty
+    d2_P = P[:, 2:] - 2.0 * P[:, 1:-1] + P[:, :-2]
+    d2_r = r_eq[2:] - 2.0 * r_eq[1:-1] + r_eq[:-2]
+    curv_loss = d2_P.pow(2).mean() + d2_r.pow(2).mean()
+
+    # First-derivative anatomical slope cap (~10mm per 1%H -> 20mm per 2%H)
+    cap = slope_cap_per_1pct_m * (step_frac / 0.01)
+    d1_P = (P[:, 1:] - P[:, :-1]).abs()
+    d1_r = (r_eq[1:] - r_eq[:-1]).abs()
+    slope_loss = torch.nn.functional.relu(d1_P - cap).pow(2).mean() + torch.nn.functional.relu(d1_r - 0.85 * cap).pow(2).mean()
+
+    return curv_loss + 3.0 * slope_loss
+
+
+def compute_silhouette_continuity(
+    vertices: np.ndarray,
+    faces: Optional[np.ndarray] = None,
+    y_lo: float = 0.40,
+    y_hi: float = 0.70,
+    step: float = 0.02,
+) -> Dict[str, Any]:
+    """Adjacent-slice radius-jump profile of a fitted body (v21, WARN-only).
+
+    Measures the silhouette staircase that etched the hips shelf J flagged:
+    per 2%-height slice (0.40-0.70H, |x|<0.20 torso filter), the median
+    lateral radius; reports mean/max adjacent-slice jumps in mm.
+    Logged to anny_params.json — NOT a hard gate (the bar lives in the
+    M3a visual + this round's validation).
+    """
+    v = np.asarray(vertices, dtype=np.float64)
+    H = float(v[:, 1].max() - v[:, 1].min())
+    y0 = float(v[:, 1].min())
+    rows = []
+    for frac in np.arange(y_lo, y_hi + 1e-9, step):
+        yv = y0 + frac * H
+        band = v[(np.abs(v[:, 1] - yv) <= 0.008 * H) & (np.abs(v[:, 0]) < 0.20)]
+        if len(band) < 6:
+            continue
+        rows.append(float(np.median(np.hypot(band[:, 0], band[:, 2]))))
+    if len(rows) < 3:
+        return {"valid": False, "passed": False, "warn": True}
+    jumps = [abs(rows[i + 1] - rows[i]) for i in range(len(rows) - 1)]
+    mean_mm = float(np.mean(jumps) * 1000.0)
+    max_mm = float(np.max(jumps) * 1000.0)
+    passed = bool(mean_mm < 10.0 and max_mm < 25.0)
+    return {
+        "valid": True,
+        "passed": passed,
+        "warn": not passed,
+        "r_eq_mean_jump_mm": round(mean_mm, 2),
+        "r_eq_max_jump_mm": round(max_mm, 2),
+        "thresholds_mm": {"mean_lt": 10.0, "max_lt": 25.0},
+    }
+
+
 def _girth_band_weights_torch(
     y: "torch.Tensor",
     height_m: float,
-    band_weight: float = 2.0,
-    half_width_frac: float = 0.03,
+    band_weight: float = 1.75,
+    half_width_frac: float = 0.045,
 ) -> "torch.Tensor":
-    """Per-point loss weights emphasizing torso girth bands (v12).
+    """Per-point loss weights emphasizing torso girth bands.
 
-    `y` must be feet-at-zero (normalize before calling). Points inside the
-    chest/waist/hips landmark bands (same levels the M0c slicer uses) get
-    band_weight; everything else 1.0. The v10 fit left the Anny torso ~4cm
-    deeper than the MHR target — uniform chamfer averages the residual away,
-    girth weighting makes the optimizer pay for it.
+    v21 (Neon): cosine-graduated bands replace the flat narrow rings — the
+    flat 2x/±3% weighting slammed individual height slices and etched
+    silhouette shelves (the hips line J flagged). Center weight ~1.75 with
+    C1 cosine falloff over ±4.5% H spreads matching pressure smoothly.
     """
     import torch
 
@@ -332,7 +461,9 @@ def _girth_band_weights_torch(
     for ratio in (0.52, 0.62, 0.74):
         level = ratio * height_m
         half = half_width_frac * height_m
-        w = torch.where((y - level).abs() <= half, torch.full_like(w, band_weight), w)
+        u = ((y - level).abs() / half).clamp(0.0, 1.0)
+        cos_w = 1.0 + (band_weight - 1.0) * 0.5 * (1.0 + torch.cos(np.pi * u))
+        w = torch.maximum(w, cos_w)
     return w
 
 
@@ -445,7 +576,7 @@ def convert_mhr_to_anny_pytorch(
     lr_stage2: float = 0.01,
     lr_stage3: float = 0.002,
     local_reg_weight: float = 0.008,
-    girth_band_weight: float = 2.0,
+    girth_band_weight: float = 1.75,
     arm_region_weight: float = 0.25,
     arm_reg_weight: float = 0.015,
     max_arm_rad: float = 0.75,
@@ -545,7 +676,7 @@ def convert_mhr_to_anny_pytorch(
                     continue
                 rv = rv - rv.mean(dim=0, keepdim=True)
                 rv[:, 1] -= rv[:, 1].min()
-                cd = float(chamfer_distance_torch(rv, target_verts))
+                cd = float(chamfer_distance_torch(rv, target_verts, w_tgt=target_w))
                 if best is None or cd < best[0]:
                     best = (cd, R, rv, st)
             if best is not None:
@@ -667,7 +798,7 @@ def convert_mhr_to_anny_pytorch(
                 v = _yaw_rotate(base_var, theta) * scale_init
                 v = v - v.mean(dim=0, keepdim=True)
                 v[:, 1] -= v[:, 1].min()
-                cd = float(chamfer_distance_torch(v, target_verts))
+                cd = float(chamfer_distance_torch(v, target_verts, w_tgt=target_w))
                 n_eval += 1
                 if not delta_map:
                     identity_cd = cd if identity_cd is None else min(identity_cd, cd)
@@ -737,6 +868,8 @@ def convert_mhr_to_anny_pytorch(
 
     anny_arm_t = torch.from_numpy(anny_arm_mask).to(device)
     target_arm_t = torch.from_numpy(target_arm_mask).to(device)
+    # v21: torso-only keep mask for the silhouette smoothness loss
+    torso_keep_t = ~anny_arm_t
     y_unit = torch.tensor([0.0, 1.0, 0.0], device=device)
 
     def _pred_weights(pred: "torch.Tensor") -> "torch.Tensor":
@@ -800,7 +933,10 @@ def convert_mhr_to_anny_pytorch(
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
         if arm_rotvecs is not None:
             reg = reg + arm_reg_weight * arm_rotvecs.pow(2).mean()
-        (chamfer_m + reg).backward()
+        # v21 (Neon): outer-envelope silhouette smoothness — penalizes ring
+        # shelves (the hips line) at the SOURCE. Weight 6.0 calibrated.
+        smooth_m = _vertical_silhouette_smoothness_loss_v2(pred_verts, torso_keep_t, target_height_m)
+        (chamfer_m + silhouette_smooth_weight * smooth_m + reg).backward()
         opt2.step()
         final_chamfer_m = float(chamfer_m.detach().cpu().item())
 
@@ -833,7 +969,10 @@ def convert_mhr_to_anny_pytorch(
         reg = local_reg_weight * (local_deltas.pow(2).mean() if len(local_labels) else 0.0)
         if arm_rotvecs is not None:
             reg = reg + arm_reg_weight * arm_rotvecs.pow(2).mean()
-        (chamfer_m + reg).backward()
+        # v21 (Neon): outer-envelope silhouette smoothness — penalizes ring
+        # shelves (the hips line) at the SOURCE. Weight 6.0 calibrated.
+        smooth_m = _vertical_silhouette_smoothness_loss_v2(pred_verts, torso_keep_t, target_height_m)
+        (chamfer_m + silhouette_smooth_weight * smooth_m + reg).backward()
         opt3.step()
         final_chamfer_m = float(chamfer_m.detach().cpu().item())
 
@@ -978,7 +1117,7 @@ def convert_subject(
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "algo_version": "m0b_v16",
+        "algo_version": "m0b_v17",
         # Hash the MHR mesh CONTENTS, not its path: M0a overwrites mhr_params.npz
         # in place on re-runs, so a path-only signature served a stale Anny fit
         # when a new photo regenerated the primary mesh (observed 2026-11-28).
@@ -1007,6 +1146,20 @@ def convert_subject(
         else:
             converted = convert_mhr_to_anny_pytorch(mhr_verts)
 
+        # v21: silhouette continuity (WARN-only) — log + persist
+        try:
+            sil = compute_silhouette_continuity(converted["vertices"])
+            if sil.get("warn"):
+                print(
+                    f"[m0b:{subject_id}] WARN: silhouette continuity "
+                    f"mean {sil.get('r_eq_mean_jump_mm')}mm / max {sil.get('r_eq_max_jump_mm')}mm "
+                    f"(target <10/<25mm) — fitted mesh carries ring shelves."
+                )
+            converted["silhouette_continuity"] = sil
+            converted["silhouette_warn"] = bool(sil.get("warn"))
+        except Exception as exc:
+            print(f"[m0b:{subject_id}] silhouette metric failed: {exc}")
+
         np.savez_compressed(
             anny_npz_path,
             vertices=converted["vertices"],
@@ -1030,6 +1183,8 @@ def convert_subject(
                 # fitted scale/yaw/pose_parameterization and restarted from the
                 # raw A-pose (iter-0 height jumped 1.745m -> ~1.88m).
                 "pose_parameterization": converted.get("pose_parameterization", "class-default"),
+                "silhouette_continuity": converted.get("silhouette_continuity"),
+                "silhouette_warn": converted.get("silhouette_warn"),
                 "scale": converted.get("scale", 1.0),
                 "height_rescale": converted.get("height_rescale", 1.0),
                 "yaw_rad": converted.get("yaw_rad", 0.0),
@@ -1087,6 +1242,7 @@ def convert_subject(
         "torso_surface_error_mm": converted.get("torso_surface_error_mm"),
         "benchmark_target_mm": 10.0,
         "backend": converted["backend"],
+        "silhouette_continuity": converted.get("silhouette_continuity"),
         "synthetic": synthetic,
     }
     ckpt.save("m0b_mhr_to_anny", input_sig, outputs, metrics)

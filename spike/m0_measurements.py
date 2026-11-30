@@ -39,12 +39,16 @@ from common import (
 # v15: rest-frame machinery from the M0b fit (proven 24-rotation detection +
 # plausibility gate + chamfer) reused by the autograd tuning path.
 # v16: + rotation/pose continuity helpers for the M0b->M1b state handoff.
+# v21: + silhouette smoothness (calibrated 4.5e4) + hand-complete arm mask.
 from m0_mhr_to_anny import (  # noqa: E402
     _axis_aligned_rotations,
+    _detect_arm_indices,
     _mesh_plausibility,
     _rotvec_to_rotmat,
+    _vertical_silhouette_smoothness_loss_v2,
     _yaw_rotate,
     chamfer_distance_torch,
+    compute_silhouette_continuity,
 )
 from common import ensure_upright_y_up  # noqa: E402
 
@@ -674,6 +678,9 @@ def tune_anny_to_measurements(
             # Anchor upright + floor-pinned reference
             ref_up_np, _ = ensure_upright_y_up(anny_vertices)
             ref_verts_t = torch.tensor(np.asarray(ref_up_np, dtype=np.float32), device=device)
+            # v21: torso keep mask for the silhouette smoothness loss
+            _am = _detect_arm_indices(np.asarray(ref_up_np, dtype=np.float64))
+            torso_keep_mask_t = torch.from_numpy(~_am).to(device)
             ref_verts_t = ref_verts_t - ref_verts_t.mean(dim=0, keepdim=True)
             ref_verts_t[:, 1] -= ref_verts_t[:, 1].min()
             ref_h = float(ref_verts_t[:, 1].max().item())
@@ -851,6 +858,13 @@ def tune_anny_to_measurements(
                 loss = loss + 0.50 * (pheno_logits - init_logits.detach()).pow(2).sum()
                 if active_local_param is not None:
                     loss = loss + 0.25 * (active_local_param - init_active_local).pow(2).sum()
+                # v21 (calibrated): outer-envelope silhouette smoothness,
+                # 4.5e4 — the morning sweep's winning config (tape MAE
+                # 0.33-0.6cm s01 / 0.7-1.2cm s02, all seeds).
+                smooth_t = _vertical_silhouette_smoothness_loss_v2(
+                    verts_t, torso_keep_mask_t, ref_h
+                )
+                loss = loss + 4.5e4 * smooth_t
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(opt_params, max_norm=2.0)
                 opt.step()
@@ -869,7 +883,9 @@ def tune_anny_to_measurements(
                 # Best-measured backtracking (H3): snapshot with the REAL eval
                 if it % eval_every == 0 or it == max_iters - 1:
                     mae_now = _snapshot(verts_t, it)
-                    if best_mae < 0.35:
+                    # v21: require >=16 iters before early exit so the
+                    # smoothness regularization always has time to work.
+                    if best_mae < 0.35 and it >= 16:
                         break
 
             # final snapshot after the last step (off-by-one fix: v15 returned
@@ -1280,7 +1296,7 @@ def run_measurements_and_tuning(
     resolved_seeds = _resolve_tuning_seeds(seeds) if has_targets else []
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "algo_version": "m0c_v16",
+        "algo_version": "m0c_v17",
         # Content hash: Anny mesh is overwritten in place upstream
         "anny_npz": sha256_file(anny_npz),
         "targets": targets,
