@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
+from PIL import Image, ImageDraw, ImageFont, ImageOps, PngImagePlugin
 
 STUDIO_PNG_SOFTWARE = "ai-wardrobe-studio-deterministic"
 DEFAULT_TEXTURES_DIR = Path(__file__).resolve().parent / "assets" / "textures" / "v1"
@@ -434,14 +434,162 @@ def render_cyclorama_backdrop(width: int, height: int, theme: str = "light") -> 
 
     srgb_bg = wall_col * (1.0 - cove_smooth[:, :, None]) + floor_col * cove_smooth[:, :, None]
 
-    # Soft studio cyclorama spotlight behind subject + subtle corner vignette
-    r2_spot = (x * 0.95) ** 2 + ((y - 0.44) * 1.45) ** 2
-    spot = np.exp(-1.7 * r2_spot) * float(cfg["spot_lift"])
+    # Soft studio cyclorama spotlight with subtle warm key falloff behind subject + corner vignette
+    r2_spot = (x * 0.92) ** 2 + ((y - 0.43) * 1.42) ** 2
+    spot = np.exp(-1.65 * r2_spot) * float(cfg["spot_lift"])
+    # Subtle warm studio key sweep from upper-right softbox
+    r2_warm = ((x - 0.32) * 0.85) ** 2 + ((y - 0.28) * 1.15) ** 2
+    warm_sweep = np.exp(-1.9 * r2_warm) * (float(cfg["spot_lift"]) * 0.45)
+    warm_tint = np.array([1.0, 0.96, 0.90], dtype=np.float32)[None, None, :]
     r2_vig = x ** 2 + ((y - 0.5) * 1.8) ** 2
     vig = np.clip(r2_vig - 0.35, 0.0, 1.5) * float(cfg["vignette"])
 
-    srgb_bg = np.clip(srgb_bg + spot[:, :, None] - vig[:, :, None], 0.0, 1.0)
+    srgb_bg = np.clip(
+        srgb_bg + spot[:, :, None] + warm_sweep[:, :, None] * warm_tint - vig[:, :, None],
+        0.0,
+        1.0,
+    )
     return srgb_bg.astype(np.float32)
+
+
+# Fixed 16-tap Poisson disc offsets inside the unit circle (deterministic M-R6 SSAO)
+_SSAO_POISSON_16: Tuple[Tuple[float, float], ...] = (
+    (-0.94201624, -0.39906216),
+    ( 0.94558609, -0.76890725),
+    (-0.09418410, -0.92938870),
+    ( 0.34495938,  0.29387760),
+    (-0.91588581,  0.45771432),
+    (-0.81544232, -0.87912464),
+    (-0.38277543,  0.27676845),
+    ( 0.97484398,  0.75648379),
+    ( 0.44323325, -0.97511554),
+    ( 0.53742981, -0.47373420),
+    (-0.26496911, -0.41893023),
+    ( 0.79197514,  0.19090188),
+    (-0.24188840,  0.99706507),
+    (-0.81409955,  0.91437590),
+    ( 0.19984126,  0.78641367),
+    ( 0.14383161, -0.14100790),
+)
+
+
+def _apply_depth_ssao(
+    lin_rgb: np.ndarray,
+    depth_cam: np.ndarray,
+    hit_mask: np.ndarray,
+    cam: Dict[str, Any],
+    strength: float = 0.30,
+    radius_m: float = 0.035,
+    bias_m: float = 0.004,
+) -> np.ndarray:
+    """Deterministic 16-tap Poisson-disc depth-buffer SSAO (M-R6).
+
+    Adds soft contact darkening at collar-to-neck, sleeve-to-arm, waistband-to-tee,
+    and underarm crevices. Strictly deterministic float32 NumPy (0 RNG).
+    """
+    if strength <= 0.0 or not np.any(hit_mask):
+        return lin_rgb
+
+    h, w = depth_cam.shape
+    ys, xs = np.where(hit_mask)
+    z0 = depth_cam[ys, xs].astype(np.float32)
+
+    # Project world-space radius (35mm) to screen pixel radius per foreground pixel
+    fy_px = float(cam["fy"]) * (0.5 * float(h))
+    r_px = np.clip((float(radius_m) * fy_px) / np.maximum(z0, 0.25), 2.5, max(10.0, 0.03 * float(h)))
+
+    # Deterministic per-pixel rotation angle from integer coordinate hash (16 discrete angles)
+    rot_idx = ((xs.astype(np.int64) * 73856093) ^ (ys.astype(np.int64) * 19349663)) & 15
+    angles = rot_idx.astype(np.float32) * np.float32(2.0 * math.pi / 16.0)
+    cos_a = np.cos(angles)
+    sin_a = np.sin(angles)
+
+    occ = np.zeros(len(xs), dtype=np.float32)
+    range_max = np.float32(radius_m * 3.5)
+    bias = np.float32(bias_m)
+    z_far_fill = np.float32(cam["far"] * 2.0)
+    z_grid = np.where(hit_mask, depth_cam, z_far_fill).astype(np.float32)
+
+    for ox, oy in _SSAO_POISSON_16:
+        rx = (np.float32(ox) * cos_a - np.float32(oy) * sin_a) * r_px
+        ry = (np.float32(ox) * sin_a + np.float32(oy) * cos_a) * r_px
+        sx = np.clip(np.round(xs + rx).astype(np.int64), 0, w - 1)
+        sy = np.clip(np.round(ys + ry).astype(np.int64), 0, h - 1)
+
+        zs = z_grid[sy, sx]
+        # Neighbor is closer to camera than center pixel -> occludes center
+        dz = z0 - zs
+        is_occ = (dz > bias) & (dz < range_max)
+        # Smooth distance range attenuation
+        range_w = np.clip(1.0 - dz / range_max, 0.0, 1.0)
+        occ += np.where(is_occ, range_w, 0.0).astype(np.float32)
+
+    occ = np.clip(occ / np.float32(len(_SSAO_POISSON_16)), 0.0, 1.0)
+    # Mild smoothstep to emphasize crevices without muddying flat surfaces
+    occ = occ * occ * (np.float32(3.0) - np.float32(2.0) * occ)
+    ao_factor = np.clip(np.float32(1.0) - np.float32(strength) * occ, 0.55, 1.0)
+
+    out = lin_rgb.copy()
+    out[ys, xs] *= ao_factor[:, None]
+    return out
+
+
+def _apply_linear_bloom(
+    lin_rgb: np.ndarray,
+    sigma_frac: float = 0.012,
+    threshold: float = 0.90,
+    mix: float = 0.07,
+) -> np.ndarray:
+    """Subtle deterministic linear highlight bloom before ACES tone mapping (M-R6)."""
+    if mix <= 0.0:
+        return lin_rgb
+    h = lin_rgb.shape[0]
+    sigma = max(1.0, float(sigma_frac) * float(h))
+    lum = (
+        np.float32(0.2126) * lin_rgb[:, :, 0]
+        + np.float32(0.7152) * lin_rgb[:, :, 1]
+        + np.float32(0.0722) * lin_rgb[:, :, 2]
+    )
+    knee = np.float32(0.08)
+    soft = np.clip((lum - np.float32(threshold) + knee) / np.float32(2.0 * knee), 0.0, 1.0)
+    contrib = np.maximum(lum - np.float32(threshold), np.float32(0.0)) + soft * soft * knee
+    scale = contrib / np.maximum(lum, np.float32(1e-5))
+    bright = (lin_rgb * scale[:, :, None]).astype(np.float32)
+
+    if float(bright.max()) <= 1e-5:
+        return lin_rgb
+
+    try:
+        from scipy.ndimage import gaussian_filter
+
+        blurred = np.stack(
+            [gaussian_filter(bright[:, :, c], sigma=sigma, mode="nearest") for c in range(3)],
+            axis=2,
+        ).astype(np.float32)
+    except Exception:
+        # Pure-PIL deterministic GaussianBlur fallback
+        from PIL import ImageFilter
+
+        bright_u8 = np.round(np.clip(bright, 0.0, 1.0) * 255.0).astype(np.uint8)
+        blurred = (
+            np.asarray(
+                Image.fromarray(bright_u8, mode="RGB").filter(ImageFilter.GaussianBlur(radius=sigma)),
+                dtype=np.float32,
+            )
+            / np.float32(255.0)
+        )
+
+    return (lin_rgb + np.float32(mix) * blurred).astype(np.float32)
+
+
+def _apply_editorial_grade(srgb_img: np.ndarray, contrast_strength: float = 0.08) -> np.ndarray:
+    """Deterministic float32 editorial S-curve + clean neutral white point (M-R6)."""
+    x = np.clip(np.asarray(srgb_img, dtype=np.float32), 0.0, 1.0)
+    # Gentle smoothstep contrast S-curve mixed at contrast_strength
+    scurve = x * x * (np.float32(3.0) - np.float32(2.0) * x)
+    graded = x * np.float32(1.0 - contrast_strength) + scurve * np.float32(contrast_strength)
+    # Clean neutral white point micro-balance (preserves studio gray neutrality)
+    return np.clip(graded, 0.0, 1.0).astype(np.float32)
 
 
 def _rasterize_triangles_zbuffer(
@@ -970,14 +1118,19 @@ def _ggx_shade_pixels(
     return color_lin.astype(np.float32)
 
 
-def _render_panel_torch_pbr(
+def _render_panel_torch_pbr_core(
     panel: Dict[str, Any],
     width: int,
     height: int,
     ssaa: int = 2,
     theme: str = "light",
-) -> Image.Image:
-    """Deterministic PyTorch/NumPy Z-buffer PBR studio panel renderer."""
+    return_gbuffers: bool = False,
+    enable_ssao: bool = True,
+    enable_bloom: bool = True,
+    enable_grade: bool = True,
+) -> Tuple[Image.Image, Optional[Dict[str, Any]]]:
+    """Deterministic PyTorch/NumPy Z-buffer PBR studio panel renderer with M-R6 post
+    and optional M-R7a G-buffer extraction."""
     ssaa = max(1, int(ssaa))
     rw = width * ssaa
     rh = height * ssaa
@@ -986,7 +1139,8 @@ def _render_panel_torch_pbr(
     bg_srgb = render_cyclorama_backdrop(rw, rh, theme=theme)
     if not meshes:
         img = Image.fromarray(np.round(np.clip(bg_srgb, 0.0, 1.0) * 255.0).astype(np.uint8), mode="RGB")
-        return img.resize((width, height), Image.Resampling.LANCZOS) if ssaa > 1 else img
+        out_img = img.resize((width, height), Image.Resampling.LANCZOS) if ssaa > 1 else img
+        return out_img, None
 
     # Concatenate all meshes into unified deterministic buffers while preserving per-mesh PBR & textures
     v_list: List[np.ndarray] = []
@@ -1071,8 +1225,9 @@ def _render_panel_torch_pbr(
         f_list.append(f + v_offset)
         vc_list.append(vc_lin)
         uv_list.append(uv)
-        tri_mesh_id_list.append(np.full(len(f), m_idx, dtype=np.int32))
+        tri_mesh_id_list.append(np.full(len(f), len(mesh_records), dtype=np.int32))
         mesh_records.append({
+            "name": str(mspec.get("name", f"mesh_{m_idx}")),
             "pbr": pbr,
             "albedo_tex": albedo_tex,
             "rough_tex": rough_tex,
@@ -1083,12 +1238,15 @@ def _render_panel_torch_pbr(
             "albedo_uv_scale": albedo_uv_scale,
             "has_uv": has_uv,
             "albedo_modulate_vc": bool(mspec.get("albedo_modulate_vc", False)),
+            "v_start": v_offset,
+            "v_count": len(v),
         })
         v_offset += len(v)
 
     if not v_list:
         img = Image.fromarray(np.round(np.clip(bg_srgb, 0.0, 1.0) * 255.0).astype(np.uint8), mode="RGB")
-        return img.resize((width, height), Image.Resampling.LANCZOS) if ssaa > 1 else img
+        out_img = img.resize((width, height), Image.Resampling.LANCZOS) if ssaa > 1 else img
+        return out_img, None
 
     all_v = np.vstack(v_list)
     all_n = np.vstack(n_list)
@@ -1099,7 +1257,8 @@ def _render_panel_torch_pbr(
 
     azim = float(panel.get("azim", 90.0))
     elev = float(panel.get("elev", 8.0))
-    cam = compute_studio_camera(all_v, azim_deg=azim, elev_deg=elev, width=rw, height=rh)
+    fov_y_deg = float(panel.get("fov_y_deg", 34.0))
+    cam = compute_studio_camera(all_v, azim_deg=azim, elev_deg=elev, width=rw, height=rh, fov_y_deg=fov_y_deg)
     world_lights = build_world_studio_lights(cam)
 
     # Build key directional shadow map (shared between floor shadow & mesh self-shadowing)
@@ -1110,6 +1269,7 @@ def _render_panel_torch_pbr(
 
     # Grounded studio floor shadow plate
     canvas_srgb, floor_z_cam = _apply_grounded_floor_shadow(bg_srgb, cam, all_v, smap, theme=theme)
+    canvas_lin = srgb_to_linear(canvas_srgb)
 
     # Project all vertices to screen space
     rel = all_v.astype(np.float64) - cam["cam_pos"][None, :]
@@ -1131,15 +1291,20 @@ def _render_panel_torch_pbr(
     tz = z_norm_v[all_f]
 
     # Backface culling for single-sided meshes; double-sided garments keep both faces
-    # Screen space has Y-down, so CCW front-facing triangles have negative 2D signed area
     signed_area = (tx[:, 1] - tx[:, 0]) * (ty[:, 2] - ty[:, 0]) - (tx[:, 2] - tx[:, 0]) * (ty[:, 1] - ty[:, 0])
     double_sided_arr = np.array([rec["pbr"]["double_sided"] for rec in mesh_records], dtype=bool)
     tri_ds = double_sided_arr[tri_mid]
-    # Also ensure all triangle vertices are in front of near plane
     in_front = (z_cam[all_f].min(axis=1) > cam["near"])
     cull_mask = in_front & (tri_ds | (signed_area < 0.0))
 
     z_tri_buf = _rasterize_triangles_zbuffer(tx, ty, tz, rw, rh, cull_mask=cull_mask)
+
+    depth_cam_img = np.zeros((rh, rw), dtype=np.float32)
+    normal_cam_img = np.zeros((rh, rw, 3), dtype=np.float32)
+    normal_cam_img[:, :, 2] = 1.0  # background neutral facing camera
+    mesh_id_img = np.full((rh, rw), -1, dtype=np.int16)
+    pos_world_img = np.zeros((rh, rw, 3), dtype=np.float32) if return_gbuffers else None
+    fg_visible_mask = np.zeros((rh, rw), dtype=bool)
 
     # Deferred shading ONLY on winning pixels
     hit_mask = z_tri_buf != np.uint64(0xFFFFFFFFFFFFFFFF)
@@ -1153,12 +1318,9 @@ def _render_panel_torch_pbr(
         y0, y1, y2 = ty[win_tri, 0], ty[win_tri, 1], ty[win_tri, 2]
         area_h = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
         inv_a = 1.0 / np.where(np.abs(area_h) > 1e-12, area_h, 1.0)
-        w0 = ((x1 - px_h) * (y2 - py_h) - (x2 - px_h) * (y1 - py_h)) * inv_a
-        w1 = ((x2 - px_h) * (y0 - py_h) - (x0 - px_h) * (y2 - py_h)) * inv_a
-        w2 = 1.0 - w0 - w1
-        w0 = np.clip(w0, 0.0, 1.0)
-        w1 = np.clip(w1, 0.0, 1.0)
-        w2 = np.clip(w2, 0.0, 1.0)
+        w0 = np.clip(((x1 - px_h) * (y2 - py_h) - (x2 - px_h) * (y1 - py_h)) * inv_a, 0.0, 1.0)
+        w1 = np.clip(((x2 - px_h) * (y0 - py_h) - (x0 - px_h) * (y2 - py_h)) * inv_a, 0.0, 1.0)
+        w2 = np.clip(1.0 - w0 - w1, 0.0, 1.0)
 
         # Perspective-correct barycentric weights using 1/z_cam
         f0 = all_f[win_tri, 0]
@@ -1240,10 +1402,8 @@ def _render_panel_torch_pbr(
                 N_base = norm_w[sel]
                 N_base = N_base / np.maximum(np.linalg.norm(N_base, axis=1, keepdims=True), 1e-6)
                 T_tri = tri_T[win_tri[sel]]
-                # Gram-Schmidt orthonormalize T against interpolated smooth normal N_base
                 T_orth = T_tri - np.sum(T_tri * N_base, axis=1, keepdims=True) * N_base
                 t_olen = np.linalg.norm(T_orth, axis=1, keepdims=True)
-                # Deterministic fallback axis if T_tri is parallel to N_base
                 up_fb = np.where(np.abs(N_base[:, 1:2]) < 0.9, np.array([[0.0, 1.0, 0.0]], dtype=np.float32), np.array([[1.0, 0.0, 0.0]], dtype=np.float32))
                 T_fb = np.cross(up_fb, N_base)
                 T_fb /= np.maximum(np.linalg.norm(T_fb, axis=1, keepdims=True), 1e-6)
@@ -1256,7 +1416,6 @@ def _render_panel_torch_pbr(
                     + N_base * n_ts[:, 2:3]
                 )
                 norm_w[sel] = N_pert / np.maximum(np.linalg.norm(N_pert, axis=1, keepdims=True), 1e-6)
-                # Subtle micro-cavity weave darkening from normal Z tilt (reads as real yarn depth!)
                 if rec["pbr"]["role"] in ("tee", "pants", "jacket", "garment"):
                     weave_ao = np.clip(0.90 + 0.10 * n_ts[:, 2:3], 0.86, 1.0)
                     albedo_lin[sel] = albedo_lin[sel] * weave_ao
@@ -1279,24 +1438,152 @@ def _render_panel_torch_pbr(
             fig_h=cam["fig_h"],
         )
 
-        # Exposure 1.05 + ACES Narkowicz tone map + sRGB encoding (matches AvatarScene.tsx)
-        tone_mapped = aces_narkowicz(shaded_lin * np.float32(1.05))
-        shaded_srgb = linear_to_srgb(tone_mapped)
-
-        # Depth-aware composite against floor plane (so figure stands cleanly ON the shadow)
+        # Depth-aware foreground write into linear buffer & G-buffers
         pix_y = hit_flat // rw
         pix_x = hit_flat % rw
         mesh_z_cam = ((pos_w.astype(np.float64) - cam["cam_pos"][None, :]) @ cam["forward"]).astype(np.float32)
         in_front_of_floor = mesh_z_cam <= (floor_z_cam[pix_y, pix_x] + 0.015)
-        canvas_srgb[pix_y[in_front_of_floor], pix_x[in_front_of_floor]] = shaded_srgb[in_front_of_floor]
+
+        vis_y = pix_y[in_front_of_floor]
+        vis_x = pix_x[in_front_of_floor]
+        fg_visible_mask[vis_y, vis_x] = True
+        depth_cam_img[vis_y, vis_x] = mesh_z_cam[in_front_of_floor]
+        mesh_id_img[vis_y, vis_x] = mid_h[in_front_of_floor].astype(np.int16)
+
+        if return_gbuffers:
+            n_unit = norm_w[in_front_of_floor]
+            n_unit = n_unit / np.maximum(np.linalg.norm(n_unit, axis=1, keepdims=True), 1e-6)
+            # OpenGL camera-space normal: (+X right, +Y up, +Z toward camera = -forward)
+            nx_c = n_unit @ cam["right"].astype(np.float32)
+            ny_c = n_unit @ cam["up"].astype(np.float32)
+            nz_c = n_unit @ (-cam["forward"]).astype(np.float32)
+            n_cam = np.stack([nx_c, ny_c, nz_c], axis=1)
+            n_cam /= np.maximum(np.linalg.norm(n_cam, axis=1, keepdims=True), 1e-6)
+            normal_cam_img[vis_y, vis_x] = n_cam
+            if pos_world_img is not None:
+                pos_world_img[vis_y, vis_x] = pos_w[in_front_of_floor]
+
+        # Write linear foreground into linear frame buffer for M-R6 SSAO + linear bloom
+        fg_lin_buf = canvas_lin.copy()
+        fg_lin_buf[vis_y, vis_x] = shaded_lin[in_front_of_floor] * np.float32(1.05)
+
+        if enable_ssao:
+            fg_lin_buf = _apply_depth_ssao(
+                fg_lin_buf,
+                depth_cam_img,
+                fg_visible_mask,
+                cam,
+                strength=0.30,
+                radius_m=0.035,
+            )
+
+        if enable_bloom:
+            fg_lin_buf = _apply_linear_bloom(
+                fg_lin_buf,
+                sigma_frac=0.012,
+                threshold=0.90,
+                mix=0.07,
+            )
+
+        # Tone map ONLY foreground with ACES (preserve calibrated studio cyclorama background!)
+        fg_tm_srgb = linear_to_srgb(aces_narkowicz(fg_lin_buf))
+        canvas_srgb[fg_visible_mask] = fg_tm_srgb[fg_visible_mask]
+        if enable_bloom:
+            # Allow subtle highlight bloom halo to lift adjacent background cleanly
+            bg_halo = np.clip(linear_to_srgb(fg_lin_buf) - linear_to_srgb(canvas_lin), 0.0, 0.25)
+            canvas_srgb[~fg_visible_mask] = np.clip(canvas_srgb[~fg_visible_mask] + bg_halo[~fg_visible_mask], 0.0, 1.0)
+
+    if enable_grade:
+        canvas_srgb = _apply_editorial_grade(canvas_srgb, contrast_strength=0.08)
 
     img_hi = Image.fromarray(
         np.round(np.clip(canvas_srgb, 0.0, 1.0) * 255.0).astype(np.uint8),
         mode="RGB",
     )
-    if ssaa > 1:
-        return img_hi.resize((width, height), Image.Resampling.LANCZOS)
-    return img_hi
+    out_img = img_hi.resize((width, height), Image.Resampling.LANCZOS) if ssaa > 1 else img_hi
+
+    if not return_gbuffers:
+        return out_img, None
+
+    gbuffers: Dict[str, Any] = {
+        "beauty_img": out_img,
+        "depth_cam": depth_cam_img,
+        "normal_cam": normal_cam_img,
+        "mesh_id": mesh_id_img,
+        "pos_world": pos_world_img,
+        "hit_mask": fg_visible_mask,
+        "cam": cam,
+        "mesh_records": mesh_records,
+        "width": rw,
+        "height": rh,
+        "ssaa": ssaa,
+    }
+    return out_img, gbuffers
+
+
+def render_panel_buffers(
+    panel: Dict[str, Any],
+    width: int = 768,
+    height: int = 1024,
+    ssaa: int = 1,
+    theme: str = "light",
+    enable_ssao: bool = True,
+    enable_bloom: bool = True,
+    enable_grade: bool = True,
+) -> Dict[str, Any]:
+    """Render a single studio panel and return both beauty image and pixel-aligned 3D G-buffers."""
+    img, gbuf = _render_panel_torch_pbr_core(
+        panel=panel,
+        width=width,
+        height=height,
+        ssaa=ssaa,
+        theme=theme,
+        return_gbuffers=True,
+        enable_ssao=enable_ssao,
+        enable_bloom=enable_bloom,
+        enable_grade=enable_grade,
+    )
+    if gbuf is None:
+        return {
+            "beauty_img": img,
+            "depth_cam": np.zeros((height, width), dtype=np.float32),
+            "normal_cam": np.dstack([
+                np.zeros((height, width), dtype=np.float32),
+                np.zeros((height, width), dtype=np.float32),
+                np.ones((height, width), dtype=np.float32),
+            ]),
+            "mesh_id": np.full((height, width), -1, dtype=np.int16),
+            "pos_world": np.zeros((height, width, 3), dtype=np.float32),
+            "hit_mask": np.zeros((height, width), dtype=bool),
+            "cam": None,
+            "mesh_records": [],
+            "width": width,
+            "height": height,
+            "ssaa": ssaa,
+        }
+    return gbuf
+
+
+def _render_panel_torch_pbr(
+    panel: Dict[str, Any],
+    width: int,
+    height: int,
+    ssaa: int = 2,
+    theme: str = "light",
+) -> Image.Image:
+    """Deterministic PyTorch/NumPy Z-buffer PBR studio panel renderer (M-R1 + M-R6 post)."""
+    img, _ = _render_panel_torch_pbr_core(
+        panel=panel,
+        width=width,
+        height=height,
+        ssaa=ssaa,
+        theme=theme,
+        return_gbuffers=False,
+        enable_ssao=True,
+        enable_bloom=True,
+        enable_grade=True,
+    )
+    return img
 
 
 def _render_panel_pyrender(
@@ -1433,11 +1720,26 @@ def _render_panel_pyrender(
 
     fg_rgb = color_rgba[:, :, :3].astype(np.float32) / 255.0
     fg_alpha = (color_rgba[:, :, 3:4].astype(np.float32) / 255.0)
-    # Apply consistent ACES Narkowicz filmic tone map on linear foreground
-    fg_lin = srgb_to_linear(fg_rgb)
-    fg_srgb = linear_to_srgb(aces_narkowicz(fg_lin * np.float32(1.05)))
+    fg_hit = (_depth > 0.0) & (fg_alpha[:, :, 0] > 0.05)
+
+    # Apply M-R6 deterministic SSAO + linear highlight bloom + ACES Narkowicz + editorial grade
+    fg_lin = srgb_to_linear(fg_rgb) * np.float32(1.05)
+    canvas_lin = srgb_to_linear(canvas_srgb)
+    comp_lin = canvas_lin * (1.0 - fg_alpha) + fg_lin * fg_alpha
+    if np.any(fg_hit):
+        comp_lin = _apply_depth_ssao(
+            comp_lin,
+            _depth.astype(np.float32),
+            fg_hit,
+            cam,
+            strength=0.30,
+            radius_m=0.035,
+        )
+    comp_lin = _apply_linear_bloom(comp_lin, sigma_frac=0.012, threshold=0.90, mix=0.07)
+    fg_srgb = linear_to_srgb(aces_narkowicz(comp_lin))
 
     comp = canvas_srgb * (1.0 - fg_alpha) + fg_srgb * fg_alpha
+    comp = _apply_editorial_grade(comp, contrast_strength=0.08)
     img_hi = Image.fromarray(
         np.round(np.clip(comp, 0.0, 1.0) * 255.0).astype(np.uint8),
         mode="RGB",
@@ -1583,3 +1885,480 @@ def render_studio_panels(
     pnginfo.add_text("Software", STUDIO_PNG_SOFTWARE)
     sheet.save(out_path, format="PNG", pnginfo=pnginfo, compress_level=6, optimize=False)
     return out_path
+
+
+def _fit_photo_to_panel(
+    photo_img: Image.Image,
+    panel_w: int,
+    panel_h: int,
+    bg_rgb: Tuple[int, int, int],
+) -> Image.Image:
+    """Aspect-matched center crop/fit of a customer input photo into `(panel_w, panel_h)`."""
+    img = ImageOps.exif_transpose(photo_img).convert("RGB")
+    src_w, src_h = img.size
+    if src_w <= 0 or src_h <= 0:
+        return Image.new("RGB", (panel_w, panel_h), bg_rgb)
+
+    target_aspect = float(panel_w) / float(max(panel_h, 1))
+    src_aspect = float(src_w) / float(max(src_h, 1))
+
+    # If portrait photo is close to panel aspect, use cover-crop (keeps head-to-toe large);
+    # if extreme landscape/mismatch, letterbox cleanly onto studio backdrop so feet/head aren't sliced.
+    if abs(src_aspect - target_aspect) <= 0.35:
+        if src_aspect > target_aspect:
+            new_w = int(round(src_h * target_aspect))
+            left = max(0, (src_w - new_w) // 2)
+            cropped = img.crop((left, 0, left + new_w, src_h))
+        else:
+            new_h = int(round(src_w / target_aspect))
+            top = max(0, (src_h - new_h) // 2)
+            cropped = img.crop((0, top, src_w, top + new_h))
+        return cropped.resize((panel_w, panel_h), Image.Resampling.LANCZOS)
+
+    # Letterbox fit preserving full head-to-toe subject
+    scale = min(float(panel_w) / float(src_w), float(panel_h) / float(src_h))
+    nw = max(1, int(round(src_w * scale)))
+    nh = max(1, int(round(src_h * scale)))
+    resized = img.resize((nw, nh), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (panel_w, panel_h), bg_rgb)
+    canvas.paste(resized, ((panel_w - nw) // 2, (panel_h - nh) // 2))
+    return canvas
+
+
+def render_side_by_side_gate_sheet(
+    input_photo: Optional[Any],
+    studio_panels: Sequence[Any],
+    metrics: Optional[Dict[str, Any]],
+    out_path: Path,
+    suptitle: str = "M-R6 Visual Realism Gate — Input Photo vs Studio Digital Twin",
+    theme: str = "light",
+    panel_size: Tuple[int, int] = (540, 720),
+    backend: str = "auto",
+    ssaa: int = 2,
+) -> Path:
+    """Render deterministic 4-panel Side-by-Side Visual Realism Gate Sheet (M-R6).
+
+    Layout:
+      `[Real Subject Photo] | [Studio Front] | [Studio 3/4] | [Studio Back]`
+      (plus any extra panel such as `[Photoreal Digital Twin]` if supplied in `studio_panels`)
+      followed by a clean metadata footer (`M1b MAE`, `Sanity clip/float`, `Tri count`,
+      `Atlas coverage %`, `Lockback IoU / Drift`, `GPU cost`).
+
+    Each element of `studio_panels` can be either:
+      - a pre-rendered `(title, PIL.Image)` tuple / `{"title": str, "image": PIL.Image}` dict, OR
+      - a standard `render_studio_panels` panel spec dict `{"title", "meshes", "azim", "elev"}`.
+    """
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg = STUDIO_THEMES.get(theme, STUDIO_THEMES["light"])
+    pw, ph = int(panel_size[0]), int(panel_size[1])
+
+    rendered_cols: List[Tuple[str, Image.Image]] = []
+
+    # Column 0: Input Photo (if provided)
+    if input_photo is not None:
+        if isinstance(input_photo, Image.Image):
+            p_in = input_photo
+        else:
+            p_in = Image.open(Path(input_photo))
+        rendered_cols.append(("Input Photo (Reference)", _fit_photo_to_panel(p_in, pw, ph, cfg["bg_rgb"])))
+
+    # Columns 1..N: Studio panels (render on demand or accept pre-rendered PIL images)
+    chosen = _resolve_backend(backend)
+    for idx, item in enumerate(studio_panels):
+        if isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], Image.Image):
+            title, img = str(item[0]), item[1]
+            if img.size != (pw, ph):
+                img = img.convert("RGB").resize((pw, ph), Image.Resampling.LANCZOS)
+            rendered_cols.append((title, img.convert("RGB")))
+        elif isinstance(item, dict) and isinstance(item.get("image"), Image.Image):
+            title = str(item.get("title", f"View {idx + 1}"))
+            img = item["image"].convert("RGB")
+            if img.size != (pw, ph):
+                img = img.resize((pw, ph), Image.Resampling.LANCZOS)
+            rendered_cols.append((title, img))
+        elif isinstance(item, dict) and item.get("image_path"):
+            title = str(item.get("title", f"View {idx + 1}"))
+            img = _fit_photo_to_panel(Image.open(Path(item["image_path"])), pw, ph, cfg["bg_rgb"])
+            rendered_cols.append((title, img))
+        elif isinstance(item, dict):
+            title = str(item.get("title", f"Studio View {idx + 1}"))
+            if chosen == "pyrender":
+                try:
+                    img = _render_panel_pyrender(item, pw, ph, ssaa=ssaa, theme=theme)
+                except Exception:
+                    img = _render_panel_torch_pbr(item, pw, ph, ssaa=ssaa, theme=theme)
+            else:
+                img = _render_panel_torch_pbr(item, pw, ph, ssaa=ssaa, theme=theme)
+            rendered_cols.append((title, img))
+
+    n_cols = max(1, len(rendered_cols))
+    pad = 18
+    header_h = 58
+    title_h = 34
+    footer_h = 68
+
+    sheet_w = n_cols * pw + (n_cols + 1) * pad
+    sheet_h = header_h + title_h + ph + pad + footer_h + pad
+    sheet = Image.new("RGB", (sheet_w, sheet_h), cfg["header_bg"])
+    draw = ImageDraw.Draw(sheet)
+
+    title_font = _load_studio_font(22, bold=True)
+    panel_font = _load_studio_font(16, bold=False)
+    footer_font = _load_studio_font(14, bold=False)
+
+    if suptitle:
+        bbox = draw.textbbox((0, 0), suptitle, font=title_font)
+        tw = bbox[2] - bbox[0]
+        th = bbox[3] - bbox[1]
+        draw.text(
+            ((sheet_w - tw) // 2, (header_h - th) // 2),
+            suptitle,
+            fill=cfg["title_fg"],
+            font=title_font,
+        )
+
+    for col_i, (col_title, col_img) in enumerate(rendered_cols):
+        ox = pad + col_i * (pw + pad)
+        oy = header_h
+        tb = draw.textbbox((0, 0), col_title, font=panel_font)
+        ptw = tb[2] - tb[0]
+        pth = tb[3] - tb[1]
+        draw.text(
+            (ox + max(4, (pw - ptw) // 2), oy + max(2, (title_h - pth) // 2)),
+            col_title,
+            fill=cfg["subtitle_fg"],
+            font=panel_font,
+        )
+        img_y = oy + title_h
+        sheet.paste(col_img, (ox, img_y))
+        draw.rectangle(
+            [ox - 1, img_y - 1, ox + pw, img_y + ph],
+            outline=cfg["border_rgb"],
+            width=1,
+        )
+
+    # Clean metadata footer strip
+    m = metrics or {}
+    fy0 = header_h + title_h + ph + pad
+    draw.rectangle(
+        [pad, fy0, sheet_w - pad, fy0 + footer_h],
+        fill=(242, 244, 248) if theme == "light" else (30, 34, 44),
+        outline=cfg["border_rgb"],
+        width=1,
+    )
+
+    line1_parts: List[str] = []
+    if m.get("subject_id"):
+        line1_parts.append(f"Subject: {m['subject_id']}")
+    if m.get("m1b_mae_cm") is not None:
+        line1_parts.append(f"M1b MAE: {float(m['m1b_mae_cm']):.2f} cm (<2.0)")
+    if m.get("clip_verts") is not None or m.get("float_verts") is not None:
+        line1_parts.append(f"Sanity: clip={m.get('clip_verts', 0)} / float={m.get('float_verts', 0)}")
+    if m.get("hero_tris") is not None or m.get("mobile_tris") is not None:
+        line1_parts.append(
+            f"Tris: mobile={m.get('mobile_tris', '?')} / hero={m.get('hero_tris', '?')}"
+        )
+    if m.get("atlas_coverage_pct") is not None:
+        line1_parts.append(f"Atlas Exposed Skin: {float(m['atlas_coverage_pct']):.1f}%")
+
+    line2_parts: List[str] = []
+    if m.get("lockback_iou") is not None:
+        line2_parts.append(f"Lockback IoU: {float(m['lockback_iou']):.4f} (>=0.92)")
+    if m.get("boundary_drift_median_cm") is not None:
+        line2_parts.append(
+            f"Boundary Drift: med={float(m['boundary_drift_median_cm']):.2f}cm / "
+            f"p95={float(m.get('boundary_drift_p95_cm', 0.0)):.2f}cm"
+        )
+    if m.get("garment_de2000") is not None:
+        line2_parts.append(f"Garment dE2000: {float(m['garment_de2000']):.2f} (<=8.0)")
+    if m.get("max_pixel_diff") is not None:
+        line2_parts.append(f"Determinism diff: {int(m['max_pixel_diff'])}")
+    if m.get("gpu_cost_usd") is not None:
+        line2_parts.append(f"Est. GPU Cost: ${float(m['gpu_cost_usd']):.4f}")
+
+    line1 = "  |  ".join(line1_parts) if line1_parts else "AI Wardrobe — M-R6 Deterministic Studio Gate Sheet"
+    line2 = "  |  ".join(line2_parts) if line2_parts else "SSAO 16-tap (0.30, 35mm) · Linear Bloom (0.90, 7%) · ACES Narkowicz · Editorial Grade"
+
+    draw.text((pad + 16, fy0 + 12), line1, fill=cfg["title_fg"], font=footer_font)
+    draw.text((pad + 16, fy0 + 38), line2, fill=cfg["subtitle_fg"], font=footer_font)
+
+    pnginfo = PngImagePlugin.PngInfo()
+    pnginfo.add_text("Software", STUDIO_PNG_SOFTWARE)
+    sheet.save(out_path, format="PNG", pnginfo=pnginfo, compress_level=6, optimize=False)
+    return out_path
+
+
+# ---------------------------------------------------------------------------
+# M-R7a Additive G-Buffer Pass (synchronized beauty + depth + normal + mask)
+# ---------------------------------------------------------------------------
+
+PART_CLASS_IDS: Dict[str, int] = {
+    "bg": 0,
+    "skin_body": 1,
+    "head_neck": 2,
+    "pants": 3,
+    "tee": 4,
+    "jacket": 5,
+}
+
+PART_CLASS_NAMES: Dict[int, str] = {v: k for k, v in PART_CLASS_IDS.items()}
+
+
+def infer_part_class_id(mesh_spec: Dict[str, Any]) -> int:
+    """Resolve integer M-R7a part_mask class ID for a mesh spec."""
+    if mesh_spec.get("part_id") is not None:
+        return int(mesh_spec["part_id"])
+    role = str(
+        mesh_spec.get("role")
+        or infer_material_role(str(mesh_spec.get("name", "")), str(mesh_spec.get("color", "")))
+    )
+    if role == "skin":
+        return PART_CLASS_IDS["skin_body"]
+    if role == "pants":
+        return PART_CLASS_IDS["pants"]
+    if role == "tee":
+        return PART_CLASS_IDS["tee"]
+    if role == "jacket":
+        return PART_CLASS_IDS["jacket"]
+    return PART_CLASS_IDS["tee"]
+
+
+def _rasterize_gbuffer_geometry_torch(
+    panel: Dict[str, Any],
+    width: int,
+    height: int,
+    fov_y_deg: float = 34.0,
+) -> Dict[str, Any]:
+    """Deterministic 1x Z-buffer pass emitting exact synchronized depth, normal_cam, and part_mask.
+
+    Uses the exact same `compute_studio_camera` and `_rasterize_triangles_zbuffer`
+    as `_render_panel_torch_pbr` so geometry buffers align pixel-for-pixel with
+    the PBR studio beauty pass (both at 1x and 2x SSAA).
+    """
+    meshes = panel.get("meshes", [])
+    depth_m = np.full((height, width), np.nan, dtype=np.float32)
+    depth_u16 = np.full((height, width), 65535, dtype=np.uint16)
+    normal_cam_rgb = np.zeros((height, width, 3), dtype=np.uint8)
+    normal_cam_rgb[:, :, 0] = 128
+    normal_cam_rgb[:, :, 1] = 128
+    normal_cam_rgb[:, :, 2] = 255
+    part_mask = np.zeros((height, width), dtype=np.uint8)
+
+    if not meshes:
+        return {
+            "depth_m": depth_m,
+            "depth_u16": depth_u16,
+            "normal_cam_rgb": normal_cam_rgb,
+            "part_mask": part_mask,
+            "camera": None,
+        }
+
+    v_list: List[np.ndarray] = []
+    n_list: List[np.ndarray] = []
+    f_list: List[np.ndarray] = []
+    vp_list: List[np.ndarray] = []
+    tri_ds_list: List[np.ndarray] = []
+    v_offset = 0
+
+    for mspec in meshes:
+        v = np.asarray(mspec["vertices"], dtype=np.float32)
+        f = np.asarray(mspec["faces"], dtype=np.int64)
+        if len(v) == 0 or len(f) == 0:
+            continue
+        if mspec.get("normals") is not None and len(mspec["normals"]) == len(v):
+            n = np.asarray(mspec["normals"], dtype=np.float32)
+        else:
+            n = compute_smooth_vertex_normals(v, f)
+
+        pbr = resolve_pbr_params(mspec)
+        default_pid = infer_part_class_id(mspec)
+        if mspec.get("vertex_part_ids") is not None and len(mspec["vertex_part_ids"]) == len(v):
+            v_pids = np.asarray(mspec["vertex_part_ids"], dtype=np.uint8)
+        else:
+            v_pids = np.full(len(v), default_pid, dtype=np.uint8)
+
+        v_list.append(v)
+        n_list.append(n)
+        f_list.append(f + v_offset)
+        vp_list.append(v_pids)
+        tri_ds_list.append(np.full(len(f), bool(pbr["double_sided"]), dtype=bool))
+        v_offset += len(v)
+
+    if not v_list:
+        return {
+            "depth_m": depth_m,
+            "depth_u16": depth_u16,
+            "normal_cam_rgb": normal_cam_rgb,
+            "part_mask": part_mask,
+            "camera": None,
+        }
+
+    all_v = np.vstack(v_list)
+    all_n = np.vstack(n_list)
+    all_f = np.vstack(f_list)
+    all_vp = np.concatenate(vp_list)
+    tri_ds = np.concatenate(tri_ds_list)
+
+    azim = float(panel.get("azim", 90.0))
+    elev = float(panel.get("elev", 8.0))
+    cam = compute_studio_camera(
+        all_v, azim_deg=azim, elev_deg=elev, width=width, height=height, fov_y_deg=fov_y_deg
+    )
+
+    z_near = float(cam["near"])
+    z_far = float(cam["far"])
+    z_span = max(z_far - z_near, 1e-4)
+    depth_m.fill(np.float32(z_far))
+
+    rel = all_v.astype(np.float64) - cam["cam_pos"][None, :]
+    x_cam = rel @ cam["right"]
+    y_cam = rel @ cam["up"]
+    z_cam = rel @ cam["forward"]
+
+    z_safe = np.maximum(z_cam, z_near)
+    x_ndc = (x_cam * cam["fx"]) / z_safe
+    y_ndc = (y_cam * cam["fy"]) / z_safe
+    x_scr = (x_ndc * 0.5 + 0.5) * float(width)
+    y_scr = (0.5 - y_ndc * 0.5) * float(height)
+    z_norm_v = (z_cam - z_near) / z_span
+
+    tx = x_scr[all_f]
+    ty = y_scr[all_f]
+    tz = z_norm_v[all_f]
+
+    signed_area = (tx[:, 1] - tx[:, 0]) * (ty[:, 2] - ty[:, 0]) - (tx[:, 2] - tx[:, 0]) * (ty[:, 1] - ty[:, 0])
+    in_front = z_cam[all_f].min(axis=1) > z_near
+    cull_mask = in_front & (tri_ds | (signed_area < 0.0))
+
+    z_tri_buf = _rasterize_triangles_zbuffer(tx, ty, tz, width, height, cull_mask=cull_mask)
+    hit_mask = z_tri_buf != np.uint64(0xFFFFFFFFFFFFFFFF)
+
+    if np.any(hit_mask):
+        hit_flat = np.where(hit_mask)[0]
+        win_tri = (z_tri_buf[hit_flat] & np.uint64(0xFFFFFFFF)).astype(np.int64)
+        py_h = (hit_flat // width).astype(np.float64) + 0.5
+        px_h = (hit_flat % width).astype(np.float64) + 0.5
+
+        x0, x1, x2 = tx[win_tri, 0], tx[win_tri, 1], tx[win_tri, 2]
+        y0, y1, y2 = ty[win_tri, 0], ty[win_tri, 1], ty[win_tri, 2]
+        area_h = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        inv_a = 1.0 / np.where(np.abs(area_h) > 1e-12, area_h, 1.0)
+        w0 = np.clip(((x1 - px_h) * (y2 - py_h) - (x2 - px_h) * (y1 - py_h)) * inv_a, 0.0, 1.0)
+        w1 = np.clip(((x2 - px_h) * (y0 - py_h) - (x0 - px_h) * (y2 - py_h)) * inv_a, 0.0, 1.0)
+        w2 = np.clip(1.0 - w0 - w1, 0.0, 1.0)
+
+        f0 = all_f[win_tri, 0]
+        f1 = all_f[win_tri, 1]
+        f2 = all_f[win_tri, 2]
+        iz0 = 1.0 / z_safe[f0]
+        iz1 = 1.0 / z_safe[f1]
+        iz2 = 1.0 / z_safe[f2]
+        pw0 = w0 * iz0
+        pw1 = w1 * iz1
+        pw2 = w2 * iz2
+        pw_sum = np.maximum(pw0 + pw1 + pw2, 1e-12)
+        b0 = (pw0 / pw_sum).astype(np.float32)[:, None]
+        b1 = (pw1 / pw_sum).astype(np.float32)[:, None]
+        b2 = (pw2 / pw_sum).astype(np.float32)[:, None]
+
+        # Exact metric camera-space depth at winning pixel
+        pos_w = b0 * all_v[f0] + b1 * all_v[f1] + b2 * all_v[f2]
+        pix_z = ((pos_w.astype(np.float64) - cam["cam_pos"][None, :]) @ cam["forward"]).astype(np.float32)
+
+        # Smooth camera-space surface normals (+X right, +Y up, +Z toward camera)
+        norm_w = b0 * all_n[f0] + b1 * all_n[f1] + b2 * all_n[f2]
+        is_back = signed_area[win_tri] > 0.0
+        if np.any(is_back):
+            norm_w[is_back] = -norm_w[is_back]
+        norm_w = norm_w / np.maximum(np.linalg.norm(norm_w, axis=1, keepdims=True), 1e-6)
+
+        nx_c = (norm_w.astype(np.float64) @ cam["right"]).astype(np.float32)
+        ny_c = (norm_w.astype(np.float64) @ cam["up"]).astype(np.float32)
+        nz_c = (norm_w.astype(np.float64) @ (-cam["forward"])).astype(np.float32)
+        n_cam = np.stack([nx_c, ny_c, nz_c], axis=1)
+        n_cam = n_cam / np.maximum(np.linalg.norm(n_cam, axis=1, keepdims=True), 1e-6)
+        n_rgb = np.round(np.clip(n_cam * 0.5 + 0.5, 0.0, 1.0) * 255.0).astype(np.uint8)
+
+        # Sharp integer part_mask using dominant barycentric vertex
+        b_stack = np.concatenate([b0, b1, b2], axis=1)
+        dom_k = np.argmax(b_stack, axis=1)
+        tri_pids = np.stack([all_vp[f0], all_vp[f1], all_vp[f2]], axis=1)
+        pix_pid = tri_pids[np.arange(len(hit_flat)), dom_k]
+
+        pix_y = hit_flat // width
+        pix_x = hit_flat % width
+        depth_m[pix_y, pix_x] = pix_z
+        d_norm = np.clip((pix_z.astype(np.float64) - z_near) / z_span, 0.0, 1.0)
+        # Keep foreground strictly in [0, 65534] so 65535 unambiguously marks background
+        depth_u16[pix_y, pix_x] = np.round(d_norm * 65534.0).astype(np.uint16)
+        normal_cam_rgb[pix_y, pix_x] = n_rgb
+        part_mask[pix_y, pix_x] = pix_pid
+
+    # Enrich camera metadata with explicit pixel-space intrinsics for lockback QA
+    cam_out = dict(cam)
+    cam_out["width"] = int(width)
+    cam_out["height"] = int(height)
+    cam_out["fov_y_deg"] = float(fov_y_deg)
+    cam_out["azim_deg"] = float(azim)
+    cam_out["elev_deg"] = float(elev)
+    cam_out["fx_px"] = float(0.5 * width * cam["fx"])
+    cam_out["fy_px"] = float(0.5 * height * cam["fy"])
+    cam_out["cx_px"] = float(0.5 * width)
+    cam_out["cy_px"] = float(0.5 * height)
+
+    return {
+        "depth_m": depth_m,
+        "depth_u16": depth_u16,
+        "normal_cam_rgb": normal_cam_rgb,
+        "part_mask": part_mask,
+        "camera": cam_out,
+    }
+
+
+def render_panel_gbuffer(
+    panel: Dict[str, Any],
+    width: int = 768,
+    height: int = 1024,
+    ssaa: int = 2,
+    theme: str = "light",
+    backend: str = "auto",
+    fov_y_deg: float = 34.0,
+) -> Dict[str, Any]:
+    """Render a synchronized M-R7a G-buffer pack for a single studio camera view.
+
+    Returns dict with:
+      - `beauty_rgb`: PIL.Image (RGB, width x height)
+      - `depth_m`: float32 [H, W] camera-space metric depth in meters (bg = z_far)
+      - `depth_u16`: uint16 [H, W] linearized depth normalized to [z_near, z_far] (bg = 65535)
+      - `normal_cam_rgb`: uint8 [H, W, 3] smooth camera-space surface normals RGB
+      - `part_mask`: uint8 [H, W] integer class map (0=bg, 1=skin_body, 2=head_neck, 3=pants, 4=tee, 5=jacket)
+      - `bg_rgb`: uint8 [H, W, 3] studio cyclorama plate (for studio foreground segmentation QA)
+      - `camera`: camera intrinsics & extrinsics metadata dict
+      - `backend_used`: "pyrender" | "torch"
+    """
+    chosen = _resolve_backend(backend)
+    backend_used = chosen
+    if chosen == "pyrender":
+        try:
+            beauty_img = _render_panel_pyrender(panel, width, height, ssaa=ssaa, theme=theme)
+        except Exception:
+            backend_used = "torch"
+            beauty_img = _render_panel_torch_pbr(panel, width, height, ssaa=ssaa, theme=theme)
+    else:
+        beauty_img = _render_panel_torch_pbr(panel, width, height, ssaa=ssaa, theme=theme)
+
+    geom = _rasterize_gbuffer_geometry_torch(panel, width=width, height=height, fov_y_deg=fov_y_deg)
+    bg_plate = render_cyclorama_backdrop(width, height, theme=theme)
+    bg_u8 = np.round(np.clip(bg_plate, 0.0, 1.0) * 255.0).astype(np.uint8)
+
+    return {
+        "beauty_rgb": beauty_img,
+        "depth_m": geom["depth_m"],
+        "depth_u16": geom["depth_u16"],
+        "normal_cam_rgb": geom["normal_cam_rgb"],
+        "part_mask": geom["part_mask"],
+        "bg_rgb": bg_u8,
+        "camera": geom["camera"],
+        "backend_used": backend_used,
+    }

@@ -3,6 +3,8 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import { supabase } from '../supabase';
 import type {
   MeasurementsSummary,
+  MultiViewPhotoUrls,
+  PhotoSlotKey,
   SpikeGateId,
   SpikeGateRow,
   SpikeGateStatus,
@@ -11,6 +13,7 @@ import type {
 } from './types';
 
 export const SPIKE_ARTIFACTS_BUCKET = 'spike-artifacts';
+export const SPIKE_PHOTO_UPLOAD_WIDTH_PX = 1536;
 
 function sanitizeSubjectId(raw: string): string {
   const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
@@ -18,21 +21,22 @@ function sanitizeSubjectId(raw: string): string {
 }
 
 /**
- * Resize (preserving full-body portrait aspect ratio) and upload a captured photo
- * to Supabase Storage (`spike-artifacts` bucket) using the same base64 +
- * expo-file-system pattern used by GarmentUploadScreen.
+ * Resize (preserving full-body portrait aspect ratio at 1536px for M-R5 crisp texels)
+ * and upload a captured photo to Supabase Storage (`spike-artifacts` bucket) using
+ * the same base64 + expo-file-system pattern used by GarmentUploadScreen.
  */
 export async function uploadSpikePhoto(
   localUri: string,
-  subjectId: string
+  subjectId: string,
+  viewTag?: PhotoSlotKey | 'portrait'
 ): Promise<string> {
   const safeSubject = sanitizeSubjectId(subjectId);
 
-  // Preserve full-body aspect ratio by constraining width only (1024px)
+  // Preserve full-body aspect ratio by constraining width to 1536px (M-R5: 2.25x sharper texels)
   const manipulated = await ImageManipulator.manipulateAsync(
     localUri,
-    [{ resize: { width: 1024 } }],
-    { compress: 0.85, format: ImageManipulator.SaveFormat.JPEG }
+    [{ resize: { width: SPIKE_PHOTO_UPLOAD_WIDTH_PX } }],
+    { compress: 0.86, format: ImageManipulator.SaveFormat.JPEG }
   );
 
   const base64 = await FileSystem.readAsStringAsync(manipulated.uri, {
@@ -40,7 +44,8 @@ export async function uploadSpikePhoto(
   });
   const byteArray = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 
-  const storagePath = `inputs/${safeSubject}/${Date.now()}.jpg`;
+  const suffix = viewTag ? `_${viewTag}` : '';
+  const storagePath = `inputs/${safeSubject}/${Date.now()}${suffix}.jpg`;
   const { error: uploadError } = await supabase.storage
     .from(SPIKE_ARTIFACTS_BUCKET)
     .upload(storagePath, byteArray, {
@@ -67,6 +72,7 @@ export async function createSpikeJob(params: {
   subjectId: string;
   gate: SpikeGateId;
   photoUrl?: string | null;
+  photoUrls?: MultiViewPhotoUrls | null;
   measurements?: TapeMeasurements | null;
 }): Promise<SpikeJobRow> {
   const safeSubject = sanitizeSubjectId(params.subjectId);
@@ -84,6 +90,18 @@ export async function createSpikeJob(params: {
     cleanMeasurements.height_cm = params.measurements.height_cm;
   }
 
+  const mergedPhotoUrls: MultiViewPhotoUrls = {
+    ...(params.measurements?._photo_urls || {}),
+    ...(params.photoUrls || {}),
+  };
+  const primaryPhotoUrl = params.photoUrl || mergedPhotoUrls.front || null;
+  if (primaryPhotoUrl && !mergedPhotoUrls.front) {
+    mergedPhotoUrls.front = primaryPhotoUrl;
+  }
+  if (Object.keys(mergedPhotoUrls).length > 0) {
+    cleanMeasurements._photo_urls = mergedPhotoUrls;
+  }
+
   const { data, error } = await supabase
     .from('spike_jobs')
     .insert([
@@ -91,7 +109,7 @@ export async function createSpikeJob(params: {
         subject_id: safeSubject,
         gate: params.gate,
         status: 'pending',
-        photo_url: params.photoUrl || null,
+        photo_url: primaryPhotoUrl,
         measurements: cleanMeasurements,
         progress_message: 'Queued — waiting for Colab GPU worker...',
       },

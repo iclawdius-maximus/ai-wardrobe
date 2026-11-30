@@ -47,6 +47,7 @@ from m2_drape import (  # v19 (Neon M3a): body-tailored builders + exact QA
     _compute_body_vertex_normals,
     _nearest_body_points,
     _push_garment_outside_body,
+    compute_garment_metric_uvs,
     evaluate_drape_sanity,
     load_or_build_garment,
     simulate_drape_pbd,
@@ -207,7 +208,7 @@ def _measure_layer_clearance(outer_v, inner_v, inner_f, near_radius_m=0.050):
     }
 
 
-def load_or_drape_layer(
+def load_or_drape_layer_with_uvs(
     garment_type: str,
     body_verts: np.ndarray,
     body_faces: np.ndarray,
@@ -215,21 +216,14 @@ def load_or_drape_layer(
     layer_rank: int,
     inner_layers: Sequence[Tuple[np.ndarray, np.ndarray]] = (),
     body_norms: Optional[np.ndarray] = None,
-) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
-    """Build/load a v19 tailored garment and drape it deterministically (Neon M3a).
-
-    Every garment is constructed against the BODY via load_or_build_garment
-    (body-tailored tee/pants with pre-drape clearance passes). PBD runs with
-    exact outward-normal collision (body_faces). Rank>1 layers additionally
-    get horizontal separation outside inner garments in the overlap band.
-    Per-layer sanity QA is evaluated STRICTLY against the body (thresholds
-    unchanged: 1.5mm / 65mm / 1% / 5%).
-    """
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, Any]]:
+    """Build/load a v19 tailored garment, preserve M-R3 metric UVs (1 UV = 0.25m), and drape it."""
     spec = GARMENT_SPECS[garment_type]
     loaded_from_cache = False
     verts: Optional[np.ndarray] = None
     faces: Optional[np.ndarray] = None
     pinned: Optional[np.ndarray] = None
+    uvs: Optional[np.ndarray] = None
 
     if existing_npz is not None and existing_npz.exists():
         data = np.load(existing_npz)
@@ -247,12 +241,19 @@ def load_or_drape_layer(
                 y_max = float(verts[:, 1].max())
                 y_min = float(verts[:, 1].min())
                 pinned = verts[:, 1] >= (y_max - 0.08 * max(0.1, y_max - y_min))
+            if "uvs" in data and len(data["uvs"]) == len(verts):
+                uvs = np.asarray(data["uvs"], dtype=np.float32)
             loaded_from_cache = True
 
     if not loaded_from_cache or verts is None or faces is None or pinned is None:
-        verts, faces, pinned, _ = load_or_build_garment(
+        verts, faces, pinned, g_meta = load_or_build_garment(
             body_verts, garment_type, body_faces=body_faces
         )
+        if isinstance(g_meta, dict) and g_meta.get("uvs") is not None and len(g_meta["uvs"]) == len(verts):
+            uvs = np.asarray(g_meta["uvs"], dtype=np.float32)
+
+    if uvs is None or len(uvs) != len(verts):
+        uvs = compute_garment_metric_uvs(verts, faces, garment_type=garment_type, tile_m=0.25)
 
     clearance_m = 0.0055
     draped_verts, qa = simulate_drape_pbd(
@@ -267,10 +268,6 @@ def load_or_drape_layer(
         body_faces=body_faces,
     )
 
-    # v20.2 (Neon underarm/overlap plan): order body-guard FIRST, inner-garment
-    # separation LAST — the old order let the body guard drag outer verts back
-    # toward the body, which sits INSIDE the pants volume at overlap heights,
-    # re-colliding them with the waistband (42 tee verts <2mm from pants).
     if inner_layers:
         layer_gap_m = 0.008
         if body_norms is None:
@@ -278,7 +275,6 @@ def load_or_drape_layer(
                 np.asarray(body_verts, dtype=np.float64),
                 np.asarray(body_faces, dtype=np.int64),
             )
-        # 1. body guard first (light; verts inside pants stay — the pants pass owns them)
         draped_verts = _push_garment_outside_body(
             draped_verts,
             faces,
@@ -288,24 +284,18 @@ def load_or_drape_layer(
             min_face_clear_m=0.0035,
             pinned_mask=None,
         ).astype(np.float32)
-        # 2. dense inner-garment separation LAST (owns the final word)
         for inner_v, inner_f in inner_layers:
             draped_verts = _push_outer_over_inner(
                 draped_verts, faces, inner_v, inner_f, layer_gap_m=layer_gap_m
             )
-        # measured layering post-condition (additive QA metric; not a sanity gate)
         layer_clr = _measure_layer_clearance(draped_verts, inner_layers[-1][0], inner_layers[-1][1])
     else:
         layer_clr = None
 
-    # v19.1: re-enforce outward winding AFTER draping — PBD/clearance vertex
-    # movement can tilt faces so their normals disagree with the body again
-    # (3D viewers cull back-faces: torso showed through the tee, J 2026-11-30).
     if body_faces is not None:
         from m2_drape import _fix_garment_winding
         draped_verts, faces = _fix_garment_winding(draped_verts, faces, body_verts, body_faces)
 
-    # Per-layer sanity QA strictly against BODY (thresholds unchanged)
     sanity = evaluate_drape_sanity(draped_verts, body_verts, body_faces=body_faces)
     qa_out = {
         **qa,
@@ -323,7 +313,30 @@ def load_or_drape_layer(
             (layer_clr or {}).get("min_signed_clearance_mm") if layer_clr is not None else None
         ),
         "inner_layer_clearance_qa": layer_clr,
+        "uv_tile_m": 0.25,
     }
+    return draped_verts, faces, uvs, qa_out
+
+
+def load_or_drape_layer(
+    garment_type: str,
+    body_verts: np.ndarray,
+    body_faces: np.ndarray,
+    existing_npz: Optional[Path],
+    layer_rank: int,
+    inner_layers: Sequence[Tuple[np.ndarray, np.ndarray]] = (),
+    body_norms: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, Any]]:
+    """Backward-compatible 3-tuple wrapper around `load_or_drape_layer_with_uvs`."""
+    draped_verts, faces, _uvs, qa_out = load_or_drape_layer_with_uvs(
+        garment_type=garment_type,
+        body_verts=body_verts,
+        body_faces=body_faces,
+        existing_npz=existing_npz,
+        layer_rank=layer_rank,
+        inner_layers=inner_layers,
+        body_norms=body_norms,
+    )
     return draped_verts, faces, qa_out
 
 
@@ -332,10 +345,23 @@ def _load_optional_appearance(
     body_verts: np.ndarray,
     body_faces: np.ndarray,
 ) -> Dict[str, Any]:
-    """Load optional M-R2 `appearance.json` if present alongside the subject workspace."""
-    appearance_json = drapes_root.parent / "appearance.json"
+    """Load optional M-R2 `appearance.json` and M-R5 `textures/body_albedo_1024.jpg` if present."""
+    subject_dir = drapes_root.parent
+    appearance_json = subject_dir / "appearance.json"
+    albedo_jpg = subject_dir / "textures" / "body_albedo_1024.jpg"
+    out: Dict[str, Any] = {}
+
+    if albedo_jpg.exists():
+        try:
+            from PIL import Image
+
+            out["body_albedo_image"] = Image.open(albedo_jpg).convert("RGB")
+            out["body_albedo_path"] = str(albedo_jpg)
+        except Exception:
+            pass
+
     if not appearance_json.exists():
-        return {}
+        return out
     try:
         from photo_appearance import (
             compute_anatomical_skin_vertex_colors,
@@ -354,14 +380,15 @@ def _load_optional_appearance(
         vc = None
         if skin_rgb is not None and len(body_verts) == int(regions_obj.get("vertex_count", len(body_verts))):
             vc = compute_anatomical_skin_vertex_colors(body_verts, body_faces, skin_rgb, reg_dict)
-        return {
+        out.update({
             "appearance": app,
             "body_vertex_colors": vc,
             "body_color_hex": app.get("skin_hex") or "#D6BFA9",
             "body_rgba": tuple([int(round(c)) for c in skin_rgb[:3]] + [255]) if skin_rgb else (206, 178, 156, 255),
-        }
+        })
+        return out
     except Exception:
-        return {}
+        return out
 
 
 def _compose_and_render_once(
@@ -374,7 +401,8 @@ def _compose_and_render_once(
     title: str,
     seed: int = 42,
     use_detail_mesh: bool = True,
-) -> Tuple[List[Any], Dict[str, Any], Dict[str, Any]]:
+    return_hero_specs: bool = False,
+) -> Any:
     """Execute one completely independent, deterministic compose + render pass.
 
     ALL PBD simulation and `evaluate_drape_sanity` (1.5mm/65mm/1%/5%) execute
@@ -393,6 +421,7 @@ def _compose_and_render_once(
     body_color_hex = str(app_info.get("body_color_hex", "#D6BFA9"))
     body_rgba = tuple(app_info.get("body_rgba", (206, 178, 156, 255)))
     body_vc = app_info.get("body_vertex_colors")
+    body_albedo_img = app_info.get("body_albedo_image")
 
     inner_layers: List[Tuple[np.ndarray, np.ndarray]] = []
     control_garments: List[Dict[str, Any]] = []
@@ -406,7 +435,7 @@ def _compose_and_render_once(
 
     for rank, garment_type in enumerate(ordered_layers, start=1):
         candidate_npz = drapes_root / garment_type / f"{garment_type}_{pose_name}.npz"
-        g_verts, g_faces, qa = load_or_drape_layer(
+        g_verts, g_faces, g_uvs, qa = load_or_drape_layer_with_uvs(
             garment_type=garment_type,
             body_verts=body_verts,
             body_faces=body_faces,
@@ -433,6 +462,7 @@ def _compose_and_render_once(
             "name": layer_name,
             "vertices": g_verts,
             "faces": g_faces,
+            "uv": g_uvs,
             "color": g_hex,
             "alpha": 1.0,
         })
@@ -441,6 +471,7 @@ def _compose_and_render_once(
             "garment_type": garment_type,
             "vertices": g_verts,
             "faces": g_faces,
+            "uv": g_uvs,
             "rgba": g_rgba,
             "color_hex": g_hex,
         })
@@ -456,10 +487,13 @@ def _compose_and_render_once(
             body_vertex_colors=body_vc,
             body_color_hex=body_color_hex,
             body_rgba=body_rgba,
+            body_albedo_image=body_albedo_img,
         )
         export_scene_meshes: List[Any] = detail["detail_scene_mobile"]
         studio_render_specs: List[Dict[str, Any]] = detail["detail_scene_hero"]
         detail_mesh_qa = detail["detail_mesh_qa"]
+        if body_albedo_img is not None:
+            detail_mesh_qa["body_albedo_baked"] = True
     else:
         export_scene_meshes = scene_meshes
         studio_render_specs = render_specs
@@ -476,6 +510,8 @@ def _compose_and_render_once(
         ssaa=2,
         theme="light",
     )
+    if return_hero_specs:
+        return export_scene_meshes, layer_qa, detail_mesh_qa, studio_render_specs, app_data
     return export_scene_meshes, layer_qa, detail_mesh_qa
 
 
@@ -526,6 +562,8 @@ def run_compose(
     out_dir: Path,
     seed: int = 42,
     force: bool = False,
+    input_photo: Optional[Path] = None,
+    export_gbuffers: bool = False,
 ) -> Dict[str, Any]:
     """Checkpoint-safe M3a / M3b multi-garment composition + determinism test."""
     if not body_npz.exists():
@@ -543,15 +581,21 @@ def run_compose(
     dressed_glb = DEFAULT_EXPORTS_DIR / f"{gate_id.lower()}_dressed_avatar_{subject_id}.glb"
     det_json = DEFAULT_EXPORTS_DIR / f"{gate_id.lower()}_determinism_{subject_id}.json"
 
+    albedo_path = out_dir / subject_id / "textures" / "body_albedo_1024.jpg"
+    app_path = out_dir / subject_id / "appearance.json"
+
     input_sig = hash_inputs({
         "subject_id": subject_id,
         # Content hash: body mesh is overwritten in place upstream
         "body_npz": sha256_file(body_npz),
+        "body_albedo": sha256_file(albedo_path) if albedo_path.exists() else None,
+        "appearance": sha256_file(app_path) if app_path.exists() else None,
         "ordered_layers": ordered,
         "tuck_mode": tuck_mode,
         "pose_name": pose_name,
         "seed": seed,
-        "version": "m3_v7",
+        "export_gbuffers": bool(export_gbuffers),
+        "version": "m3_v8",
     })
 
     if not force and ckpt.is_done(f"compose_{gate_id}", input_sig, [render_1, diff_png, dressed_glb, det_json]):
@@ -566,9 +610,20 @@ def run_compose(
     drapes_root = out_dir / subject_id / "drapes"
     title = f"{gate_id} — Deterministic Outfit ({' + '.join(ordered)} | {tuck_mode})"
 
+    side_by_side_png: Optional[Path] = None
+    gbuffer_pack: Optional[Dict[str, Any]] = None
+
     with StageTimer(f"{gate_id.lower()}_compose:{subject_id}") as timer:
-        scene_meshes_1, layer_qa, detail_mesh_qa = _compose_and_render_once(
-            body_verts, body_faces, ordered, drapes_root, pose_name, render_1, title, seed=seed
+        scene_meshes_1, layer_qa, detail_mesh_qa, hero_specs, _app_data = _compose_and_render_once(
+            body_verts,
+            body_faces,
+            ordered,
+            drapes_root,
+            pose_name,
+            render_1,
+            title,
+            seed=seed,
+            return_hero_specs=True,
         )
         # Independent second pass to prove deterministic one-to-many composition
         _scene_meshes_2, _, _ = _compose_and_render_once(
@@ -584,6 +639,47 @@ def run_compose(
             )
         determinism = verify_pixel_determinism(render_1, render_2, diff_png)
 
+        # Optional M-R6 side-by-side visual gate sheet when input photo is supplied
+        if input_photo is not None and Path(input_photo).exists():
+            from render_studio import render_side_by_side_gate_sheet
+
+            side_by_side_png = compose_dir / f"{gate_id.lower()}_side_by_side_{subject_id}.png"
+            total_clips = sum(int((q or {}).get("clipping_vertex_count", 0)) for q in layer_qa.values())
+            total_floats = sum(int((q or {}).get("floating_vertex_count", 0)) for q in layer_qa.values())
+            render_side_by_side_gate_sheet(
+                input_photo=Path(input_photo),
+                studio_panels=[
+                    {"title": "Studio Front", "meshes": hero_specs, "azim": 90.0, "elev": 8.0},
+                    {"title": "Studio 3/4", "meshes": hero_specs, "azim": 55.0, "elev": 8.0},
+                    {"title": "Studio Back", "meshes": hero_specs, "azim": -90.0, "elev": 8.0},
+                ],
+                metrics={
+                    "subject_id": subject_id,
+                    "clip_verts": total_clips,
+                    "float_verts": total_floats,
+                    "mobile_tris": detail_mesh_qa.get("mobile_tri_count"),
+                    "hero_tris": detail_mesh_qa.get("hero_tri_count"),
+                    "max_pixel_diff": determinism["max_pixel_diff"],
+                },
+                out_path=side_by_side_png,
+                suptitle=f"M-R6 Visual Realism Gate — {subject_id} ({' + '.join(ordered)})",
+            )
+
+        # Optional M-R7a G-buffer pack export from M-R4 hero LOD mesh
+        if export_gbuffers:
+            from gbuffer_export import export_gbuffer_pack
+
+            gbuffer_pack = export_gbuffer_pack(
+                hero_render_specs=hero_specs,
+                out_dir=compose_dir / "gbuffers" / "front",
+                control_body_verts=body_verts,
+                azim_deg=90.0,
+                elev_deg=8.0,
+                width=768,
+                height=1024,
+                view_name="front",
+            )
+
     report = {
         "gate_id": gate_id,
         "subject_id": subject_id,
@@ -594,6 +690,7 @@ def run_compose(
         "layer_qa": layer_qa,
         "detail_mesh_qa": detail_mesh_qa,
         "determinism": determinism,
+        "gbuffer_meta": gbuffer_pack["meta"] if gbuffer_pack else None,
         "timing": timer.to_dict(),
     }
     atomic_write_json(det_json, report)
@@ -604,6 +701,8 @@ def run_compose(
         "dressed_glb": str(dressed_glb),
         "mobile_glb": str(dressed_glb),
         "determinism_json": str(det_json),
+        "side_by_side_png": str(side_by_side_png) if side_by_side_png else None,
+        "gbuffer_dir": gbuffer_pack["out_dir"] if gbuffer_pack else None,
     }
     ckpt.save(f"compose_{gate_id}", input_sig, outputs, report)
 

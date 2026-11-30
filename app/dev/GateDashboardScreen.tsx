@@ -41,12 +41,26 @@ import {
   type M1SubjectProgress,
   type DrapePoseArtifact,
   type MeasurementsSummary,
+  type MultiViewPhotoUrls,
+  type PhotoSlotKey,
   type SpikeArtifactUrls,
   type SpikeGateId,
   type SpikeGateRow,
   type SpikeJobRow,
   type TapeMeasurements,
 } from '../../lib/spike';
+
+const CAPTURE_PHOTO_SLOTS: Array<{
+  key: PhotoSlotKey;
+  label: string;
+  angle: string;
+  required: boolean;
+}> = [
+  { key: 'front', label: 'Front', angle: '0°', required: true },
+  { key: 'right', label: 'Right', angle: '90°', required: false },
+  { key: 'back', label: 'Back', angle: '180°', required: false },
+  { key: 'left', label: 'Left', angle: '270°', required: false },
+];
 
 type DashboardTab = 'gates' | 'capture' | 'results';
 
@@ -242,7 +256,14 @@ function GateDashboardScreenInner() {
   const [showNewSubjectInput, setShowNewSubjectInput] = useState(false);
   const [newSubjectName, setNewSubjectName] = useState('');
   const [subjectDrafts, setSubjectDrafts] = useState<Record<string, SubjectMeasurementDraft>>({});
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const [photoSlots, setPhotoSlots] = useState<Record<PhotoSlotKey, string | null>>({
+    front: null,
+    right: null,
+    back: null,
+    left: null,
+  });
+  const [activePhotoSlot, setActivePhotoSlot] = useState<PhotoSlotKey>('front');
+  const photoUri = photoSlots.front;
   const [chestInput, setChestInput] = useState('');
   const [waistInput, setWaistInput] = useState('');
   const [hipsInput, setHipsInput] = useState('');
@@ -508,53 +529,68 @@ function GateDashboardScreenInner() {
     [gatesMap, jobs, latestJobByGate]
   );
 
-  const handlePickPhoto = useCallback(async (source: 'camera' | 'library') => {
-    try {
-      if (source === 'camera') {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (perm.status !== 'granted') {
-          Alert.alert('Permission needed', 'Camera access is required to capture a test photo.');
-          return;
+  const handlePickPhoto = useCallback(
+    async (source: 'camera' | 'library', targetSlot?: PhotoSlotKey) => {
+      const slot = targetSlot ?? activePhotoSlot;
+      try {
+        let pickedUri: string | null = null;
+        if (source === 'camera') {
+          const perm = await ImagePicker.requestCameraPermissionsAsync();
+          if (perm.status !== 'granted') {
+            Alert.alert('Permission needed', 'Camera access is required to capture a test photo.');
+            return;
+          }
+          const res = await ImagePicker.launchCameraAsync({
+            mediaTypes: ['images'],
+            allowsEditing: false,
+            quality: 0.92,
+          });
+          if (!res.canceled && res.assets?.[0]?.uri) {
+            pickedUri = res.assets[0].uri;
+          }
+        } else {
+          const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (perm.status !== 'granted') {
+            Alert.alert('Permission needed', 'Photo library access is required to choose a photo.');
+            return;
+          }
+          const res = await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            allowsEditing: false,
+            quality: 0.92,
+          });
+          if (!res.canceled && res.assets?.[0]?.uri) {
+            pickedUri = res.assets[0].uri;
+          }
         }
-        const res = await ImagePicker.launchCameraAsync({
-          mediaTypes: ['images'],
-          allowsEditing: false,
-          quality: 0.9,
-        });
-        if (!res.canceled && res.assets?.[0]?.uri) {
-          setPhotoUri(res.assets[0].uri);
+        if (pickedUri) {
+          setPhotoSlots((prev) => {
+            const next = { ...prev, [slot]: pickedUri };
+            const nextEmpty = CAPTURE_PHOTO_SLOTS.find((s) => s.key !== slot && !next[s.key]);
+            if (nextEmpty) {
+              setActivePhotoSlot(nextEmpty.key);
+            }
+            return next;
+          });
         }
-      } else {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (perm.status !== 'granted') {
-          Alert.alert('Permission needed', 'Photo library access is required to choose a photo.');
-          return;
-        }
-        const res = await ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ['images'],
-          allowsEditing: false,
-          quality: 0.9,
-        });
-        if (!res.canceled && res.assets?.[0]?.uri) {
-          setPhotoUri(res.assets[0].uri);
-        }
+      } catch (err) {
+        Alert.alert(
+          'Photo picker error',
+          err instanceof Error ? err.message : 'Unable to pick photo'
+        );
       }
-    } catch (err) {
-      Alert.alert(
-        'Photo picker error',
-        err instanceof Error ? err.message : 'Unable to pick photo'
-      );
-    }
-  }, []);
+    },
+    [activePhotoSlot]
+  );
 
   const handleRunPipeline = useCallback(async () => {
     const gateDef = SPIKE_GATE_MAP[selectedGate];
     const trimmedSubject = sanitizeSpikeSubjectId(subjectId) || gateDef.defaultSubjectId;
 
-    if (gateDef.requiresPhoto && !photoUri) {
+    if (gateDef.requiresPhoto && !photoSlots.front) {
       Alert.alert(
-        'Photo recommended',
-        `Gate ${selectedGate} expects a clothed subject photo. Take or pick a photo first.`
+        'Front photo required',
+        `Gate ${selectedGate} expects a Front (0°) clothed subject photo. Capture or pick the Front slot first.`
       );
       return;
     }
@@ -585,15 +621,26 @@ function GateDashboardScreenInner() {
 
     setSubmitting(true);
     try {
-      let uploadedPhotoUrl: string | null = null;
-      if (photoUri) {
-        uploadedPhotoUrl = await uploadSpikePhoto(photoUri, trimmedSubject);
+      const uploadedPhotoUrls: MultiViewPhotoUrls = {};
+      const slotEntries = CAPTURE_PHOTO_SLOTS.filter((s) => Boolean(photoSlots[s.key]));
+      if (slotEntries.length > 0) {
+        const uploadedList = await Promise.all(
+          slotEntries.map(async (s) => {
+            const uri = photoSlots[s.key] as string;
+            const url = await uploadSpikePhoto(uri, trimmedSubject, s.key);
+            return [s.key, url] as const;
+          })
+        );
+        for (const [key, url] of uploadedList) {
+          uploadedPhotoUrls[key] = url;
+        }
       }
 
       const createdJob = await createSpikeJob({
         subjectId: trimmedSubject,
         gate: selectedGate,
-        photoUrl: uploadedPhotoUrl,
+        photoUrl: uploadedPhotoUrls.front || null,
+        photoUrls: Object.keys(uploadedPhotoUrls).length > 0 ? uploadedPhotoUrls : null,
         measurements,
       });
 
@@ -608,7 +655,7 @@ function GateDashboardScreenInner() {
     } finally {
       setSubmitting(false);
     }
-  }, [selectedGate, subjectId, photoUri, chestInput, waistInput, hipsInput, heightInput, subjectRoster]);
+  }, [selectedGate, subjectId, photoSlots, chestInput, waistInput, hipsInput, heightInput, subjectRoster]);
 
   const handleRetryJob = useCallback(async (job: SpikeJobRow) => {
     setSubmitting(true);
@@ -1252,43 +1299,109 @@ function GateDashboardScreenInner() {
             </View>
           </View>
 
-          {/* Guided Photo Capture */}
+          {/* Guided 4-Slot Multi-View Photo Capture (M-R5 / 1536px) */}
           <View style={styles.card}>
             <Text style={styles.cardTitle}>
-              3. Clothed Body Photo{' '}
-              {SPIKE_GATE_MAP[selectedGate].requiresPhoto ? '(Required)' : '(Optional)'}
+              3. Clothed Body Photos — 4-Angle Turnaround{' '}
+              {SPIKE_GATE_MAP[selectedGate].requiresPhoto ? '(Front Required)' : '(Optional)'}
             </Text>
             <Text style={styles.captureGuideText}>
-              Stand head-to-toe in fitted everyday clothes, arms slightly relaxed (A-pose), even lighting.
+              1× lens (never 0.5×), 7–10 ft away, chest height, relaxed A-pose, even lighting. Front (0°) is required; Right/Back/Left unlock full 360° M-R5 skin texture projection at 1536px.
             </Text>
+
+            <View style={styles.photoSlotStrip}>
+              {CAPTURE_PHOTO_SLOTS.map((slot) => {
+                const uri = photoSlots[slot.key];
+                const isActive = activePhotoSlot === slot.key;
+                return (
+                  <TouchableOpacity
+                    key={slot.key}
+                    style={[
+                      styles.photoSlotCard,
+                      isActive && styles.photoSlotCardActive,
+                      uri ? styles.photoSlotCardFilled : null,
+                    ]}
+                    onPress={() => setActivePhotoSlot(slot.key)}
+                    disabled={submitting}
+                  >
+                    {uri ? (
+                      <ExpoImage
+                        source={{ uri }}
+                        style={styles.photoSlotThumb}
+                        contentFit="cover"
+                      />
+                    ) : (
+                      <View style={styles.photoSlotEmpty}>
+                        <Text style={styles.photoSlotAngle}>{slot.angle}</Text>
+                      </View>
+                    )}
+                    <Text style={styles.photoSlotLabel} numberOfLines={1}>
+                      {slot.label}
+                    </Text>
+                    <Text style={styles.photoSlotSub}>
+                      {uri ? 'Ready' : slot.required ? 'Required' : 'Optional'}
+                    </Text>
+                    {uri ? (
+                      <TouchableOpacity
+                        style={styles.photoSlotClearBtn}
+                        onPress={() =>
+                          setPhotoSlots((prev) => ({ ...prev, [slot.key]: null }))
+                        }
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      >
+                        <Text style={styles.photoSlotClearText}>×</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
 
             <View style={styles.photoBtnRow}>
               <TouchableOpacity
                 style={styles.photoBtn}
-                onPress={() => handlePickPhoto('camera')}
+                onPress={() => handlePickPhoto('camera', activePhotoSlot)}
                 disabled={submitting}
               >
-                <Text style={styles.photoBtnText}>Take Photo</Text>
+                <Text style={styles.photoBtnText}>
+                  Take {CAPTURE_PHOTO_SLOTS.find((s) => s.key === activePhotoSlot)?.label}
+                </Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.photoBtnSecondary}
-                onPress={() => handlePickPhoto('library')}
+                onPress={() => handlePickPhoto('library', activePhotoSlot)}
                 disabled={submitting}
               >
-                <Text style={styles.photoBtnSecondaryText}>Pick from Library</Text>
+                <Text style={styles.photoBtnSecondaryText}>
+                  Pick {CAPTURE_PHOTO_SLOTS.find((s) => s.key === activePhotoSlot)?.label}
+                </Text>
               </TouchableOpacity>
             </View>
 
-            {photoUri ? (
+            {photoSlots[activePhotoSlot] ? (
+              <View style={styles.selectedPhotoWrap}>
+                <ExpoImage
+                  source={{ uri: photoSlots[activePhotoSlot] as string }}
+                  style={styles.selectedPhoto}
+                  contentFit="contain"
+                />
+                <TouchableOpacity
+                  onPress={() =>
+                    setPhotoSlots((prev) => ({ ...prev, [activePhotoSlot]: null }))
+                  }
+                >
+                  <Text style={styles.removePhotoText}>
+                    Remove {CAPTURE_PHOTO_SLOTS.find((s) => s.key === activePhotoSlot)?.label} photo
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : photoUri ? (
               <View style={styles.selectedPhotoWrap}>
                 <ExpoImage
                   source={{ uri: photoUri }}
                   style={styles.selectedPhoto}
                   contentFit="contain"
                 />
-                <TouchableOpacity onPress={() => setPhotoUri(null)}>
-                  <Text style={styles.removePhotoText}>Remove photo</Text>
-                </TouchableOpacity>
               </View>
             ) : null}
           </View>
@@ -2529,6 +2642,75 @@ const styles = StyleSheet.create({
     color: '#475569',
     marginBottom: 10,
     lineHeight: 17,
+  },
+  photoSlotStrip: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  photoSlotCard: {
+    flex: 1,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    padding: 6,
+    alignItems: 'center',
+    position: 'relative',
+  },
+  photoSlotCardActive: {
+    borderColor: '#2563EB',
+    backgroundColor: '#EFF6FF',
+  },
+  photoSlotCardFilled: {
+    borderColor: '#16A34A',
+  },
+  photoSlotThumb: {
+    width: '100%',
+    height: 64,
+    borderRadius: 6,
+    backgroundColor: '#0F172A',
+    marginBottom: 4,
+  },
+  photoSlotEmpty: {
+    width: '100%',
+    height: 64,
+    borderRadius: 6,
+    backgroundColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  photoSlotAngle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  photoSlotLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  photoSlotSub: {
+    fontSize: 10,
+    color: '#64748B',
+  },
+  photoSlotClearBtn: {
+    position: 'absolute',
+    top: 3,
+    right: 3,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: 'rgba(15, 23, 42, 0.75)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoSlotClearText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+    lineHeight: 14,
   },
   photoBtnRow: {
     flexDirection: 'row',

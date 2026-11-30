@@ -15,9 +15,14 @@ import ast, builtins, sys, os
 
 MODULES = [
     "common.py",
+    "m0_reconstruct.py",
     "render_studio.py",
     "photo_appearance.py",
+    "photo_texture_bake.py",
     "detail_mesh.py",
+    "gbuffer_export.py",
+    "photoreal_qa.py",
+    "photoreal_still.py",
     "m0_mhr_to_anny.py",
     "m0_measurements.py",
     "m2_drape.py",

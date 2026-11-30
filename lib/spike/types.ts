@@ -16,11 +16,22 @@ export type SpikeJobStatus = 'pending' | 'running' | 'complete' | 'failed';
 
 export type SpikeGateStatus = 'pending' | 'ready_for_review' | 'confirmed' | 'failed';
 
+export type PhotoSlotKey = 'front' | 'right' | 'back' | 'left';
+
+export interface MultiViewPhotoUrls {
+  front?: string;
+  right?: string;
+  back?: string;
+  left?: string;
+  portrait?: string;
+}
+
 export interface TapeMeasurements {
   chest_cm?: number;
   waist_cm?: number;
   hips_cm?: number;
   height_cm?: number;
+  _photo_urls?: MultiViewPhotoUrls;
 }
 
 export interface OverlayArtifact {
@@ -206,10 +217,19 @@ export interface SpikeArtifactUrls {
   tuned_glb?: string | null;
   drape_glb?: string | null;
   dressed_glb?: string | null;
+  mobile_glb?: string | null;
   contact_sheet_url?: string | null;
   thumbnail_url?: string | null;
   tuning_overlay_png?: string | null;
   mae_table_png?: string | null;
+  side_by_side_gate_sheet_url?: string | null;
+  appearance_json?: string | null;
+  body_albedo_url?: string | null;
+  bake_diagnostics_url?: string | null;
+  photoreal_still_url?: string | null;
+  photoreal_lockback_overlay_url?: string | null;
+  photoreal_report_url?: string | null;
+  photoreal_qa?: Record<string, unknown> | null;
   overlays?: OverlayArtifact[];
   measurements_json?: string | null;
   accuracy_report_json?: string | null;

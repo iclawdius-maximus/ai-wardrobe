@@ -1406,6 +1406,7 @@ def build_detail_scenes(
     body_vertex_colors: Optional[np.ndarray] = None,
     body_color_hex: str = "#D6BFA9",
     body_rgba: Tuple[int, int, int, int] = (206, 178, 156, 255),
+    body_albedo_image: Optional[Any] = None,
     uv_atlas: Optional[Dict[str, Any]] = None,
     regions: Optional[Dict[str, Any]] = None,
     add_hem_thickness: bool = True,
@@ -1494,6 +1495,10 @@ def build_detail_scenes(
         if bmesh["uv"] is not None:
             spec["uv"] = bmesh["uv"]
             spec.update(skin_tex)
+            if body_albedo_image is not None:
+                spec["albedo_image"] = body_albedo_image
+                spec["albedo_uv_scale"] = 1.0
+                spec["albedo_modulate_vc"] = False
         if bmesh["vertex_colors"] is not None:
             spec["vertex_colors"] = bmesh["vertex_colors"]
         return spec

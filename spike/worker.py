@@ -76,6 +76,9 @@ from m2_drape import (  # noqa: E402
     run_drape,
 )
 from m3_compose import run_compose  # noqa: E402
+from photo_appearance import extract_photo_appearance  # noqa: E402
+from photo_texture_bake import bake_subject_texture_atlas  # noqa: E402
+from photoreal_still import generate_photoreal_still  # noqa: E402
 
 DEFAULT_BUCKET = "spike-artifacts"
 DEFAULT_POLL_INTERVAL = 15.0
@@ -315,13 +318,13 @@ class SupabaseRestClient:
             )
         return f"{self.url}/storage/v1/object/public/{self.bucket}/{encoded_path}"
 
-    def download_photo(self, photo_url: str, dest_dir: Path) -> Path:
+    def download_photo(self, photo_url: str, dest_dir: Path, filename_stem: str = "input_photo") -> Path:
         dest_dir.mkdir(parents=True, exist_ok=True)
         parsed = urlparse(photo_url)
         ext = Path(parsed.path).suffix.lower()
         if ext not in (".jpg", ".jpeg", ".png", ".webp"):
             ext = ".jpg"
-        dest_path = dest_dir / f"input_photo{ext}"
+        dest_path = dest_dir / f"{filename_stem}{ext}"
         resp = requests.get(photo_url, timeout=self.timeout)
         resp.raise_for_status()
         with open(dest_path, "wb") as f:
@@ -401,12 +404,30 @@ class SpikeJobWorker:
         t0 = time.perf_counter()
 
         try:
-            # 1. Download input photo when supplied
+            # 1. Download primary + optional multi-view photos (zero-migration `_photo_urls` inside measurements)
             image_path: Optional[Path] = None
-            if photo_url:
-                self._set_progress(job_id, "Downloading subject photo...")
-                image_path = self.client.download_photo(str(photo_url), subject_dir / "inputs" / job_id)
-                log(f"[job {job_id[:8]}] Downloaded input photo to {image_path}")
+            raw_meas = job.get("measurements") if isinstance(job.get("measurements"), dict) else {}
+            multi_urls = job.get("photo_urls") or raw_meas.get("_photo_urls") or {}
+            if not isinstance(multi_urls, dict):
+                multi_urls = {}
+
+            front_url = photo_url or multi_urls.get("front")
+            view_photo_paths: Dict[str, Path] = {}
+            inputs_dir = subject_dir / "inputs" / job_id
+            if front_url:
+                self._set_progress(job_id, "Downloading subject photo(s)...")
+                image_path = self.client.download_photo(str(front_url), inputs_dir, filename_stem="input_photo")
+                view_photo_paths["front"] = image_path
+                log(f"[job {job_id[:8]}] Downloaded front photo to {image_path}")
+            for vkey in ("right", "back", "left", "portrait"):
+                vurl = multi_urls.get(vkey)
+                if vurl and isinstance(vurl, str) and vurl.strip():
+                    try:
+                        vpath = self.client.download_photo(vurl.strip(), inputs_dir, filename_stem=f"input_{vkey}")
+                        view_photo_paths[vkey] = vpath
+                        log(f"[job {job_id[:8]}] Downloaded {vkey} photo to {vpath}")
+                    except Exception as vexc:
+                        log(f"[job {job_id[:8]}] Warning: optional {vkey} photo download failed: {vexc}")
 
             # 2. M0a -> M0b -> M0c (+ M1b tuning when targets provided)
             # For M2a/M2b, reuse an existing tuned (M1) or untuned (M0) Anny body when
@@ -505,6 +526,59 @@ class SpikeJobWorker:
                 tuned_npz if tuned_npz.exists() else anny_npz,
                 subject_dir=subject_dir,
             )
+
+            # 2b. M-R2 photo appearance + M-R5 multi-view photo texture projection (strictly post-M1b, read-only on body)
+            appearance_data: Optional[Dict[str, Any]] = None
+            bake_res: Optional[Dict[str, Any]] = None
+            appearance_json_path = subject_dir / "appearance.json"
+            if image_path is not None and body_npz_for_drape.exists():
+                try:
+                    import numpy as np_worker
+
+                    self._set_progress(job_id, "Baking M-R2/M-R5 photo appearance & skin UV atlas...")
+                    bdata = np_worker.load(body_npz_for_drape)
+                    b_verts = np_worker.asarray(bdata["vertices"], dtype=np_worker.float32)
+                    b_faces = np_worker.asarray(bdata["faces"], dtype=np_worker.int32)
+                    mhr_meta_front: Optional[Dict[str, Any]] = None
+                    if mhr_npz.exists():
+                        mdata = np_worker.load(mhr_npz)
+                        mhr_meta_front = {k: np_worker.asarray(mdata[k]) for k in mdata.files}
+
+                    appearance_data = extract_photo_appearance(
+                        photo_path=image_path,
+                        anny_verts=b_verts,
+                        anny_faces=b_faces,
+                        mhr_verts=mhr_meta_front.get("vertices") if mhr_meta_front else None,
+                        mhr_faces=mhr_meta_front.get("faces") if mhr_meta_front else None,
+                        mhr_meta=mhr_meta_front,
+                        out_json=appearance_json_path,
+                    )
+                    bake_views: List[Dict[str, Any]] = [
+                        {"name": "front", "photo_path": image_path, "mhr_meta": mhr_meta_front}
+                    ]
+                    for vname in ("right", "back", "left"):
+                        if vname in view_photo_paths:
+                            bake_views.append({"name": vname, "photo_path": view_photo_paths[vname]})
+
+                    bake_res = bake_subject_texture_atlas(
+                        anny_verts=b_verts,
+                        anny_faces=b_faces,
+                        views=bake_views,
+                        out_dir=subject_dir / "textures",
+                        appearance=appearance_data,
+                    )
+                    stage_timings.append({
+                        "stage": "mr5_photo_texture_bake",
+                        "elapsed_sec": bake_res["diagnostics"].get("elapsed_sec", 0.0),
+                        "estimated_cost_usd": 0.0005,
+                    })
+                    log(
+                        f"[job {job_id[:8]}] M-R5 atlas baked ({bake_res['diagnostics']['view_count']} view(s), "
+                        f"exposed_skin={bake_res['diagnostics']['exposed_skin_coverage_pct']}%, "
+                        f"{bake_res['diagnostics']['albedo_jpeg_kb']}KB)"
+                    )
+                except Exception as bake_exc:
+                    log(f"[job {job_id[:8]}] Warning: M-R5 photo texture bake skipped: {bake_exc}")
 
             # 3. Optional downstream M2 drape / M3 compose stages when requested by gate
             m2_res: Optional[Dict[str, Any]] = None
@@ -640,6 +714,10 @@ class SpikeJobWorker:
                     force=self.force,
                 )
 
+            photoreal_res: Optional[Dict[str, Any]] = None
+            photoreal_cfg = raw_meas.get("_photoreal") if isinstance(raw_meas.get("_photoreal"), dict) else {}
+            want_photoreal = bool(photoreal_cfg.get("enabled")) or gate == "M5"
+
             if gate in ("M3a", "M3b", "M4b", "M5"):
                 layers = ["pants", "tee"] if gate in ("M3a", "M5") else ["pants", "tee", "jacket"]
                 self._set_progress(job_id, f"Running deterministic multi-garment composition ({' + '.join(layers)})...")
@@ -652,9 +730,38 @@ class SpikeJobWorker:
                     out_dir=self.out_dir,
                     seed=42,
                     force=self.force,
+                    input_photo=image_path,
+                    export_gbuffers=want_photoreal,
                 )
                 if m3_res.get("report", {}).get("timing"):
                     stage_timings.append(m3_res["report"]["timing"])
+
+                gbuf_dir = (m3_res.get("outputs") or {}).get("gbuffer_dir")
+                if want_photoreal and gbuf_dir:
+                    try:
+                        head_mode = str(photoreal_cfg.get("head_mode") or "sculptural")
+                        pr_backend = str(photoreal_cfg.get("backend") or "auto")
+                        portrait_ref = view_photo_paths.get("portrait") or image_path
+                        self._set_progress(
+                            job_id,
+                            f"Running M-R7b photoreal still render (backend={pr_backend}, head_mode={head_mode})...",
+                        )
+                        photoreal_res = generate_photoreal_still(
+                            gbuffer_dir=Path(gbuf_dir),
+                            out_dir=subject_dir / "photoreal" / job_id,
+                            backend=pr_backend,
+                            head_mode=head_mode,
+                            portrait_path=portrait_ref,
+                            appearance=appearance_data,
+                            seed=42,
+                        )
+                        stage_timings.append({
+                            "stage": "mr7b_photoreal_still",
+                            "elapsed_sec": photoreal_res.get("elapsed_sec", 0.0),
+                            "estimated_cost_usd": photoreal_res.get("estimated_cost_usd", 0.0),
+                        })
+                    except Exception as pr_exc:
+                        log(f"[job {job_id[:8]}] Warning: M-R7b photoreal still skipped: {pr_exc}")
 
             # 4. Build consolidated measurements JSON and upload all artifacts to Supabase Storage
             self._set_progress(job_id, "Uploading 3D meshes, overlays, and measurement JSON...")
@@ -823,6 +930,20 @@ class SpikeJobWorker:
                 overlay_candidates.append(
                     (f"{gate} — Determinism Diff Frame", m3_out.get("diff_png"), f"{gate.lower()}_diff.png")
                 )
+                if m3_out.get("side_by_side_png"):
+                    overlay_candidates.append(
+                        (f"{gate} — M-R6 Side-by-Side Gate Sheet", m3_out.get("side_by_side_png"), f"{gate.lower()}_side_by_side.png")
+                    )
+            if photoreal_res:
+                pr_out = photoreal_res.get("outputs") or {}
+                if pr_out.get("photoreal_still_png"):
+                    overlay_candidates.append(
+                        ("M-R7b — Photoreal Digital Twin Still", pr_out.get("photoreal_still_png"), "photoreal_still.png")
+                    )
+                if pr_out.get("lockback_overlay_png"):
+                    overlay_candidates.append(
+                        ("M-R7a — Lockback QA Overlay", pr_out.get("lockback_overlay_png"), "photoreal_lockback_overlay.png")
+                    )
 
             uploaded_by_remote: Dict[str, str] = {}
             for label, local_png, remote_png in overlay_candidates:
@@ -898,6 +1019,30 @@ class SpikeJobWorker:
             determinism_summary = (m3_res or {}).get("report", {}).get("determinism")
             detail_mesh_qa = (m3_res or {}).get("report", {}).get("detail_mesh_qa")
 
+            appearance_json_url = self._maybe_upload(
+                str(appearance_json_path) if appearance_json_path.exists() else None,
+                artifact_prefix,
+                "appearance.json",
+            )
+            body_albedo_url = self._maybe_upload(
+                (bake_res or {}).get("albedo_path"),
+                artifact_prefix,
+                "textures/body_albedo_1024.jpg",
+            )
+            bake_diagnostics_url = self._maybe_upload(
+                (bake_res or {}).get("diagnostics_path"),
+                artifact_prefix,
+                "textures/bake_diagnostics.json",
+            )
+            photoreal_report_url = self._maybe_upload(
+                ((photoreal_res or {}).get("outputs") or {}).get("report_json"),
+                artifact_prefix,
+                "photoreal_report.json",
+            )
+            side_by_side_url = uploaded_by_remote.get(f"{gate.lower()}_side_by_side.png")
+            photoreal_still_url = uploaded_by_remote.get("photoreal_still.png")
+            photoreal_overlay_url = uploaded_by_remote.get("photoreal_lockback_overlay.png")
+
             artifact_urls: Dict[str, Any] = {
                 "primary_glb": primary_glb,
                 "mhr_glb": mhr_glb_url,
@@ -910,6 +1055,15 @@ class SpikeJobWorker:
                 "thumbnail_url": thumbnail_url,
                 "tuning_overlay_png": tuning_overlay_url,
                 "mae_table_png": mae_table_url,
+                "side_by_side_gate_sheet_url": side_by_side_url,
+                "appearance_json": appearance_json_url,
+                "body_albedo_url": body_albedo_url,
+                "bake_diagnostics_url": bake_diagnostics_url,
+                "bake_diagnostics": (bake_res or {}).get("diagnostics"),
+                "photoreal_still_url": photoreal_still_url,
+                "photoreal_lockback_overlay_url": photoreal_overlay_url,
+                "photoreal_report_url": photoreal_report_url,
+                "photoreal_qa": (photoreal_res or {}).get("lockback_qa"),
                 "overlays": overlays,
                 "measurements_json": measurements_json_url,
                 "accuracy_report_json": accuracy_report_url,
