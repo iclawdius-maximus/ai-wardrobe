@@ -40,6 +40,7 @@ from common import (
     update_exports_manifest,
 )
 from render_studio import render_studio_panels
+from detail_mesh import build_detail_scenes
 from m2_drape import (  # v19 (Neon M3a): body-tailored builders + exact QA
     GARMENT_BUILDER_VERSION,
     GARMENT_SPECS,
@@ -326,6 +327,43 @@ def load_or_drape_layer(
     return draped_verts, faces, qa_out
 
 
+def _load_optional_appearance(
+    drapes_root: Path,
+    body_verts: np.ndarray,
+    body_faces: np.ndarray,
+) -> Dict[str, Any]:
+    """Load optional M-R2 `appearance.json` if present alongside the subject workspace."""
+    appearance_json = drapes_root.parent / "appearance.json"
+    if not appearance_json.exists():
+        return {}
+    try:
+        from photo_appearance import (
+            compute_anatomical_skin_vertex_colors,
+            load_anny_regions,
+            load_or_build_appearance,
+        )
+
+        app = load_or_build_appearance(
+            anny_verts=body_verts,
+            anny_faces=body_faces,
+            appearance_json=appearance_json,
+        )
+        regions_obj = load_anny_regions()
+        reg_dict = regions_obj.get("regions", regions_obj)
+        skin_rgb = app.get("skin_rgb")
+        vc = None
+        if skin_rgb is not None and len(body_verts) == int(regions_obj.get("vertex_count", len(body_verts))):
+            vc = compute_anatomical_skin_vertex_colors(body_verts, body_faces, skin_rgb, reg_dict)
+        return {
+            "appearance": app,
+            "body_vertex_colors": vc,
+            "body_color_hex": app.get("skin_hex") or "#D6BFA9",
+            "body_rgba": tuple([int(round(c)) for c in skin_rgb[:3]] + [255]) if skin_rgb else (206, 178, 156, 255),
+        }
+    except Exception:
+        return {}
+
+
 def _compose_and_render_once(
     body_verts: np.ndarray,
     body_faces: np.ndarray,
@@ -335,19 +373,34 @@ def _compose_and_render_once(
     out_png: Path,
     title: str,
     seed: int = 42,
-) -> Tuple[List[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]], Dict[str, Any]]:
-    """Execute one completely independent, deterministic compose + render pass."""
+    use_detail_mesh: bool = True,
+) -> Tuple[List[Any], Dict[str, Any], Dict[str, Any]]:
+    """Execute one completely independent, deterministic compose + render pass.
+
+    ALL PBD simulation and `evaluate_drape_sanity` (1.5mm/65mm/1%/5%) execute
+    STRICTLY on the control mesh BEFORE any render-side subdivision (M-R4).
+    When `use_detail_mesh=True` (default), builds `detail_scene_mobile` (for
+    compact GLB export) and `detail_scene_hero` (for Colab studio renders and
+    M3b determinism verification).
+    """
     set_deterministic(seed)
     body_norms = _compute_body_vertex_normals(
         np.asarray(body_verts, dtype=np.float64),
         np.asarray(body_faces, dtype=np.int64),
     )
+    app_info = _load_optional_appearance(drapes_root, body_verts, body_faces)
+    app_data = app_info.get("appearance") or {}
+    body_color_hex = str(app_info.get("body_color_hex", "#D6BFA9"))
+    body_rgba = tuple(app_info.get("body_rgba", (206, 178, 156, 255)))
+    body_vc = app_info.get("body_vertex_colors")
+
     inner_layers: List[Tuple[np.ndarray, np.ndarray]] = []
-    scene_meshes: List[Tuple[str, np.ndarray, np.ndarray, Tuple[int, int, int, int]]] = [
-        ("anny_body", body_verts, body_faces, (206, 178, 156, 255))
+    control_garments: List[Dict[str, Any]] = []
+    scene_meshes: List[Any] = [
+        ("anny_body", body_verts, body_faces, body_rgba)
     ]
     render_specs: List[Dict[str, Any]] = [
-        {"name": "anny_body", "vertices": body_verts, "faces": body_faces, "color": "#D6BFA9", "alpha": 1.0}
+        {"name": "anny_body", "vertices": body_verts, "faces": body_faces, "color": body_color_hex, "alpha": 1.0}
     ]
     layer_qa: Dict[str, Any] = {}
 
@@ -363,22 +416,59 @@ def _compose_and_render_once(
             body_norms=body_norms,
         )
         spec = GARMENT_SPECS[garment_type]
-        scene_meshes.append((f"layer_{rank}_{garment_type}", g_verts, g_faces, spec["rgba"]))
+        g_rgba = spec["rgba"]
+        g_hex = spec["color_hex"]
+        if garment_type == "tee" and app_data.get("tee_rgb"):
+            trgb = [int(round(c)) for c in app_data["tee_rgb"][:3]]
+            g_rgba = (trgb[0], trgb[1], trgb[2], 255)
+            g_hex = app_data.get("tee_hex") or f"#{trgb[0]:02X}{trgb[1]:02X}{trgb[2]:02X}"
+        elif garment_type == "pants" and app_data.get("pants_rgb"):
+            prgb = [int(round(c)) for c in app_data["pants_rgb"][:3]]
+            g_rgba = (prgb[0], prgb[1], prgb[2], 255)
+            g_hex = app_data.get("pants_hex") or f"#{prgb[0]:02X}{prgb[1]:02X}{prgb[2]:02X}"
+
+        layer_name = f"layer_{rank}_{garment_type}"
+        scene_meshes.append((layer_name, g_verts, g_faces, g_rgba))
         render_specs.append({
-            "name": f"layer_{rank}_{garment_type}",
+            "name": layer_name,
             "vertices": g_verts,
             "faces": g_faces,
-            "color": spec["color_hex"],
+            "color": g_hex,
             "alpha": 1.0,
+        })
+        control_garments.append({
+            "name": layer_name,
+            "garment_type": garment_type,
+            "vertices": g_verts,
+            "faces": g_faces,
+            "rgba": g_rgba,
+            "color_hex": g_hex,
         })
         layer_qa[garment_type] = qa
         inner_layers.append((g_verts, g_faces))
 
+    detail_mesh_qa: Dict[str, Any] = {}
+    if use_detail_mesh:
+        detail = build_detail_scenes(
+            control_body_verts=body_verts,
+            control_body_faces=body_faces,
+            garment_layers=control_garments,
+            body_vertex_colors=body_vc,
+            body_color_hex=body_color_hex,
+            body_rgba=body_rgba,
+        )
+        export_scene_meshes: List[Any] = detail["detail_scene_mobile"]
+        studio_render_specs: List[Dict[str, Any]] = detail["detail_scene_hero"]
+        detail_mesh_qa = detail["detail_mesh_qa"]
+    else:
+        export_scene_meshes = scene_meshes
+        studio_render_specs = render_specs
+
     render_studio_panels(
         [
-            {"title": "Front View", "meshes": render_specs, "azim": 90.0, "elev": 8.0},
-            {"title": "3/4 View", "meshes": render_specs, "azim": 55.0, "elev": 8.0},
-            {"title": "Back View", "meshes": render_specs, "azim": -90.0, "elev": 8.0},
+            {"title": "Front View", "meshes": studio_render_specs, "azim": 90.0, "elev": 8.0},
+            {"title": "3/4 View", "meshes": studio_render_specs, "azim": 55.0, "elev": 8.0},
+            {"title": "Back View", "meshes": studio_render_specs, "azim": -90.0, "elev": 8.0},
         ],
         out_png,
         suptitle=title,
@@ -386,7 +476,7 @@ def _compose_and_render_once(
         ssaa=2,
         theme="light",
     )
-    return scene_meshes, layer_qa
+    return export_scene_meshes, layer_qa, detail_mesh_qa
 
 
 def verify_pixel_determinism(
@@ -461,7 +551,7 @@ def run_compose(
         "tuck_mode": tuck_mode,
         "pose_name": pose_name,
         "seed": seed,
-        "version": "m3_v6",
+        "version": "m3_v7",
     })
 
     if not force and ckpt.is_done(f"compose_{gate_id}", input_sig, [render_1, diff_png, dressed_glb, det_json]):
@@ -477,14 +567,21 @@ def run_compose(
     title = f"{gate_id} — Deterministic Outfit ({' + '.join(ordered)} | {tuck_mode})"
 
     with StageTimer(f"{gate_id.lower()}_compose:{subject_id}") as timer:
-        scene_meshes_1, layer_qa = _compose_and_render_once(
+        scene_meshes_1, layer_qa, detail_mesh_qa = _compose_and_render_once(
             body_verts, body_faces, ordered, drapes_root, pose_name, render_1, title, seed=seed
         )
         # Independent second pass to prove deterministic one-to-many composition
-        _scene_meshes_2, _ = _compose_and_render_once(
+        _scene_meshes_2, _, _ = _compose_and_render_once(
             body_verts, body_faces, ordered, drapes_root, pose_name, render_2, title, seed=seed
         )
         export_glb(scene_meshes_1, dressed_glb, auto_upright=False)
+        glb_bytes = int(dressed_glb.stat().st_size)
+        if detail_mesh_qa:
+            detail_mesh_qa["glb_bytes"] = glb_bytes
+            detail_mesh_qa["mobile_glb_under_budget"] = bool(
+                int(detail_mesh_qa.get("mobile_tri_count", 0)) <= 55000
+                and glb_bytes <= 3_000_000
+            )
         determinism = verify_pixel_determinism(render_1, render_2, diff_png)
 
     report = {
@@ -495,6 +592,7 @@ def run_compose(
         "pose": pose_name,
         "seed": seed,
         "layer_qa": layer_qa,
+        "detail_mesh_qa": detail_mesh_qa,
         "determinism": determinism,
         "timing": timer.to_dict(),
     }
@@ -504,6 +602,7 @@ def run_compose(
         "render_png": str(render_1),
         "diff_png": str(diff_png),
         "dressed_glb": str(dressed_glb),
+        "mobile_glb": str(dressed_glb),
         "determinism_json": str(det_json),
     }
     ckpt.save(f"compose_{gate_id}", input_sig, outputs, report)
@@ -521,6 +620,7 @@ def run_compose(
             "preview_image": str(render_1),
             "diff_image": str(diff_png),
             "dressed_glb": str(dressed_glb),
+            "mobile_glb": str(dressed_glb),
             "determinism_report": str(det_json),
         },
         metrics={
@@ -530,6 +630,11 @@ def run_compose(
             "diff_frame_solid_black": determinism["diff_frame_solid_black"],
             "max_pixel_diff": determinism["max_pixel_diff"],
             "passed_hard_gate": passed,
+            "detail_mesh_qa": detail_mesh_qa,
+            "subdiv_min_clearance_mm": detail_mesh_qa.get("subdiv_min_clearance_mm"),
+            "mobile_tri_count": detail_mesh_qa.get("mobile_tri_count"),
+            "hero_tri_count": detail_mesh_qa.get("hero_tri_count"),
+            "glb_bytes": detail_mesh_qa.get("glb_bytes", glb_bytes),
             "elapsed_sec": timer.to_dict()["elapsed_sec"],
         },
     )

@@ -513,12 +513,14 @@ def export_glb(
     scene = trimesh.Scene()
     for item in meshes:
         pbr: Optional[Dict[str, Any]] = None
+        normals: Optional[np.ndarray] = None
         if isinstance(item, dict):
             name = str(item["name"])
             verts = item["vertices"]
             faces = item["faces"]
             rgba = item.get("rgba", (206, 178, 156, 255))
             pbr = item.get("pbr")
+            normals = item.get("normals")
         elif len(item) >= 5:
             name, verts, faces, rgba, pbr = item[0], item[1], item[2], item[3], item[4]
         else:
@@ -527,7 +529,10 @@ def export_glb(
         verts_arr = np.asarray(verts, dtype=np.float32)
         if auto_upright:
             verts_arr = auto_upright_vertices(verts_arr)
-        mesh = trimesh.Trimesh(vertices=verts_arr, faces=np.asarray(faces), process=False)
+        trimesh_kwargs: Dict[str, Any] = {"vertices": verts_arr, "faces": np.asarray(faces), "process": False}
+        if not auto_upright and normals is not None and len(normals) == len(verts_arr):
+            trimesh_kwargs["vertex_normals"] = np.asarray(normals, dtype=np.float32)
+        mesh = trimesh.Trimesh(**trimesh_kwargs)
         color = np.asarray(rgba, dtype=np.uint8)
 
         if pbr and isinstance(pbr, dict):

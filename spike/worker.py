@@ -782,12 +782,24 @@ class SpikeJobWorker:
                 }
 
             dressed_glb_url: Optional[str] = None
+            mobile_glb_url: Optional[str] = None
             if m3_res:
+                m3_outputs = m3_res.get("outputs") or {}
+                dressed_local = m3_outputs.get("dressed_glb")
+                mobile_local = m3_outputs.get("mobile_glb") or dressed_local
                 dressed_glb_url = self._maybe_upload(
-                    (m3_res.get("outputs") or {}).get("dressed_glb"),
+                    dressed_local,
                     artifact_prefix,
                     f"{gate.lower()}_dressed_avatar.glb",
                 )
+                if mobile_local and mobile_local != dressed_local:
+                    mobile_glb_url = self._maybe_upload(
+                        mobile_local,
+                        artifact_prefix,
+                        f"{gate.lower()}_mobile_avatar.glb",
+                    )
+                else:
+                    mobile_glb_url = dressed_glb_url
 
             overlays: List[Dict[str, str]] = []
 
@@ -884,6 +896,7 @@ class SpikeJobWorker:
             }
 
             determinism_summary = (m3_res or {}).get("report", {}).get("determinism")
+            detail_mesh_qa = (m3_res or {}).get("report", {}).get("detail_mesh_qa")
 
             artifact_urls: Dict[str, Any] = {
                 "primary_glb": primary_glb,
@@ -892,6 +905,7 @@ class SpikeJobWorker:
                 "tuned_glb": tuned_glb_url,
                 "drape_glb": drape_glb_url,
                 "dressed_glb": dressed_glb_url,
+                "mobile_glb": mobile_glb_url,
                 "contact_sheet_url": contact_sheet_url,
                 "thumbnail_url": thumbnail_url,
                 "tuning_overlay_png": tuning_overlay_url,
@@ -905,6 +919,7 @@ class SpikeJobWorker:
                 "hard_gate_verdict": measurements_summary.get("verdict"),
                 "go_no_go": measurements_summary.get("go_no_go"),
                 "determinism": determinism_summary,
+                "detail_mesh_qa": detail_mesh_qa,
                 "drape": drape_summary,
                 "timings": timings,
             }
@@ -986,6 +1001,7 @@ class SpikeJobWorker:
                     "timings": timings,
                     "measurements": measurements_summary,
                     "determinism": determinism_summary,
+                    "detail_mesh_qa": detail_mesh_qa,
                     "drape": drape_summary,
                 },
                 summary=summary_text,

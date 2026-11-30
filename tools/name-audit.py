@@ -16,10 +16,13 @@ import ast, builtins, sys, os
 MODULES = [
     "common.py",
     "render_studio.py",
+    "photo_appearance.py",
+    "detail_mesh.py",
     "m0_mhr_to_anny.py",
     "m0_measurements.py",
     "m2_drape.py",
     "m3_compose.py",
+    "worker.py",
 ]
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
