@@ -1,0 +1,98 @@
+{
+  "determinism": {
+    "diff_frame_solid_black": true,
+    "file_hashes_identical": true,
+    "max_pixel_diff": 0,
+    "nonzero_diff_pixels": 0,
+    "passed_hard_gate": true,
+    "pixel_hashes_identical": true,
+    "render_1_file_sha256": "7dacd08a65ef439244912c2ececba3bcba8d18c18b82150ec0bdd8e209ea3967",
+    "render_1_pixel_sha256": "2323ae141a983f569d7b1494366be62eb101b803bf2b12bd8c4dbed03d77a17f",
+    "render_2_file_sha256": "7dacd08a65ef439244912c2ececba3bcba8d18c18b82150ec0bdd8e209ea3967",
+    "render_2_pixel_sha256": "2323ae141a983f569d7b1494366be62eb101b803bf2b12bd8c4dbed03d77a17f"
+  },
+  "gate_id": "M3a",
+  "layer_qa": {
+    "pants": {
+      "clearance_mm": 5.5,
+      "clipping_vertex_count": 0,
+      "floating_vertex_count": 0,
+      "inner_layer_clearance_qa": null,
+      "layer_rank": 1,
+      "max_clearance_mm": 57.82,
+      "median_clearance_mm": 20.56,
+      "min_clearance_mm": 5.74,
+      "min_inner_layer_clearance_mm": null,
+      "p95_clearance_mm": 41.74,
+      "sanity": {
+        "clip_threshold_mm": 1.5,
+        "clipping_ratio": 0.0,
+        "clipping_vertex_count": 0,
+        "float_threshold_mm": 65.0,
+        "floating_ratio": 0.0,
+        "floating_vertex_count": 0,
+        "has_clipping": false,
+        "has_floating": false,
+        "max_clearance_mm": 57.82,
+        "median_clearance_mm": 20.56,
+        "min_clearance_mm": 5.74,
+        "p95_clearance_mm": 41.74,
+        "passed": true,
+        "warnings": []
+      },
+      "sanity_passed": true,
+      "solver": "pbd-numpy",
+      "steps": 35
+    },
+    "tee": {
+      "clearance_mm": 5.5,
+      "clipping_vertex_count": 0,
+      "floating_vertex_count": 0,
+      "inner_layer_clearance_qa": {
+        "min_signed_clearance_mm": 6.54,
+        "overlap_vertex_count": 310,
+        "passed_5mm_postcondition": true,
+        "verts_under_4mm": 0,
+        "verts_under_5mm": 0
+      },
+      "layer_rank": 2,
+      "max_clearance_mm": 61.93,
+      "median_clearance_mm": 21.0,
+      "min_clearance_mm": 5.64,
+      "min_inner_layer_clearance_mm": 6.54,
+      "p95_clearance_mm": 43.8,
+      "sanity": {
+        "clip_threshold_mm": 1.5,
+        "clipping_ratio": 0.0,
+        "clipping_vertex_count": 0,
+        "float_threshold_mm": 65.0,
+        "floating_ratio": 0.0,
+        "floating_vertex_count": 0,
+        "has_clipping": false,
+        "has_floating": false,
+        "max_clearance_mm": 61.93,
+        "median_clearance_mm": 21.0,
+        "min_clearance_mm": 5.64,
+        "p95_clearance_mm": 43.8,
+        "passed": true,
+        "warnings": []
+      },
+      "sanity_passed": true,
+      "solver": "pbd-numpy",
+      "steps": 35
+    }
+  },
+  "ordered_layers": [
+    "pants",
+    "tee"
+  ],
+  "pose": "a_pose_front",
+  "seed": 42,
+  "subject_id": "subject_01_v202",
+  "timing": {
+    "elapsed_sec": 2.315,
+    "estimated_cost_usd": 0.000514,
+    "stage": "m3a_compose:subject_01_v202"
+  },
+  "tuck_mode": "untucked"
+}

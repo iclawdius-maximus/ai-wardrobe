@@ -1003,12 +1003,15 @@ def build_body_tailored_tee(
     pinned = pinned[used]
 
     world = _body_local_to_world(all_verts, origin_xz, u_x, u_z).astype(np.float32)
+    uvs = compute_garment_metric_uvs(world, tris_arr, garment_type="tee", tile_m=0.25)
     meta = {
         "has_sleeves": has_sleeves,
         "quad_count": len(quads) + len(sleeve_quads),
         "triangle_count": len(tris_arr),
         "pinned_mask": pinned,
         "sleeve_loop_sizes": sleeve_loop_sizes,
+        "uvs": uvs,
+        "uv_tile_m": 0.25,
         "anatomy": {
             "has_arms": anat["has_arms"],
             "axilla_ratio": anat["axilla_ratio"],
@@ -1509,14 +1512,174 @@ def build_body_tailored_pants(
     pinned[waist_start:waist_end] = True
 
     world = _body_local_to_world(all_local, origin_xz, u_x, u_z).astype(np.float32)
+    uvs = compute_garment_metric_uvs(world, tris_arr, garment_type="pants", tile_m=0.25)
     meta = {
         "has_legs": True,
         "crotch_ratio": round(crotch_ratio, 4),
         "pelvis_hw": round(pelvis_hw, 4),
         "quad_count": len(tris_arr) // 2,
         "triangle_count": len(tris_arr),
+        "uvs": uvs,
+        "uv_tile_m": 0.25,
     }
     return world, tris_arr, pinned, meta
+
+
+def compute_garment_metric_uvs(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    garment_type: str = "tee",
+    tile_m: float = 0.25,
+) -> np.ndarray:
+    """Compute physical metric UVs (1.0 UV unit = `tile_m` meters, default 0.25m) for garments (M-R3).
+
+    Guarantees consistent fabric weave scale across subjects of different heights
+    (e.g. 1.75m vs 1.56m within +-15% UV-to-meter ratio) and works identically on
+    freshly built garments and legacy cached/GLB garments.
+    """
+    v = np.asarray(verts, dtype=np.float64)
+    n_v = len(v)
+    if n_v == 0:
+        return np.zeros((0, 2), dtype=np.float32)
+
+    tile = max(float(tile_m), 1e-3)
+    cx = float(np.median(v[:, 0]))
+    cz = float(np.median(v[:, 2]))
+    y_min = float(v[:, 1].min())
+    y_max = float(v[:, 1].max())
+    span_y = max(y_max - y_min, 0.1)
+
+    uv = np.zeros((n_v, 2), dtype=np.float64)
+    gtype = (garment_type or "tee").lower()
+
+    if gtype == "pants":
+        # Detect pelvis vs left/right leg tubes using central X gap in lower 65%
+        crotch_y = y_min + 0.62 * span_y
+        leg_mask = v[:, 1] < crotch_y
+        # Pelvis above crotch: cylindrical arc length around (cx, cz)
+        pelv = ~leg_mask
+        if np.any(pelv):
+            dx = v[pelv, 0] - cx
+            dz = v[pelv, 2] - cz
+            r_pelv = float(np.median(np.hypot(dx, dz)))
+            theta = np.arctan2(dx, dz)  # 0 at front (+Z), +-pi at back seam
+            uv[pelv, 0] = (theta * r_pelv) / tile
+            uv[pelv, 1] = (v[pelv, 1] - y_min) / tile
+
+        # Left (+X) and right (-X) leg tubes parameterized around each leg's own axis
+        for sign in (1.0, -1.0):
+            lm = leg_mask & ((v[:, 0] - cx) * sign >= 0.0)
+            if not np.any(lm):
+                continue
+            lx = float(np.median(v[lm, 0]))
+            lz = float(np.median(v[lm, 2]))
+            dx = v[lm, 0] - lx
+            dz = v[lm, 2] - lz
+            r_leg = float(np.median(np.hypot(dx, dz)))
+            theta = np.arctan2(dx, dz)
+            uv[lm, 0] = (theta * r_leg) / tile
+            uv[lm, 1] = (v[lm, 1] - y_min) / tile
+    else:
+        # Tee / jacket: detect torso core vs left/right sleeves from lateral X extent
+        # Mid-torso waist/belly band (lower 45% of tee) defines torso half-width
+        lower = v[:, 1] <= (y_min + 0.45 * span_y)
+        torso_hw = float(np.percentile(np.abs(v[lower, 0] - cx), 96)) if np.any(lower) else 0.18
+        torso_hw = max(torso_hw, 0.12)
+        sleeve_cut = torso_hw * 1.06
+
+        is_left_sleeve = (v[:, 0] - cx) > sleeve_cut
+        is_right_sleeve = (cx - v[:, 0]) > sleeve_cut
+        is_torso = ~(is_left_sleeve | is_right_sleeve)
+
+        if np.any(is_torso):
+            dx = v[is_torso, 0] - cx
+            dz = v[is_torso, 2] - cz
+            r_torso = float(np.median(np.hypot(dx, dz)))
+            theta = np.arctan2(dx, dz)  # 0 at front (+Z), +-pi at back midline
+            uv[is_torso, 0] = (theta * r_torso) / tile
+            uv[is_torso, 1] = (v[is_torso, 1] - y_min) / tile
+
+        for smask in (is_left_sleeve, is_right_sleeve):
+            if int(np.sum(smask)) < 6:
+                continue
+            pts = v[smask]
+            # Sleeve axis via PCA first principal component (along arm)
+            p_mean = pts.mean(axis=0)
+            pc = pts - p_mean
+            _, _, vt = np.linalg.svd(pc, full_matrices=False)
+            axis = vt[0]
+            # Orient axis outward away from torso center
+            if float(np.dot(axis, p_mean - np.array([cx, p_mean[1], cz]))) < 0.0:
+                axis = -axis
+            ref = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            if abs(float(np.dot(axis, ref))) > 0.9:
+                ref = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            u_rad = np.cross(ref, axis)
+            u_rad /= max(float(np.linalg.norm(u_rad)), 1e-8)
+            v_rad = np.cross(axis, u_rad)
+
+            s_along = pc @ axis
+            c1 = pc @ u_rad
+            c2 = pc @ v_rad
+            r_sl = float(np.median(np.hypot(c1, c2)))
+            theta_sl = np.arctan2(c2, c1)
+            uv[smask, 0] = (theta_sl * r_sl) / tile
+            uv[smask, 1] = (s_along - float(s_along.min())) / tile
+
+    return uv.astype(np.float32)
+
+
+def fix_cylindrical_uv_seams(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    uvs: np.ndarray,
+    max_du_ratio: float = 0.45,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Duplicate vertices only along cylindrical UV wrap-seam triangles so textures never stretch."""
+    v = np.asarray(verts, dtype=np.float32)
+    f = np.asarray(faces, dtype=np.int32).copy()
+    uv = np.asarray(uvs, dtype=np.float32)
+    if len(f) == 0 or len(uv) != len(v):
+        return v, f, uv
+
+    u_span = float(uv[:, 0].max() - uv[:, 0].min())
+    if u_span < 1e-4:
+        return v, f, uv
+    jump_thresh = max(0.85, u_span * max_du_ratio)
+
+    u0 = uv[f[:, 0], 0]
+    u1 = uv[f[:, 1], 0]
+    u2 = uv[f[:, 2], 0]
+    tri_du = np.maximum(np.maximum(np.abs(u1 - u0), np.abs(u2 - u1)), np.abs(u0 - u2))
+    seam_tris = np.where(tri_du > jump_thresh)[0]
+    if len(seam_tris) == 0:
+        return v, f, uv
+
+    v_list = [v]
+    uv_list = [uv]
+    new_v_list: List[np.ndarray] = []
+    new_uv_list: List[np.ndarray] = []
+    next_idx = len(v)
+
+    for fi in seam_tris:
+        tri = f[fi]
+        us = uv[tri, 0]
+        u_hi = float(us.max())
+        # Shift low-U vertices of this seam triangle up by +u_span into a duplicated vertex
+        for k in range(3):
+            if (u_hi - float(us[k])) > jump_thresh:
+                vi = int(tri[k])
+                new_v_list.append(v[vi])
+                nuv = uv[vi].copy()
+                nuv[0] += u_span
+                new_uv_list.append(nuv)
+                f[fi, k] = next_idx
+                next_idx += 1
+
+    if new_v_list:
+        v_list.append(np.asarray(new_v_list, dtype=np.float32))
+        uv_list.append(np.asarray(new_uv_list, dtype=np.float32))
+    return np.vstack(v_list), f, np.vstack(uv_list)
 
 def build_stock_garment_shell(
     body_vertices: np.ndarray,
@@ -1740,6 +1903,8 @@ def load_or_build_garment(
             "quad_count": t_meta["quad_count"],
             "triangle_count": t_meta["triangle_count"],
             "has_sleeves": t_meta["has_sleeves"],
+            "uvs": t_meta.get("uvs"),
+            "uv_tile_m": t_meta.get("uv_tile_m", 0.25),
         }
 
     if garment_type == "pants":
@@ -1770,6 +1935,8 @@ def load_or_build_garment(
             "triangle_count": p_meta["triangle_count"],
             "has_legs": p_meta["has_legs"],
             "crotch_ratio": p_meta["crotch_ratio"],
+            "uvs": p_meta.get("uvs"),
+            "uv_tile_m": p_meta.get("uv_tile_m", 0.25),
         }
 
     verts, faces, pinned = build_stock_garment_shell(body_vertices, garment_type)
@@ -1777,6 +1944,8 @@ def load_or_build_garment(
         "garment_source": f"procedural_shell_{garment_type}",
         "is_stand_in": True,
         "mesh_path": None,
+        "uvs": compute_garment_metric_uvs(verts, faces, garment_type=garment_type, tile_m=0.25),
+        "uv_tile_m": 0.25,
     }
 
 
@@ -2583,7 +2752,35 @@ def run_drape(
     # UPSIDE-DOWN; drape placement assumes head-up Y-up. Idempotent.
     base_body_verts, _ = ensure_upright_y_up(base_body_verts)
     body_faces = np.asarray(body_data["faces"], dtype=np.int32)
-    spec = GARMENT_SPECS.get(garment_type, GARMENT_SPECS["tee"])
+    spec = dict(GARMENT_SPECS.get(garment_type, GARMENT_SPECS["tee"]))
+
+    # M-R2: load subject appearance.json when present (replaces hardcoded mannequin colors)
+    body_hex = "#D6BFA9"
+    body_rgba = (206, 178, 156, 255)
+    body_vc_base: Optional[np.ndarray] = None
+    appearance_path = out_dir / subject_id / "appearance.json"
+    if appearance_path.exists():
+        try:
+            from photo_appearance import load_or_build_appearance
+
+            app_bundle = load_or_build_appearance(
+                base_body_verts, body_faces, appearance_json=appearance_path
+            )
+            app = app_bundle["appearance"]
+            skin_rgb = app.get("skin_rgb")
+            if skin_rgb and len(skin_rgb) >= 3:
+                body_rgba = (int(skin_rgb[0]), int(skin_rgb[1]), int(skin_rgb[2]), 255)
+                body_hex = str(app.get("skin_hex", body_hex))
+            body_vc_base = app_bundle.get("body_vertex_colors")
+            g_rgb_key = f"{garment_type}_rgb"
+            g_hex_key = f"{garment_type}_hex"
+            if g_rgb_key in app and len(app[g_rgb_key]) >= 3:
+                gr = app[g_rgb_key]
+                spec["rgba"] = (int(gr[0]), int(gr[1]), int(gr[2]), 255)
+            if g_hex_key in app:
+                spec["color_hex"] = str(app[g_hex_key])
+        except Exception:
+            pass
 
     panels: List[Dict[str, Any]] = []
     pose_outputs: Dict[str, Any] = {}
@@ -2637,7 +2834,7 @@ def run_drape(
                     })
                     _export_glb_with_fallback(
                         [
-                            ("anny_body", posed_body, body_faces, (206, 178, 156, 255)),
+                            ("anny_body", posed_body, body_faces, body_rgba),
                             (f"draped_{garment_type}", draped_verts, g_faces, spec["rgba"]),
                         ],
                         pose_glb,
@@ -2662,17 +2859,22 @@ def run_drape(
                     sanity = qa["sanity"]
                     _export_glb_with_fallback(
                         [
-                            ("anny_body", posed_body, body_faces, (206, 178, 156, 255)),
+                            ("anny_body", posed_body, body_faces, body_rgba),
                             (f"draped_{garment_type}", draped_verts, g_faces, spec["rgba"]),
                         ],
                         pose_glb,
                         auto_upright=False,
                     )
 
+                g_uvs = g_meta.get("uvs")
+                if g_uvs is None or len(g_uvs) != len(draped_verts):
+                    g_uvs = compute_garment_metric_uvs(draped_verts, g_faces, garment_type=garment_type, tile_m=0.25)
+
                 np.savez_compressed(
                     pose_npz,
                     vertices=draped_verts,
                     faces=g_faces,
+                    uvs=np.asarray(g_uvs, dtype=np.float32),
                     body_vertices=posed_body,
                     body_faces=body_faces,
                     pose_name=np.array(pose_name),
@@ -2701,8 +2903,22 @@ def run_drape(
                         f"med={sanity['median_clearance_mm']:.1f}mm)"
                     ),
                     "meshes": [
-                        {"name": "anny_body", "vertices": posed_body, "faces": body_faces, "color": "#D6BFA9", "alpha": 1.0},
-                        {"name": f"draped_{garment_type}", "vertices": draped_verts, "faces": g_faces, "color": spec["color_hex"], "alpha": 0.96},
+                        {
+                            "name": "anny_body",
+                            "vertices": posed_body,
+                            "faces": body_faces,
+                            "color": body_hex,
+                            "vertex_colors": body_vc_base,
+                            "alpha": 1.0,
+                        },
+                        {
+                            "name": f"draped_{garment_type}",
+                            "vertices": draped_verts,
+                            "faces": g_faces,
+                            "uv": g_uvs,
+                            "color": spec["color_hex"],
+                            "alpha": 1.0,
+                        },
                     ],
                     "azim": cam_azim,
                     "elev": float(POSE_SPECS.get(pose_name, {}).get("elev", 8.0)),

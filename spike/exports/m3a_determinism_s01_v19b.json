@@ -1,0 +1,90 @@
+{
+  "determinism": {
+    "diff_frame_solid_black": true,
+    "file_hashes_identical": true,
+    "max_pixel_diff": 0,
+    "nonzero_diff_pixels": 0,
+    "passed_hard_gate": true,
+    "pixel_hashes_identical": true,
+    "render_1_file_sha256": "9bcd4d69dcb3f005e650de848fcc76e5511706d750af190e35b47b99ae234e25",
+    "render_1_pixel_sha256": "28c8a7992e6a25a47120d72b1c38479f3eee9a8b9e3add4f21c037de074c6534",
+    "render_2_file_sha256": "9bcd4d69dcb3f005e650de848fcc76e5511706d750af190e35b47b99ae234e25",
+    "render_2_pixel_sha256": "28c8a7992e6a25a47120d72b1c38479f3eee9a8b9e3add4f21c037de074c6534"
+  },
+  "gate_id": "M3a",
+  "layer_qa": {
+    "pants": {
+      "clearance_mm": 5.5,
+      "clipping_vertex_count": 0,
+      "floating_vertex_count": 0,
+      "layer_rank": 1,
+      "max_clearance_mm": 64.2,
+      "median_clearance_mm": 21.81,
+      "min_clearance_mm": 6.12,
+      "p95_clearance_mm": 46.11,
+      "sanity": {
+        "clip_threshold_mm": 1.5,
+        "clipping_ratio": 0.0,
+        "clipping_vertex_count": 0,
+        "float_threshold_mm": 65.0,
+        "floating_ratio": 0.0,
+        "floating_vertex_count": 0,
+        "has_clipping": false,
+        "has_floating": false,
+        "max_clearance_mm": 64.2,
+        "median_clearance_mm": 21.81,
+        "min_clearance_mm": 6.12,
+        "p95_clearance_mm": 46.11,
+        "passed": true,
+        "warnings": []
+      },
+      "sanity_passed": true,
+      "solver": "pbd-numpy",
+      "steps": 35
+    },
+    "tee": {
+      "clearance_mm": 5.5,
+      "clipping_vertex_count": 0,
+      "floating_vertex_count": 144,
+      "layer_rank": 2,
+      "max_clearance_mm": 136.91,
+      "median_clearance_mm": 21.5,
+      "min_clearance_mm": 3.75,
+      "p95_clearance_mm": 82.88,
+      "sanity": {
+        "clip_threshold_mm": 1.5,
+        "clipping_ratio": 0.0,
+        "clipping_vertex_count": 0,
+        "float_threshold_mm": 65.0,
+        "floating_ratio": 0.1053,
+        "floating_vertex_count": 144,
+        "has_clipping": false,
+        "has_floating": true,
+        "max_clearance_mm": 136.91,
+        "median_clearance_mm": 21.5,
+        "min_clearance_mm": 3.75,
+        "p95_clearance_mm": 82.88,
+        "passed": false,
+        "warnings": [
+          "Floating detected: 144/1368 verts (10.5%) > 65.0mm (p95=82.9mm)"
+        ]
+      },
+      "sanity_passed": false,
+      "solver": "pbd-numpy",
+      "steps": 35
+    }
+  },
+  "ordered_layers": [
+    "pants",
+    "tee"
+  ],
+  "pose": "a_pose_front",
+  "seed": 42,
+  "subject_id": "s01_v19b",
+  "timing": {
+    "elapsed_sec": 2.3,
+    "estimated_cost_usd": 0.000511,
+    "stage": "m3a_compose:s01_v19b"
+  },
+  "tuck_mode": "untucked"
+}

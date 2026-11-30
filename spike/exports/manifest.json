@@ -2,48 +2,59 @@
   "gates": {
     "M0a": {
       "artifacts": {
-        "mhr_glb": "/tmp/v16_smoke/v16_test/mhr_mesh.glb",
-        "preview_image": "m0a_reconstruct_v16_test.png"
+        "mhr_glb": "/tmp/v21_smoke/v21_test/mhr_mesh.glb",
+        "preview_image": "m0a_reconstruct_v21_test.png"
       },
       "gate_id": "M0a",
       "metrics": {
-        "backend": "synthetic-placeholder (v16_test)",
+        "backend": "synthetic-placeholder (v21_test)",
         "debow_stats": null,
-        "elapsed_sec": 0.671,
-        "estimated_cost_usd": 0.000149,
+        "elapsed_sec": 0.655,
+        "estimated_cost_usd": 0.000146,
         "face_count": 3384,
-        "stage": "m0a_reconstruct:v16_test",
+        "stage": "m0a_reconstruct:v21_test",
         "synthetic": true,
         "vertex_count": 1728
       },
       "status": "synthetic_ok",
-      "summary": "Reconstructed v16_test (1728 verts) via synthetic-placeholder (v16_test)",
-      "updated_at": "2026-11-30T00:50:20.094889+00:00"
+      "summary": "Reconstructed v21_test (1728 verts) via synthetic-placeholder (v21_test)",
+      "updated_at": "2026-11-30T20:14:16.440188+00:00"
     },
     "M0b": {
       "artifacts": {
-        "anny_glb": "/tmp/v16_smoke/v16_test/anny_mesh.glb",
-        "anny_params": "/tmp/v16_smoke/v16_test/anny_params.json",
-        "preview_image": "m0b_mhr_vs_anny_v16_test.png"
+        "anny_glb": "/tmp/v21_smoke/v21_test/anny_mesh.glb",
+        "anny_params": "/tmp/v21_smoke/v21_test/anny_params.json",
+        "preview_image": "m0b_mhr_vs_anny_v21_test.png"
       },
       "gate_id": "M0b",
       "metrics": {
         "backend": "synthetic-placeholder",
         "benchmark_target_mm": 10.0,
-        "elapsed_sec": 0.726,
-        "estimated_cost_usd": 0.000161,
-        "stage": "m0b_mhr_to_anny:v16_test",
+        "elapsed_sec": 0.742,
+        "estimated_cost_usd": 0.000165,
+        "silhouette_continuity": {
+          "passed": true,
+          "r_eq_max_jump_mm": 13.07,
+          "r_eq_mean_jump_mm": 5.24,
+          "thresholds_mm": {
+            "max_lt": 25.0,
+            "mean_lt": 10.0
+          },
+          "valid": true,
+          "warn": false
+        },
+        "stage": "m0b_mhr_to_anny:v21_test",
         "surface_error_mm": 6.4,
         "synthetic": true,
         "torso_surface_error_mm": null
       },
       "status": "synthetic_ok",
-      "summary": "Converted v16_test MHR -> Anny (surface error 6.4mm vs 10mm benchmark)",
-      "updated_at": "2026-11-30T00:50:20.959062+00:00"
+      "summary": "Converted v21_test MHR -> Anny (surface error 6.4mm vs 10mm benchmark)",
+      "updated_at": "2026-11-30T20:14:17.323559+00:00"
     },
     "M0c": {
       "artifacts": {
-        "preview_image": "m0c_measurements_v16_test.png"
+        "preview_image": "m0c_measurements_v21_test.png"
       },
       "gate_id": "M0c",
       "metrics": {
@@ -55,77 +66,77 @@
           "waist_cm": 87.52
         }
       },
-      "status": "synthetic_ok",
-      "summary": "v16_test untuned: chest=97.88cm, waist=87.52cm, hips=97.76cm",
-      "updated_at": "2026-11-30T00:50:21.432875+00:00"
+      "status": "pass",
+      "summary": "v21_test untuned: chest=97.88cm, waist=87.52cm, hips=97.76cm",
+      "updated_at": "2026-11-30T20:14:17.804987+00:00"
     },
     "M1b": {
       "artifacts": {
-        "accuracy_report": "m1b_accuracy_v16_test.json",
-        "mae_table_image": "m1b_mae_table_v16_test.png",
-        "preview_image": "m1b_tuning_overlay_v16_test.png",
-        "tuned_glb": "/tmp/v16_smoke/v16_test/anny_tuned.glb",
-        "tuned_npz": "/tmp/v16_smoke/v16_test/anny_tuned.npz"
+        "accuracy_report": "m1b_accuracy_v21_test.json",
+        "mae_table_image": "m1b_mae_table_v21_test.png",
+        "preview_image": "m1b_tuning_overlay_v21_test.png",
+        "tuned_glb": "/tmp/v21_smoke/v21_test/anny_tuned.glb",
+        "tuned_npz": "/tmp/v21_smoke/v21_test/anny_tuned.npz"
       },
       "gate_id": "M1b",
       "metrics": {
         "before_after_table": [
           {
-            "after_abs_error_cm": 0.06,
-            "after_cm": 103.94,
-            "after_error_cm": -0.06,
-            "before_abs_error_cm": 6.12,
+            "after_abs_error_cm": 0.04,
+            "after_cm": 99.96,
+            "after_error_cm": -0.04,
+            "before_abs_error_cm": 2.12,
             "before_cm": 97.88,
-            "before_error_cm": -6.12,
-            "improvement_cm": 6.06,
+            "before_error_cm": -2.12,
+            "improvement_cm": 2.08,
             "label": "Chest",
             "metric": "chest_cm",
-            "tape_cm": 104.0
+            "tape_cm": 100.0
           },
           {
-            "after_abs_error_cm": 0.08,
-            "after_cm": 88.08,
-            "after_error_cm": 0.08,
+            "after_abs_error_cm": 0.02,
+            "after_cm": 87.98,
+            "after_error_cm": -0.02,
             "before_abs_error_cm": 0.48,
             "before_cm": 87.52,
             "before_error_cm": -0.48,
-            "improvement_cm": 0.4,
+            "improvement_cm": 0.46,
             "label": "Waist",
             "metric": "waist_cm",
             "tape_cm": 88.0
           },
           {
-            "after_abs_error_cm": 0.06,
-            "after_cm": 101.94,
-            "after_error_cm": -0.06,
-            "before_abs_error_cm": 4.24,
+            "after_abs_error_cm": 0.02,
+            "after_cm": 97.98,
+            "after_error_cm": -0.02,
+            "before_abs_error_cm": 0.24,
             "before_cm": 97.76,
-            "before_error_cm": -4.24,
-            "improvement_cm": 4.18,
+            "before_error_cm": -0.24,
+            "improvement_cm": 0.22,
             "label": "Hips",
             "metric": "hips_cm",
-            "tape_cm": 102.0
+            "tape_cm": 98.0
           }
         ],
         "go_no_go": "GO",
-        "mae_after_cm": 0.067,
-        "mae_before_cm": 3.613,
-        "mae_reduction_cm": 3.546,
+        "mae_after_cm": 0.027,
+        "mae_before_cm": 0.947,
+        "mae_reduction_cm": 0.92,
         "multi_seed": {
           "all_seeds_passed": true,
-          "best_mae_cm": 0.067,
-          "best_seed": 2026,
-          "max_mae_cm": 0.077,
-          "mean_mae_cm": 0.072,
+          "best_mae_cm": 0.027,
+          "best_seed": 42,
+          "max_mae_cm": 0.08,
+          "mean_mae_cm": 0.048,
           "num_seeds": 3,
           "per_seed": [
             {
-              "mae_cm": 0.073,
+              "mae_cm": 0.027,
               "measurements_after": {
-                "chest_cm": 103.92,
+                "chest_cm": 99.96,
                 "height_cm": 185.0,
-                "hips_cm": 101.94,
-                "waist_cm": 88.08
+                "hips_cm": 97.98,
+                "waist_cm": 87.98
               },
               "mesh_stats": null,
               "passes_hard_gate_lt_2cm": true,
@@ -135,12 +146,12 @@
               "verdict": "PASS"
             },
             {
-              "mae_cm": 0.077,
+              "mae_cm": 0.037,
               "measurements_after": {
-                "chest_cm": 103.93,
+                "chest_cm": 99.95,
                 "height_cm": 185.0,
-                "hips_cm": 101.9,
-                "waist_cm": 88.06
+                "hips_cm": 97.96,
+                "waist_cm": 88.02
               },
               "mesh_stats": null,
               "passes_hard_gate_lt_2cm": true,
@@ -150,11 +161,11 @@
               "verdict": "PASS"
             },
             {
-              "mae_cm": 0.067,
+              "mae_cm": 0.08,
               "measurements_after": {
-                "chest_cm": 103.94,
+                "chest_cm": 99.9,
                 "height_cm": 185.0,
-                "hips_cm": 101.94,
+                "hips_cm": 97.94,
                 "waist_cm": 88.08
               },
               "mesh_stats": null,
@@ -170,40 +181,139 @@
             137,
             2026
           ],
-          "std_mae_cm": 0.004
+          "std_mae_cm": 0.023
         },
         "passed_hard_gate": true,
         "rows_after": [
           {
-            "abs_error_cm": 0.06,
+            "abs_error_cm": 0.04,
             "metric": "chest_cm",
-            "predicted_cm": 103.94,
-            "signed_error_cm": -0.06,
-            "tape_cm": 104.0
+            "predicted_cm": 99.96,
+            "signed_error_cm": -0.04,
+            "tape_cm": 100.0
           },
           {
-            "abs_error_cm": 0.08,
+            "abs_error_cm": 0.02,
             "metric": "waist_cm",
-            "predicted_cm": 88.08,
-            "signed_error_cm": 0.08,
+            "predicted_cm": 87.98,
+            "signed_error_cm": -0.02,
             "tape_cm": 88.0
           },
           {
-            "abs_error_cm": 0.06,
+            "abs_error_cm": 0.02,
             "metric": "hips_cm",
-            "predicted_cm": 101.94,
-            "signed_error_cm": -0.06,
-            "tape_cm": 102.0
+            "predicted_cm": 97.98,
+            "signed_error_cm": -0.02,
+            "tape_cm": 98.0
           }
         ],
         "verdict": "PASS"
       },
-      "status": "synthetic_ok",
-      "summary": "v16_test MAE 3.61cm -> 0.07cm [PASS/GO] (3 seeds, threshold < 2.0cm)",
-      "updated_at": "2026-11-30T00:50:22.109734+00:00"
+      "status": "pass",
+      "summary": "v21_test MAE 0.95cm -> 0.03cm [PASS/GO] (3 seeds, threshold < 2.0cm)",
+      "updated_at": "2026-11-30T20:14:18.458071+00:00"
+    },
+    "M2a": {
+      "artifacts": {
+        "metrics_json": "/Users/iclawd/.openclaw/tmp/tmprdymt4lf/s01_diff/drapes/tee/drape_metrics.json",
+        "preview_image": "m2a_drape_s01_diff_tee.png",
+        "primary_pose_glb": "/Users/iclawd/.openclaw/tmp/tmprdymt4lf/s01_diff/drapes/tee/tee_a_pose_front.glb"
+      },
+      "gate_id": "M2a",
+      "metrics": {
+        "all_poses_complete": true,
+        "body_source": "tuned",
+        "completed_poses": 1,
+        "elapsed_sec": 0.731,
+        "estimated_cost_usd": 0.000162,
+        "is_stand_in": true,
+        "poses": [
+          "a_pose_front"
+        ],
+        "sanity_check": {
+          "clip_threshold_mm": 1.5,
+          "clipping_poses": 0,
+          "float_threshold_mm": 65.0,
+          "floating_poses": 1,
+          "max_p95_clearance_mm": 82.62,
+          "min_clearance_mm": 3.68,
+          "passed": false,
+          "total_clipping_vertices": 0,
+          "total_floating_vertices": 142,
+          "warnings": [
+            "A-Pose Front: Floating detected: 142/1368 verts (10.4%) > 65.0mm (p95=82.6mm)"
+          ]
+        },
+        "within_budget": true
+      },
+      "status": "fail",
+      "summary": "Draped tee (1/1 poses, tuned body) in 0.73s (~$0.00016) \u00b7 Sanity WARN",
+      "updated_at": "2026-11-30T05:11:54.199037+00:00"
+    },
+    "M2b": {
+      "artifacts": {
+        "metrics_json": "/Users/iclawd/.openclaw/tmp/tmpbp6c9p_0/runs/subject_01/drapes/tee/drape_metrics.json",
+        "preview_image": "m2b_drape_subject_01_tee.png",
+        "primary_pose_glb": "/Users/iclawd/.openclaw/tmp/tmpbp6c9p_0/runs/subject_01/drapes/tee/tee_a_pose_front.glb"
+      },
+      "gate_id": "M2b",
+      "metrics": {
+        "all_poses_complete": true,
+        "body_source": "untuned",
+        "completed_poses": 4,
+        "elapsed_sec": 1.496,
+        "estimated_cost_usd": 0.000332,
+        "is_stand_in": true,
+        "poses": [
+          "a_pose_front",
+          "a_pose_side",
+          "a_pose_back",
+          "a_pose_three_quarter"
+        ],
+        "sanity_check": {
+          "clip_threshold_mm": 1.5,
+          "clipping_poses": 0,
+          "float_threshold_mm": 65.0,
+          "floating_poses": 0,
+          "max_p95_clearance_mm": 37.28,
+          "min_clearance_mm": 5.54,
+          "passed": true,
+          "total_clipping_vertices": 0,
+          "total_floating_vertices": 1,
+          "warnings": []
+        },
+        "within_budget": true
+      },
+      "status": "pass",
+      "summary": "Draped tee (4/4 poses, untuned body) in 1.50s (~$0.00033) \u00b7 Sanity PASS",
+      "updated_at": "2026-11-30T02:10:46.820503+00:00"
+    },
+    "M3a": {
+      "artifacts": {
+        "determinism_report": "/Users/iclawd/.openclaw/tmp/tmpns9zf7ca/exports/m3a_determinism_subject_02.json",
+        "diff_image": "/Users/iclawd/.openclaw/tmp/tmpns9zf7ca/exports/m3a_diff_subject_02.png",
+        "dressed_glb": "/Users/iclawd/.openclaw/tmp/tmpns9zf7ca/exports/m3a_dressed_avatar_subject_02.glb",
+        "preview_image": "/Users/iclawd/.openclaw/tmp/tmpns9zf7ca/exports/m3a_compose_subject_02.png"
+      },
+      "gate_id": "M3a",
+      "metrics": {
+        "diff_frame_solid_black": true,
+        "elapsed_sec": 55.086,
+        "file_sha256": "53de9ece51442152f6960549e5feea43c761f2286671d57df73ff3e8e565b41d",
+        "max_pixel_diff": 0,
+        "ordered_layers": [
+          "pants",
+          "tee"
+        ],
+        "passed_hard_gate": true,
+        "pixel_sha256": "319f1c1915a1d1b2f0861b8f52adc289c7ebf5a88e2f2c24c524cd589cdbfcfd"
+      },
+      "status": "pass",
+      "summary": "pants + tee (untucked) | pixel SHA-256 319f1c1915a1... | diff=SOLID BLACK",
+      "updated_at": "2026-11-30T22:32:43.224754+00:00"
     }
   },
   "notes": "Populated automatically by spike/m0_reconstruct.py .. spike/m3_compose.py. Read by app/dev/SpikeGateScreen.tsx in __DEV__.",
   "schema_version": 1,
-  "updated_at": "2026-11-30T00:50:22.109734+00:00"
+  "updated_at": "2026-11-30T22:32:43.224754+00:00"
 }

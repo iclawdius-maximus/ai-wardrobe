@@ -1,0 +1,83 @@
+{
+  "cotton_jersey_normal.png": {
+    "path": "/Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe/spike/assets/textures/v1/cotton_jersey_normal.png",
+    "size": [
+      512,
+      512
+    ],
+    "mode": "RGB",
+    "bytes": 358055
+  },
+  "cotton_jersey_roughness.png": {
+    "path": "/Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe/spike/assets/textures/v1/cotton_jersey_roughness.png",
+    "size": [
+      512,
+      512
+    ],
+    "mode": "L",
+    "bytes": 56524
+  },
+  "denim_twill_normal.png": {
+    "path": "/Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe/spike/assets/textures/v1/denim_twill_normal.png",
+    "size": [
+      512,
+      512
+    ],
+    "mode": "RGB",
+    "bytes": 679614
+  },
+  "denim_twill_roughness.png": {
+    "path": "/Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe/spike/assets/textures/v1/denim_twill_roughness.png",
+    "size": [
+      512,
+      512
+    ],
+    "mode": "L",
+    "bytes": 86356
+  },
+  "wool_weave_normal.png": {
+    "path": "/Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe/spike/assets/textures/v1/wool_weave_normal.png",
+    "size": [
+      512,
+      512
+    ],
+    "mode": "RGB",
+    "bytes": 493792
+  },
+  "wool_weave_roughness.png": {
+    "path": "/Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe/spike/assets/textures/v1/wool_weave_roughness.png",
+    "size": [
+      512,
+      512
+    ],
+    "mode": "L",
+    "bytes": 77608
+  },
+  "skin_micro_normal.png": {
+    "path": "/Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe/spike/assets/textures/v1/skin_micro_normal.png",
+    "size": [
+      512,
+      512
+    ],
+    "mode": "RGB",
+    "bytes": 330277
+  },
+  "skin_roughness_atlas.png": {
+    "path": "/Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe/spike/assets/textures/v1/skin_roughness_atlas.png",
+    "size": [
+      512,
+      512
+    ],
+    "mode": "L",
+    "bytes": 63230
+  },
+  "uv_checker_orientation.png": {
+    "path": "/Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe/spike/assets/textures/v1/uv_checker_orientation.png",
+    "size": [
+      512,
+      512
+    ],
+    "mode": "RGB",
+    "bytes": 6012
+  }
+}

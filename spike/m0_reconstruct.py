@@ -111,12 +111,27 @@ def run_sam_3d_body_on_image(
 
     # Pick the primary (largest / first) detected person
     person = outputs[0] if isinstance(outputs, (list, tuple)) else outputs
-    vertices = np.asarray(person["pred_vertices"], dtype=np.float32)
+    raw_vertices = np.asarray(person["pred_vertices"], dtype=np.float32)
+    if raw_vertices.ndim == 3:
+        raw_vertices = raw_vertices[0]
+    raw_vertices = raw_vertices.copy()
+    vertices = raw_vertices.copy()
     faces = np.asarray(estimator.faces, dtype=np.int32)
 
-    # Normalize mesh so feet sit at y=0 (Y-up convention for downstream scripts)
-    if vertices.ndim == 3:
-        vertices = vertices[0]
+    # Photo-alignment metadata for M-R2/M-R5 (strictly additive; vertices stay bit-identical!)
+    img_h, img_w = int(img_rgb.shape[0]), int(img_rgb.shape[1])
+    image_hw = np.array([img_h, img_w], dtype=np.int32)
+    focal_val = person.get("focal_length", None)
+    if focal_val is None:
+        focal_length = float(max(img_h, img_w)) * 1.15
+    else:
+        focal_arr = np.asarray(focal_val, dtype=np.float32).ravel()
+        focal_length = float(focal_arr[0]) if focal_arr.size > 0 else float(max(img_h, img_w)) * 1.15
+    pred_keypoints_2d = np.asarray(
+        person.get("pred_keypoints_2d", np.zeros((0, 2), dtype=np.float32)),
+        dtype=np.float32,
+    )
+
     # v16: SAM 3D Body outputs OpenCV camera coordinates (+Y down: head near
     # y_min, feet near y_max). Rotate 180 deg about X (det=+1) into canonical
     # Y-up (head at +Y, feet at y=0) BEFORE depth-debow and downstream M0b/M0c.
@@ -131,21 +146,15 @@ def run_sam_3d_body_on_image(
         keypoints_3d[:, 1] = -keypoints_3d[:, 1]
         keypoints_3d[:, 2] = -keypoints_3d[:, 2]
         # Shift keypoints by the same floor offset applied to the vertices
-        kp_y_shift = float((-np.asarray(person["pred_vertices"], dtype=np.float32).reshape(-1, 3)[:, 1]).min())
+        kp_y_shift = float((-raw_vertices[:, 1]).min())
         keypoints_3d[:, 1] -= kp_y_shift
     elif keypoints_3d.size >= 3:
         keypoints_3d[:, 1] -= raw_min_y
 
-    # v14.2: depth-debow. SAM 3D Body occasionally reconstructs a body BENT in
-    # depth: every cross-section is human-sized (20-25cm) but the z-center
-    # drifts with height (subject_02 2026-11-29: chest +0.18m, hips +0.04m,
-    # thighs +0.01m -> global depth 0.687m, h/d 2.37). A banana, not a barrel.
-    # Fix: fit the low-frequency z-center drift z_c(y) with a robust degree-2
-    # poly over 2% height slices, then flatten to the legs' plumb line
-    # (median z-center over 0.10-0.30H). Applied ONLY when the depth ratio
-    # fails the plausibility bar (h/d < 3.0) — healthy reconstructions
-    # (subject_01: h/d 4.34, 16cm natural z variation) pass through untouched.
+    # v14.2: depth-debow (preserve exact per-vertex delta_z for inverse M-R2/M-R5 alignment)
+    z_before_debow = vertices[:, 2].copy()
     debow_stats = _depth_debow(vertices, apply_threshold_h_over_d=3.0)
+    debow_delta_z = (vertices[:, 2] - z_before_debow).astype(np.float32)
 
     # v14.2: M0a output gate — a mesh that is STILL anatomically impossible
     # after debow must never silently pass into M0b (which faithfully copies
@@ -162,6 +171,12 @@ def run_sam_3d_body_on_image(
     return {
         "vertices": vertices,
         "faces": faces,
+        "raw_vertices": raw_vertices,
+        "focal_length": np.float32(focal_length),
+        "image_hw": image_hw,
+        "pred_keypoints_2d": pred_keypoints_2d,
+        "raw_min_y": np.float32(raw_min_y),
+        "debow_delta_z": debow_delta_z,
         "shape_params": np.asarray(person.get("shape_params", np.zeros(45)), dtype=np.float32),
         "body_pose_params": np.asarray(person.get("body_pose_params", np.zeros(127 * 3)), dtype=np.float32),
         "keypoints_3d": np.asarray(person.get("pred_keypoints_3d", np.zeros((127, 3))), dtype=np.float32),
@@ -251,6 +266,13 @@ def run_synthetic_reconstruction(subject_id: str) -> Dict[str, Any]:
     return {
         "vertices": verts,
         "faces": faces,
+        "raw_vertices": verts.copy(),
+        "focal_length": np.float32(1200.0),
+        "image_hw": np.array([1024, 768], dtype=np.int32),
+        "pred_keypoints_2d": np.zeros((0, 2), dtype=np.float32),
+        "raw_min_y": np.float32(float(verts[:, 1].min())),
+        "debow_delta_z": np.zeros(len(verts), dtype=np.float32),
+        "upright_flipped": False,
         "shape_params": np.zeros(45, dtype=np.float32),
         "body_pose_params": np.zeros(127 * 3, dtype=np.float32),
         "keypoints_3d": np.zeros((127, 3), dtype=np.float32),
@@ -285,7 +307,10 @@ def reconstruct_subject(
         # reconstruction code changes (debow added 2026-11-29) — a
         # content-only image hash would keep serving a stale, bent MHR
         # mesh cached by the pre-debow code.
-        "algo_version": "m0a_v16",
+        # M-R2 (m0a_v17): preserves raw_vertices, focal_length, image_hw,
+        # pred_keypoints_2d, upright_flipped, raw_min_y, debow_delta_z for
+        # photo-aligned appearance sampling (vertices remain bit-identical).
+        "algo_version": "m0a_v17",
         # Hash the image CONTENTS, not its path: same path + new photo must
         # re-run inference (path-only hashing served stale checkpoints when
         # photos were re-downloaded to the same job/subject path).
@@ -313,6 +338,13 @@ def reconstruct_subject(
             npz_path,
             vertices=result["vertices"],
             faces=result["faces"],
+            raw_vertices=result.get("raw_vertices", result["vertices"]),
+            focal_length=np.float32(result.get("focal_length", 1200.0)),
+            image_hw=np.asarray(result.get("image_hw", np.array([1024, 768], dtype=np.int32)), dtype=np.int32),
+            pred_keypoints_2d=np.asarray(result.get("pred_keypoints_2d", np.zeros((0, 2), dtype=np.float32)), dtype=np.float32),
+            upright_flipped=np.bool_(result.get("upright_flipped", False)),
+            raw_min_y=np.float32(result.get("raw_min_y", 0.0)),
+            debow_delta_z=np.asarray(result.get("debow_delta_z", np.zeros(len(result["vertices"]), dtype=np.float32)), dtype=np.float32),
             shape_params=result["shape_params"],
             body_pose_params=result["body_pose_params"],
             keypoints_3d=result["keypoints_3d"],

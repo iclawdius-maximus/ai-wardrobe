@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  getProceduralFallbackTextures,
+  loadRolePbrTextures,
+  type RolePbrTextureSet,
+} from './textures';
 
 export type StudioMaterialRole = 'skin' | 'tee' | 'pants' | 'jacket' | 'garment';
 
@@ -179,9 +184,27 @@ function buildPhysicalMaterialFromSource(
   return mat;
 }
 
+function applyRolePbrMapsIfUvPresent(
+  mat: THREE.MeshPhysicalMaterial,
+  hasUv: boolean,
+  pack: RolePbrTextureSet
+): void {
+  if (!hasUv) return;
+  if (!mat.normalMap) {
+    mat.normalMap = pack.normalMap;
+    mat.normalScale = pack.normalScale.clone();
+    mat.needsUpdate = true;
+  }
+  if (!mat.roughnessMap) {
+    mat.roughnessMap = pack.roughnessMap;
+    mat.needsUpdate = true;
+  }
+}
+
 /**
  * Upgrade all meshes inside a loaded GLB (or placeholder) Object3D to calibrated
- * studio `MeshPhysicalMaterial`, ensuring smooth vertex normals and shadow flags.
+ * studio `MeshPhysicalMaterial`, ensuring smooth vertex normals, M-R3 PBR fabric/skin
+ * micro-detail maps, and shadow flags.
  * Does NOT alter vertex positions or triangle topology (control mesh untouched).
  */
 export function upgradeLoadedMaterials(
@@ -189,6 +212,8 @@ export function upgradeLoadedMaterials(
   wireframe = false,
   fallbackRole: StudioMaterialRole = 'skin'
 ): void {
+  const asyncBindings: Array<{ mat: THREE.MeshPhysicalMaterial; role: StudioMaterialRole }> = [];
+
   root.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh) return;
@@ -202,6 +227,7 @@ export function upgradeLoadedMaterials(
     mesh.receiveShadow = true;
 
     const hasVertexColors = Boolean(mesh.geometry?.attributes?.color);
+    const hasUv = Boolean(mesh.geometry?.attributes?.uv);
     const nameChain = collectNodeNameChain(mesh);
 
     const upgradeOne = (orig: THREE.Material | undefined): THREE.MeshPhysicalMaterial => {
@@ -209,6 +235,16 @@ export function upgradeLoadedMaterials(
       const role = inferMaterialRole(hint, fallbackRole);
       const preset = STUDIO_MATERIAL_PRESETS[role];
       const nextMat = buildPhysicalMaterialFromSource(orig, preset, hasVertexColors, wireframe);
+
+      // M-R3: Bind instant pure-JS procedural weave/skin micro-detail maps whenever UVs exist
+      // and the GLB did not already embed custom normal/roughness maps; asynchronously upgrade
+      // to 512x512 bucket-cached textures when available.
+      if (hasUv && (!nextMat.normalMap || !nextMat.roughnessMap)) {
+        const fallbackPack = getProceduralFallbackTextures(role);
+        applyRolePbrMapsIfUvPresent(nextMat, hasUv, fallbackPack);
+        asyncBindings.push({ mat: nextMat, role });
+      }
+
       if (orig && orig !== nextMat) {
         orig.dispose();
       }
@@ -221,6 +257,25 @@ export function upgradeLoadedMaterials(
       mesh.material = upgradeOne(mesh.material);
     }
   });
+
+  // Fire-and-forget upgrade from 128px procedural fallback to 512px bucket-cached textures
+  if (asyncBindings.length > 0) {
+    const roles = Array.from(new Set(asyncBindings.map((b) => b.role)));
+    roles.forEach((role) => {
+      loadRolePbrTextures(role)
+        .then((pack) => {
+          if (pack.source !== 'bucket') return;
+          asyncBindings.forEach((b) => {
+            if (b.role !== role) return;
+            b.mat.normalMap = pack.normalMap;
+            b.mat.normalScale = pack.normalScale.clone();
+            b.mat.roughnessMap = pack.roughnessMap;
+            b.mat.needsUpdate = true;
+          });
+        })
+        .catch(() => {});
+    });
+  }
 }
 
 /**
