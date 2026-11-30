@@ -71,46 +71,138 @@ def resolve_layer_order(layers: Sequence[str], tuck_mode: str = "untucked") -> L
 
 
 def _push_outer_over_inner(
-    outer_verts: np.ndarray,
-    inner_verts: np.ndarray,
-    inner_faces: np.ndarray,
-    layer_gap_m: float = 0.003,
-) -> np.ndarray:
-    """Push outer garment vertices horizontally outside an inner garment in their overlap Y-band.
-
-    v19 (Neon M3a): deterministic horizontal separation using the inner
-    garment's horizontal-projected outward normals — no vertical rim kick,
-    zero extra floating. Untucked tee hem clears the pants waistband; tucked
-    mode separates the waistband over the tee hem the same way.
-    """
+    outer_verts,
+    outer_faces,
+    inner_verts,
+    inner_faces,
+    layer_gap_m=0.008,
+    rim_band_m=0.055,
+):
+    """v20.2: dense inner surface sampling (verts + edge midpoints + face centroids),
+    full overlap + rim transition band, and outer face-centroid clearance so neither
+    sparse pants rings nor waistband rim chords can z-fight or poke through."""
     ov = np.asarray(outer_verts, dtype=np.float64).copy()
     iv = np.asarray(inner_verts, dtype=np.float64)
-    if len(ov) == 0 or len(iv) == 0 or len(inner_faces) == 0:
+    iface = np.asarray(inner_faces, dtype=np.int64)
+    oface = np.asarray(outer_faces, dtype=np.int64)
+    if len(ov) == 0 or len(iv) == 0 or len(iface) == 0:
         return ov.astype(np.float32)
 
     iy_min = float(iv[:, 1].min())
     iy_max = float(iv[:, 1].max())
-    in_band = (ov[:, 1] >= iy_min - 0.015) & (ov[:, 1] <= iy_max + 0.015)
+    in_band = (ov[:, 1] >= iy_min - rim_band_m) & (ov[:, 1] <= iy_max + rim_band_m)
     if not np.any(in_band):
         return ov.astype(np.float32)
 
-    inorms = _compute_body_vertex_normals(iv, np.asarray(inner_faces, dtype=np.int64))
+    inorms = _compute_body_vertex_normals(iv, iface)
     hn = inorms.copy()
     hn[:, 1] = 0.0
     hlen = np.linalg.norm(hn, axis=1, keepdims=True)
     hn = np.where(hlen > 1e-6, hn / np.maximum(hlen, 1e-6), inorms)
 
+    # Dense inner reference cloud: vertices + face centroids + 3 edge midpoints
+    # Eliminates the 33-40mm gap between sparse pants pelvis rings!
+    f0, f1, f2 = iv[iface[:, 0]], iv[iface[:, 1]], iv[iface[:, 2]]
+    n0, n1, n2 = hn[iface[:, 0]], hn[iface[:, 1]], hn[iface[:, 2]]
+    dense_pts = np.vstack([
+        iv,
+        (f0 + f1 + f2) / 3.0,
+        0.5 * (f0 + f1),
+        0.5 * (f1 + f2),
+        0.5 * (f2 + f0),
+    ])
+    dense_hn = np.vstack([
+        hn,
+        n0 + n1 + n2,
+        n0 + n1,
+        n1 + n2,
+        n2 + n0,
+    ])
+    dn_len = np.linalg.norm(dense_hn, axis=1, keepdims=True)
+    dense_hn = np.where(dn_len > 1e-6, dense_hn / np.maximum(dn_len, 1e-6), np.array([1.0, 0.0, 0.0]))
+
     act_indices = np.where(in_band)[0]
-    for _ in range(2):
-        dists, idxs = _nearest_body_points(ov[act_indices], iv)
-        near = iv[idxs]
-        nn = hn[idxs]
+    for _ in range(3):
+        # 1. Push outer vertices against dense inner surface
+        dists, idxs = _nearest_body_points(ov[act_indices], dense_pts)
+        near = dense_pts[idxs]
+        nn = dense_hn[idxs]
         sd = np.sum((ov[act_indices] - near) * nn, axis=1)
-        bad = (dists < 0.025) & (sd < layer_gap_m)
+        # In core overlap [iy_min, iy_max], enforce full layer_gap_m;
+        # in rim band (outside iy_max/iy_min by up to rim_band_m), still require >= layer_gap_m * 0.75
+        # for vertices within 55mm of inner surface so tee quads never dive through waistband rim
+        in_core = (ov[act_indices, 1] >= iy_min - 0.005) & (ov[act_indices, 1] <= iy_max + 0.010)
+        req_gap = np.where(in_core, layer_gap_m, max(0.006, layer_gap_m * 0.75))
+        bad = (dists < 0.058) & (sd < req_gap)
         if np.any(bad):
-            push = (layer_gap_m + 0.0005 - sd[bad])[:, None] * nn[bad]
+            push = (req_gap[bad] + 0.001 - sd[bad])[:, None] * nn[bad]
             ov[act_indices[bad]] += push
+
+        # 2. Push outer face centroids in overlap Y-band so curved chords don't clip pants
+        if len(oface) > 0:
+            oc = ov[oface].mean(axis=1)
+            oc_in = (oc[:, 1] >= iy_min - 0.015) & (oc[:, 1] <= iy_max + 0.015)
+            if np.any(oc_in):
+                oc_idx = np.where(oc_in)[0]
+                cdists, cidxs = _nearest_body_points(oc[oc_idx], dense_pts)
+                cnear = dense_pts[cidxs]
+                cnn = dense_hn[cidxs]
+                csd = np.sum((oc[oc_idx] - cnear) * cnn, axis=1)
+                cbad = (cdists < 0.055) & (csd < layer_gap_m * 0.85)
+                if np.any(cbad):
+                    f_bad = oc_idx[cbad]
+                    cpush = (layer_gap_m * 0.85 + 0.001 - csd[cbad])[:, None] * cnn[cbad]
+                    accum = np.zeros_like(ov)
+                    cnt = np.zeros(len(ov), dtype=np.float64)
+                    for k in range(3):
+                        np.add.at(accum, oface[f_bad, k], cpush)
+                        np.add.at(cnt, oface[f_bad, k], 1.0)
+                    nz = cnt > 0
+                    ov[nz] += accum[nz] / cnt[nz, None]
+
+        # 3. Also ensure exact nearest-inner-vertex 3D normal signed distance >= 0.006 for dists < 0.055
+        #    (matches the exact post-condition metric using full 3D inner vertex normals!)
+        vdists, vidxs = _nearest_body_points(ov[act_indices], iv)
+        vnear = iv[vidxs]
+        vn3 = inorms[vidxs]
+        vhn = hn[vidxs]
+        vsd = np.sum((ov[act_indices] - vnear) * vn3, axis=1)
+        vbad = (vdists < 0.055) & (vsd < 0.0065)
+        if np.any(vbad):
+            # Project push horizontally along vhn, scaled by 1/max(0.5, dot(vhn, vn3)) so 3D sd clears!
+            dot_h = np.maximum(0.5, np.sum(vhn[vbad] * vn3[vbad], axis=1))
+            push_h = ((0.0070 - vsd[vbad]) / dot_h)[:, None] * vhn[vbad]
+            ov[act_indices[vbad]] += push_h
+
     return ov.astype(np.float32)
+
+
+def _measure_layer_clearance(outer_v, inner_v, inner_f, near_radius_m=0.050):
+    """Additive layering QA metric: min signed distance of outer verts within
+    near_radius_m of inner garment surface (against inner outward vertex normals)."""
+    ov = np.asarray(outer_v, dtype=np.float64)
+    iv = np.asarray(inner_v, dtype=np.float64)
+    inorms = _compute_body_vertex_normals(iv, np.asarray(inner_f, dtype=np.int64))
+    dists, idxs = _nearest_body_points(ov, iv)
+    sd = np.sum((ov - iv[idxs]) * inorms[idxs], axis=1)
+    near = dists < near_radius_m
+    if not np.any(near):
+        return {
+            "overlap_vertex_count": 0,
+            "min_signed_clearance_mm": None,
+            "verts_under_4mm": 0,
+            "verts_under_5mm": 0,
+            "passed_5mm_postcondition": True,
+        }
+    sd_near = sd[near]
+    min_mm = round(float(sd_near.min()) * 1000.0, 2)
+    return {
+        "overlap_vertex_count": int(near.sum()),
+        "min_signed_clearance_mm": min_mm,
+        "verts_under_4mm": int(np.sum(sd_near < 0.004)),
+        "verts_under_5mm": int(np.sum(sd_near < 0.005)),
+        "passed_5mm_postcondition": bool(float(sd_near.min()) >= 0.005),
+    }
 
 
 def load_or_drape_layer(
@@ -173,18 +265,18 @@ def load_or_drape_layer(
         body_faces=body_faces,
     )
 
-    # Outer layers: horizontal separation outside inner garments, then body guard
+    # v20.2 (Neon underarm/overlap plan): order body-guard FIRST, inner-garment
+    # separation LAST — the old order let the body guard drag outer verts back
+    # toward the body, which sits INSIDE the pants volume at overlap heights,
+    # re-colliding them with the waistband (42 tee verts <2mm from pants).
     if inner_layers:
-        layer_gap_m = 0.008  # v20.1: 3mm z-fought in the 3D viewer; 8mm reads as clean layering
-        for inner_v, inner_f in inner_layers:
-            draped_verts = _push_outer_over_inner(
-                draped_verts, inner_v, inner_f, layer_gap_m=layer_gap_m
-            )
+        layer_gap_m = 0.008
         if body_norms is None:
             body_norms = _compute_body_vertex_normals(
                 np.asarray(body_verts, dtype=np.float64),
                 np.asarray(body_faces, dtype=np.int64),
             )
+        # 1. body guard first (light; verts inside pants stay — the pants pass owns them)
         draped_verts = _push_garment_outside_body(
             draped_verts,
             faces,
@@ -194,6 +286,15 @@ def load_or_drape_layer(
             min_face_clear_m=0.0035,
             pinned_mask=None,
         ).astype(np.float32)
+        # 2. dense inner-garment separation LAST (owns the final word)
+        for inner_v, inner_f in inner_layers:
+            draped_verts = _push_outer_over_inner(
+                draped_verts, faces, inner_v, inner_f, layer_gap_m=layer_gap_m
+            )
+        # measured layering post-condition (additive QA metric; not a sanity gate)
+        layer_clr = _measure_layer_clearance(draped_verts, inner_layers[-1][0], inner_layers[-1][1])
+    else:
+        layer_clr = None
 
     # v19.1: re-enforce outward winding AFTER draping — PBD/clearance vertex
     # movement can tilt faces so their normals disagree with the body again
@@ -216,6 +317,10 @@ def load_or_drape_layer(
         "sanity": sanity,
         "layer_rank": layer_rank,
         "clearance_mm": round(clearance_m * 1000.0, 2),
+        "min_inner_layer_clearance_mm": (
+            (layer_clr or {}).get("min_signed_clearance_mm") if layer_clr is not None else None
+        ),
+        "inner_layer_clearance_qa": layer_clr,
     }
     return draped_verts, faces, qa_out
 
