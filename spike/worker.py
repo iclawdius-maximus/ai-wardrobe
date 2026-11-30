@@ -426,6 +426,7 @@ class SpikeJobWorker:
             m0b_res: Optional[Dict[str, Any]] = None
             m0c_res: Dict[str, Any] = {}
 
+            tuning_targets: Optional[Dict[str, float]] = None
             if not reuse_existing_body:
                 need_reconstruct = bool(image_path) or not mhr_npz.exists() or gate in ("M0a", "M1a", "M5")
                 if need_reconstruct:
@@ -604,6 +605,7 @@ class SpikeJobWorker:
                     engine="pbd",
                     force=self.force,
                     on_pose_event=_on_pose_event,
+                    gate_id=gate,
                 )
                 if m2_res.get("metrics"):
                     stage_timings.append({

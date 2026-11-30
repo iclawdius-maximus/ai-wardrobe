@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Optional, Any, Dict, List, Optional
 from unittest import mock
 
 import numpy as np
@@ -45,6 +45,7 @@ class FakeSupabaseClient:
         artifact_urls: Dict[str, Any],
         metrics: Dict[str, Any],
         summary: str,
+        hard_gate_passed: Optional[bool] = None,
     ) -> None:
         self.gate_syncs.append({
             "gate": gate,
