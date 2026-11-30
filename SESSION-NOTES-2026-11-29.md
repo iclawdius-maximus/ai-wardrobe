@@ -52,3 +52,7 @@ State for M1b: spike/m1-accuracy already merged (f9df036, OTA cd533724). Zero ap
 - GitHub push blocked — J needs to restore auth (PAT deleted from keychain 11-28) or push himself. main + tags local only.
 - Localbids cron jobs + PepDirect MCP server decision (4 questions pending from 11-28, see memory/2026-11-28.md) — unrelated, parked.
 - Forensic artifacts for reference: /tmp/m1a_artifacts/ (subject meshes, renders, debow proof) + workspace media/m1a-debug/ — disposable; findings recorded here.
+
+# ✅ M1b CONFIRMED PASS — 2026-11-29 20:21 EST (J in Gate Dashboard)
+
+HARD NUMERIC GATE CLEARED on v16 (the upside-down fix). The full arc: v14 alignment sweep → v15 rest-frame → v16 H0 (meshes upside-down since day one) + exact-hull tuning loss. Tuning now improves every subject below the 0.79in MAE gate. Tagged m1b-pass at 43286ee. M0 + M1 complete. Next: M2a (Single-Garment Drape).
