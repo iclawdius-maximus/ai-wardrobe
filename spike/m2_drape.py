@@ -806,32 +806,42 @@ def _extract_carved_boundary_loop(
     carved_quads: Sequence[Tuple[int, int, int, int]],
 ) -> List[int]:
     """Trace the single ordered boundary loop of an outward-wound carved quad
-    patch (v20). Returns [] if the half-edge graph is not one simple cycle."""
-    next_map: Dict[Tuple[int, int], int] = {}
+    patch (v20.1). Returns [] if the boundary is not one simple cycle.
+
+    v20 bug: the tracer looked up (v, v) self-edges and ALWAYS returned [],
+    so sleeves silently fell back to "restore carved quads" — the shipped
+    v20 tee was actually SLEEVELESS (its wide shoulder rings flaring past the
+    deltoids read as flared sleeve ends). Correct algorithm: boundary
+    half-edges (u,v) are carved edges whose reverse (v,u) is absent; the patch
+    boundary is a cycle iff tail->head is a permutation covering every
+    boundary vertex exactly once.
+    """
+    half_edges = set()
     for (a, b, c, d) in carved_quads:
         # outward-wound quad (a, d, c, b): directed half-edges
         for u, v in ((a, d), (d, c), (c, b), (b, a)):
-            next_map[(u, v)] = u
-    # boundary half-edges = those whose reverse is absent
-    boundary = {uv: uv[1] for uv in next_map if (uv[1], uv[0]) not in next_map}
-    if not boundary:
+            half_edges.add((u, v))
+    boundary_edges = [uv for uv in half_edges if (uv[1], uv[0]) not in half_edges]
+    if not boundary_edges:
         return []
-    start = min(boundary.keys())
-    loop = [start[0]]
-    cur = start
+    tail_to_head: Dict[int, int] = {}
+    for u, v in boundary_edges:
+        if u in tail_to_head:
+            return []  # branch point -> not a simple cycle
+        tail_to_head[u] = v
+    if len(set(tail_to_head.values())) != len(tail_to_head):
+        return []  # a vertex is entered twice -> not a simple cycle
+    start = min(tail_to_head.keys())
+    loop = [start]
+    cur = tail_to_head[start]
     guard = 0
-    while guard < 10 * len(next_map) + 10:
-        nxt = boundary.get(cur)
-        if nxt is None:
-            return []
-        if nxt == start[0]:
-            break
-        loop.append(nxt)
-        cur = (cur[1], nxt)
+    while cur != start and guard <= len(tail_to_head):
+        loop.append(cur)
+        cur = tail_to_head[cur]
         guard += 1
-    else:
+    if cur != start or len(loop) != len(tail_to_head):
         return []
-    return loop if len(loop) == len(boundary) else []
+    return loop
 
 
 def build_body_tailored_tee(
@@ -983,15 +993,24 @@ def build_body_tailored_tee(
                 t = ri / (n_sleeve_rings - 1)
                 s = s_start + (s_end - s_start) * t
                 center = p_sh + axis * s
-                # arm slice pts near this station
-                near = local_b[(np.abs((local_b - center) @ axis) <= 0.012 * height_m)]
-                # tube filter around arm centerline
-                dist2 = np.linalg.norm(
-                    (near - center) - np.outer((near - center) @ axis, axis), axis=1
-                )
-                arm_sl = near[dist2 <= max(0.14, 2.3 * bicep_r)]
+                # v20.1 (J flare report): filter by distance to the ARM AXIS
+                # LINE (station-point tubes caught torso verts at the shoulder
+                # -> oversized ragged cuffs). Only verts genuinely around the
+                # arm line, forward of the armhole loop station, count.
+                rel = local_b - p_sh
+                along = rel @ axis
+                radial = np.linalg.norm(rel - np.outer(along, axis), axis=1)
+                arm_sl = local_b[
+                    (along >= s_start - 0.02)
+                    & (along <= s_end + 0.05)
+                    & (radial <= bicep_r * 1.6 + 0.012)
+                ]
                 if len(arm_sl) < 6:
-                    arm_sl = near
+                    arm_sl = local_b[
+                        (along >= s_start - 0.02)
+                        & (along <= s_end + 0.05)
+                        & (radial <= max(0.14, 2.3 * bicep_r))
+                    ]
                 # sample per-angle radii around loop angles
                 acx = arm_sl - center
                 rad = np.linalg.norm(acx - np.outer(acx @ axis, axis), axis=1)
@@ -1001,21 +1020,23 @@ def build_body_tailored_tee(
                 for j, th in enumerate(loop_angles):
                     adiff = np.abs(np.arctan2(np.sin(ang - th), np.cos(ang - th)))
                     near_mask = adiff <= sector
-                    rs[j] = (float(np.percentile(rad[near_mask], 92)) if np.any(near_mask)
-                             else float(np.percentile(rad, 85))) + sleeve_ease
+                    base_r = (float(np.percentile(rad[near_mask], 92)) if np.any(near_mask)
+                              else float(np.percentile(rad, 85))) + sleeve_ease
+                    # v20.1: clamp to the measured bicep + ease so torso
+                    # contamination can never flare the cuff
+                    rs[j] = min(base_r, bicep_r + sleeve_ease + 0.012)
                 for _ in range(2):
                     rs = np.convolve(np.r_[rs[-1], rs, rs[0]], [0.25, 0.5, 0.25], "valid")
                 tilt_w = max(0.0, 1.0 - 1.5 * t) ** 2
                 curr_idx: List[int] = []
                 for j, th in enumerate(loop_angles):
                     r = rs[j]
-                    p = (center
-                         + e1 * (r * np.cos(th)) * 1.0
-                         + e2 * (r * np.sin(th)) * 1.0)
-                    # blend loop-plane tilt at ring 1
-                    lp = verts_list[loop[j]]
-                    blend = (tilt_w * lp + (1.0 - tilt_w) * p)
-                    blend[1] = p[1]  # axial station drives Y via center path
+                    p = center + e1 * (r * np.cos(th)) + e2 * (r * np.sin(th))
+                    # v20.1: FULL 3D loop-plane blend (the v20 Y-override tore
+                    # ring coherence — sleeve verts landed at 78 distinct
+                    # heights instead of ~7 clean rings -> flared ragged cuffs)
+                    lp = np.asarray(verts_list[loop[j]], dtype=np.float64)
+                    blend = tilt_w * lp + (1.0 - tilt_w) * p
                     curr_idx.append(len(verts_list))
                     verts_list.append([float(blend[0]), float(blend[1]), float(blend[2])])
                 for j in range(len(loop)):
@@ -1062,7 +1083,7 @@ def build_body_tailored_tee(
     return world, tris_arr, meta
 
 
-GARMENT_BUILDER_VERSION = "v20_manifold_tee"
+GARMENT_BUILDER_VERSION = "v20_1_manifold_tee"
 
 
 def _strip_lateral_outliers_1d(
@@ -2458,7 +2479,7 @@ def run_drape(
         "garment_mesh": str(garment_mesh.resolve()) if garment_mesh else "bundled_standin_quad_tee",
         "poses": pose_list,
         "engine": engine,
-        "version": "m2_v5" if garment_type == "tee" else f"m2_v5_{garment_type}_v1",
+        "version": "m2_v6" if garment_type == "tee" else f"m2_v6_{garment_type}_v1",
     })
 
     required_files = [sheet_path, manifest_json] + [

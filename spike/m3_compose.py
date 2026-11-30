@@ -175,7 +175,7 @@ def load_or_drape_layer(
 
     # Outer layers: horizontal separation outside inner garments, then body guard
     if inner_layers:
-        layer_gap_m = 0.003
+        layer_gap_m = 0.008  # v20.1: 3mm z-fought in the 3D viewer; 8mm reads as clean layering
         for inner_v, inner_f in inner_layers:
             draped_verts = _push_outer_over_inner(
                 draped_verts, inner_v, inner_f, layer_gap_m=layer_gap_m
@@ -351,7 +351,7 @@ def run_compose(
         "tuck_mode": tuck_mode,
         "pose_name": pose_name,
         "seed": seed,
-        "version": "m3_v4",
+        "version": "m3_v5",
     })
 
     if not force and ckpt.is_done(f"compose_{gate_id}", input_sig, [render_1, diff_png, dressed_glb, det_json]):

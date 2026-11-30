@@ -479,7 +479,13 @@ def export_glb(
         color = np.asarray(rgba, dtype=np.uint8)
         mesh.visual.vertex_colors = np.tile(color, (len(mesh.vertices), 1))
         scene.add_geometry(mesh, node_name=name, geom_name=name)
-    data = scene.export(file_type="glb")
+    # v20.1 (J grid-pattern report): default trimesh GLB export omits NORMAL
+    # attributes -> viewers flat-shade every quad -> the ring mesh reads as a
+    # visible grid. include_normals=True writes smooth vertex normals.
+    try:
+        data = scene.export(file_type="glb", include_normals=True)
+    except Exception:
+        data = scene.export(file_type="glb")
     with open(out_path, "wb") as f:
         f.write(data)
     return out_path
