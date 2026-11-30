@@ -56,3 +56,7 @@ State for M1b: spike/m1-accuracy already merged (f9df036, OTA cd533724). Zero ap
 # ✅ M1b CONFIRMED PASS — 2026-11-29 20:21 EST (J in Gate Dashboard)
 
 HARD NUMERIC GATE CLEARED on v16 (the upside-down fix). The full arc: v14 alignment sweep → v15 rest-frame → v16 H0 (meshes upside-down since day one) + exact-hull tuning loss. Tuning now improves every subject below the 0.79in MAE gate. Tagged m1b-pass at 43286ee. M0 + M1 complete. Next: M2a (Single-Garment Drape).
+
+# ✅ M2a CONFIRMED PASS — 2026-11-29 21:53 EST (J in Gate Dashboard)
+
+v18 body-tailored tee validated on BOTH subjects: s01 0 clip verts all 4 poses (~15mm median), s02 1 clip vert total (gate OK), both contact sheets visually natural fit. Budget: ~9s/$0.002 vs 2min/$0.05. Tagged m2a-pass at a880d10. M0+M1+M2a complete. Next: M2b (4-pose sweep) — code already deployed in v17/v18; just run the M2b card.
