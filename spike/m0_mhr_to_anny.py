@@ -335,6 +335,7 @@ def _vertical_silhouette_smoothness_loss_v2(
     slope_cap_per_1pct_m: float = 0.010,
     env_tau_m: float = 0.014,
 ) -> torch.Tensor:
+    import torch  # v21 fix: function-level import (file style) — NameError on Colab otherwise
     """Differentiable OUTER-ENVELOPE vertical silhouette smoothness regularizer (v21).
 
     Measures the 4 cardinal outer silhouettes (+X right, -X left, +Z front, -Z back)
