@@ -345,67 +345,113 @@ def create_synthetic_body_mesh(
     return np.asarray(verts, dtype=np.float32), np.asarray(faces, dtype=np.int32)
 
 
-def auto_upright_vertices(vertices: np.ndarray) -> np.ndarray:
-    """Orient a body mesh upright (head up, feet down) via extent heuristics.
+def is_mesh_head_up(vertices: np.ndarray) -> bool:
+    """Return True if a standing Y-up human mesh has its head at +Y and feet near y_min.
 
-    Robust fix for ground-level / rotated-camera captures: the reconstruction
-    inherits the camera's frame, so the body's long axis can end up sideways or
-    inverted. Heuristic: align the longest extent axis with +Y; choose head-up
-    by comparing end cross-sections (the narrower end is the head).
+    v16 (Neon plan 2026-11-29): three anatomical height-band signals, immune
+    to vertex-density bias and abducted arms:
+      1. Upper torso/shoulders [0.70H, 0.85H] wider in X than calves [0.15H, 0.30H] (+-2)
+      2. Head crown [0.92H, 0.98H] narrower in X than feet stance [0.02H, 0.08H] (+-1)
+      3. Calves [0.15H, 0.30H] have a larger central leg gap than solid chest [0.70H, 0.85H] (+-2)
+    """
+    v = np.asarray(vertices, dtype=np.float64)
+    if v.ndim != 2 or len(v) < 30:
+        return True
+    ymin, ymax = float(v[:, 1].min()), float(v[:, 1].max())
+    h = ymax - ymin
+    if h < 0.5:
+        return True
+
+    def _band_stats(f0: float, f1: float):
+        sel = (v[:, 1] >= ymin + f0 * h) & (v[:, 1] <= ymin + f1 * h)
+        pts = v[sel]
+        if len(pts) < 6:
+            return 0.0, 0.0
+        xs = np.sort(pts[:, 0])
+        n = len(xs)
+        mid = xs[n // 5 : max(n // 5 + 1, (4 * n) // 5)]
+        max_gap = float(np.diff(mid).max()) if len(mid) >= 2 else 0.0
+        return float(xs[-1] - xs[0]), max_gap
+
+    lo_tip_w, _ = _band_stats(0.02, 0.08)
+    hi_tip_w, _ = _band_stats(0.92, 0.98)
+    lo_mid_w, lo_mid_gap = _band_stats(0.15, 0.30)
+    hi_mid_w, hi_mid_gap = _band_stats(0.70, 0.85)
+
+    score = 0
+    if hi_mid_w > lo_mid_w:
+        score += 2
+    elif lo_mid_w > hi_mid_w:
+        score -= 2
+    if hi_tip_w < lo_tip_w:
+        score += 1
+    elif lo_tip_w < hi_tip_w:
+        score -= 1
+    if lo_mid_gap > hi_mid_gap + 0.02:
+        score += 2
+    elif hi_mid_gap > lo_mid_gap + 0.02:
+        score -= 2
+    return score >= 0
+
+
+def ensure_upright_y_up(vertices: np.ndarray) -> "Tuple[np.ndarray, bool]":
+    """Ensure a standing Y-up body mesh is head-up (+Y) and floor-pinned (y_min=0).
+
+    v16: when inverted (e.g. SAM 3D Body's OpenCV +Y-down frame), applies a
+    proper 180-deg rotation about X: (x, y, z) -> (x, -y, -z) (det=+1,
+    preserves outward triangle winding). Idempotent. Returns (verts, flipped).
+    """
+    v = np.asarray(vertices, dtype=np.float32)
+    if v.ndim == 3:
+        v = v[0]
+    v = v.copy()
+    flipped = False
+    if len(v) >= 30 and not is_mesh_head_up(v):
+        v[:, 1] = -v[:, 1]
+        v[:, 2] = -v[:, 2]
+        flipped = True
+    if len(v) > 0:
+        v[:, 1] -= float(v[:, 1].min())
+    return v, flipped
+
+
+def auto_upright_vertices(vertices: np.ndarray) -> np.ndarray:
+    """Orient a full-body mesh upright (head at +Y, feet at y=0).
+
+    v16: fixes the inverted sign bug in v<=15 (which left upside-down SAM 3D
+    Body meshes upside-down and would invert upright ones), upgrades
+    head-vs-feet detection to height-band anatomical checks
+    (`ensure_upright_y_up`), and leaves small non-body meshes (garments
+    < 0.8m tall, e.g. M2/M3 drape outputs) untouched.
     """
     verts = np.asarray(vertices, dtype=np.float64)
     if verts.ndim == 3:
         verts = verts[0]
-    if verts.shape[0] < 10:
-        return vertices
+    if verts.shape[0] < 30:
+        return np.asarray(vertices, dtype=np.float32)
 
-    center = verts.mean(axis=0)
-    centered = verts - center
-
-    # Longest extent axis via bounding box (bodies: height > width > depth)
-    extents = centered.max(axis=0) - centered.min(axis=0)
+    extents = verts.max(axis=0) - verts.min(axis=0)
     long_axis = int(np.argmax(extents))
+    if float(extents[long_axis]) < 0.8:
+        return verts.astype(np.float32)
 
-    # Direction of the long axis in current frame
-    axis_vec = np.zeros(3)
-    axis_vec[long_axis] = 1.0
-
-    # Head detection: narrower end along the long axis is the head
-    lo_mask = centered[:, long_axis] < np.percentile(centered[:, long_axis], 20)
-    hi_mask = centered[:, long_axis] > np.percentile(centered[:, long_axis], 80)
-
-    def spread(mask: np.ndarray) -> float:
-        if not mask.any():
-            return 0.0
-        pts = centered[mask]
-        other = [i for i in range(3) if i != long_axis]
-        return float(np.linalg.norm(pts[:, other].max(axis=0) - pts[:, other].min(axis=0)))
-
-    lo_spread, hi_spread = spread(lo_mask), spread(hi_mask)
-    # head at the smaller-spread end; orient so head points +Y
-    head_is_hi = hi_spread < lo_spread
-    sign = -1.0 if head_is_hi else 1.0  # flip so head lands on +Y side
-
-    # Rotation: map (sign * axis_vec) -> +Y. Rodrigues rotation about the
-    # cross product of the two unit vectors.
-    target = np.array([0.0, 1.0, 0.0])
-    src = sign * axis_vec
-    cross = np.cross(src, target)
-    if np.linalg.norm(cross) < 1e-8:
-        rot = np.eye(3) if np.dot(src, target) > 0 else np.diag([1.0, -1.0, -1.0])
-    else:
+    # First align the longest axis to +Y with a proper (det=+1) rotation if needed.
+    if long_axis != 1:
+        axis_vec = np.zeros(3, dtype=np.float64)
+        axis_vec[long_axis] = 1.0
+        target = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        cross = np.cross(axis_vec, target)
         cross = cross / np.linalg.norm(cross)
-        dot = float(np.clip(np.dot(src, target), -1.0, 1.0))
-        angle = np.arccos(dot)
+        angle = np.arccos(float(np.clip(np.dot(axis_vec, target), -1.0, 1.0)))
         K = np.array(
-            [[0, -cross[2], cross[1]], [cross[2], 0, -cross[0]], [-cross[1], cross[0], 0]]
+            [[0.0, -cross[2], cross[1]], [cross[2], 0.0, -cross[0]], [-cross[1], cross[0], 0.0]]
         )
-        rot = np.eye(3) + np.sin(angle) * K + (1 - np.cos(angle)) * (K @ K)
+        rot = np.eye(3) + np.sin(angle) * K + (1.0 - np.cos(angle)) * (K @ K)
+        center = verts.mean(axis=0)
+        verts = (verts - center) @ rot.T + center
 
-    upright = verts @ rot.T
-    # Feet on the floor: shift so min-Y sits at 0
-    upright[:, 1] -= float(upright[:, 1].min())
-    return upright.astype(np.float32)
+    upright, _ = ensure_upright_y_up(verts)
+    return upright
 
 
 def export_glb(

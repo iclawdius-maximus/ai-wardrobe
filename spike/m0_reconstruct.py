@@ -26,6 +26,7 @@ from common import (
     StageTimer,
     create_synthetic_body_mesh,
     ensure_drive_cache,
+    ensure_upright_y_up,
     export_glb,
     hash_inputs,
     patch_torch_load_compat,
@@ -116,8 +117,24 @@ def run_sam_3d_body_on_image(
     # Normalize mesh so feet sit at y=0 (Y-up convention for downstream scripts)
     if vertices.ndim == 3:
         vertices = vertices[0]
-    vertices = vertices.copy()
-    vertices[:, 1] -= float(vertices[:, 1].min())
+    # v16: SAM 3D Body outputs OpenCV camera coordinates (+Y down: head near
+    # y_min, feet near y_max). Rotate 180 deg about X (det=+1) into canonical
+    # Y-up (head at +Y, feet at y=0) BEFORE depth-debow and downstream M0b/M0c.
+    # (Neon H0 forensic: every bucket mesh was upside-down; the debow legs band
+    # and all girth landmarks were operating on the wrong end of the body.)
+    raw_min_y = float(vertices[:, 1].min())
+    vertices, upright_flipped = ensure_upright_y_up(vertices)
+    keypoints_3d = np.asarray(person.get("pred_keypoints_3d", np.zeros((127, 3))), dtype=np.float32).copy()
+    if keypoints_3d.ndim == 3:
+        keypoints_3d = keypoints_3d[0]
+    if upright_flipped and keypoints_3d.size >= 3:
+        keypoints_3d[:, 1] = -keypoints_3d[:, 1]
+        keypoints_3d[:, 2] = -keypoints_3d[:, 2]
+        # Shift keypoints by the same floor offset applied to the vertices
+        kp_y_shift = float((-np.asarray(person["pred_vertices"], dtype=np.float32).reshape(-1, 3)[:, 1]).min())
+        keypoints_3d[:, 1] -= kp_y_shift
+    elif keypoints_3d.size >= 3:
+        keypoints_3d[:, 1] -= raw_min_y
 
     # v14.2: depth-debow. SAM 3D Body occasionally reconstructs a body BENT in
     # depth: every cross-section is human-sized (20-25cm) but the z-center
@@ -151,6 +168,7 @@ def run_sam_3d_body_on_image(
         "camera_params": np.asarray(person.get("pred_cam_t", np.zeros(3)), dtype=np.float32),
         "backend": "sam-3d-body",
         "debow_stats": debow_stats,
+        "upright_flipped": upright_flipped,
     }
 
 
@@ -267,7 +285,7 @@ def reconstruct_subject(
         # reconstruction code changes (debow added 2026-11-29) — a
         # content-only image hash would keep serving a stale, bent MHR
         # mesh cached by the pre-debow code.
-        "algo_version": "m0a_v14_2",
+        "algo_version": "m0a_v16",
         # Hash the image CONTENTS, not its path: same path + new photo must
         # re-run inference (path-only hashing served stale checkpoints when
         # photos were re-downloaded to the same job/subject path).

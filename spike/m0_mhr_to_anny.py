@@ -33,8 +33,10 @@ from common import (
     atomic_write_json,
     create_synthetic_body_mesh,
     ensure_drive_cache,
+    ensure_upright_y_up,
     export_glb,
     hash_inputs,
+    is_mesh_head_up,
     render_mesh_panels,
     sha256_file,
     set_deterministic,
@@ -350,13 +352,6 @@ def _anny_base_mesh(
 
 
 def _mesh_plausibility(verts: "torch.Tensor") -> Dict[str, Any]:
-    """Human-plausibility stats for a standing Y-up mesh (feet near y=0).
-
-    A standing human (arms at sides or T-pose) has height/depth >= ~2.5 and
-    height/width >= ~0.9 (T-pose). A garbled skinned mesh collapses toward a
-    blob with all ratios near 1. The first Anny fit produced a ~42cm
-    near-cubic mesh (h/w 1.2, h/d 1.0) — exactly what this check rejects.
-    """
     v = verts.detach().clone()
     v = v - v.mean(dim=0, keepdim=True)
     v[:, 1] -= v[:, 1].min()
@@ -365,11 +360,16 @@ def _mesh_plausibility(verts: "torch.Tensor") -> Dict[str, Any]:
     d = float((v[:, 2].max() - v[:, 2].min()).item())
     h_over_w = h / max(w, 1e-6)
     h_over_d = h / max(d, 1e-6)
+    # v16 (Neon H0): a flipped body has IDENTICAL h/w + h/d ratios — the old
+    # gate could not tell up from down, so M0b's rotation sweep and v15's
+    # tuner both selected upside-down frames matching the upside-down input.
+    head_up = bool(is_mesh_head_up(v.cpu().numpy()))
     return {
         "height_m": round(h, 4),
         "h_over_w": round(h_over_w, 3),
         "h_over_d": round(h_over_d, 3),
-        "plausible": bool(0.8 <= h <= 3.0 and h_over_d >= 2.0 and h_over_w >= 0.7),
+        "head_up": head_up,
+        "plausible": bool(0.8 <= h <= 3.0 and h_over_d >= 2.0 and h_over_w >= 0.7 and head_up),
     }
 
 
@@ -917,6 +917,9 @@ def convert_mhr_to_anny_pytorch(
         "fit_height_m_before_rescale": round(fit_height_m, 4),
         "height_rescale": round(height_rescale, 4),
         "pose_parameterization": chosen_param or "class-default",
+        # v16 (Neon H3): M0b->M1b state continuity fields.
+        "scale": round(float(scale.detach().cpu().item()), 6),
+        "yaw_rad": round(float(yaw.detach().cpu().item()), 6),
         "arm_pose": arm_pose_out,
         "arm_sweep_stats": arm_sweep_stats,
         "arm_mask_stats": {
@@ -975,7 +978,7 @@ def convert_subject(
 
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "algo_version": "m0b_v14_1",
+        "algo_version": "m0b_v16",
         # Hash the MHR mesh CONTENTS, not its path: M0a overwrites mhr_params.npz
         # in place on re-runs, so a path-only signature served a stale Anny fit
         # when a new photo regenerated the primary mesh (observed 2026-11-28).
@@ -992,6 +995,10 @@ def convert_subject(
     mhr_data = np.load(mhr_npz)
     mhr_verts = np.asarray(mhr_data["vertices"], dtype=np.float32)
     mhr_faces = np.asarray(mhr_data["faces"], dtype=np.int32)
+    # v16 (Neon H0): cached pre-v16 mhr_params.npz files on Drive are
+    # UPSIDE-DOWN (OpenCV +Y-down). Right them before fitting so the M0b
+    # refit triggered by the m0b_v16 checkpoint key produces an upright Anny.
+    mhr_verts, _mhr_flipped = ensure_upright_y_up(mhr_verts)
 
     with StageTimer(f"m0b_mhr_to_anny:{subject_id}") as timer:
         ensure_drive_cache(str(cache_dir))
@@ -1019,6 +1026,13 @@ def convert_subject(
                 "local_blendshapes": converted["local_blendshapes"],
                 "arm_pose": converted.get("arm_pose", {}),
                 "arm_mask_stats": converted.get("arm_mask_stats", {}),
+                # v16 (Neon H3): M0b->M1b state continuity — the tuner dropped
+                # fitted scale/yaw/pose_parameterization and restarted from the
+                # raw A-pose (iter-0 height jumped 1.745m -> ~1.88m).
+                "pose_parameterization": converted.get("pose_parameterization", "class-default"),
+                "scale": converted.get("scale", 1.0),
+                "height_rescale": converted.get("height_rescale", 1.0),
+                "yaw_rad": converted.get("yaw_rad", 0.0),
                 "surface_error_mm": converted["surface_error_mm"],
                 "torso_surface_error_mm": converted.get("torso_surface_error_mm"),
                 "backend": converted["backend"],

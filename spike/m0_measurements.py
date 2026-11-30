@@ -38,11 +38,15 @@ from common import (
 )
 # v15: rest-frame machinery from the M0b fit (proven 24-rotation detection +
 # plausibility gate + chamfer) reused by the autograd tuning path.
+# v16: + rotation/pose continuity helpers for the M0b->M1b state handoff.
 from m0_mhr_to_anny import (  # noqa: E402
     _axis_aligned_rotations,
     _mesh_plausibility,
+    _rotvec_to_rotmat,
+    _yaw_rotate,
     chamfer_distance_torch,
 )
+from common import ensure_upright_y_up  # noqa: E402
 
 # Relative vertical landmark levels (fraction of total height, Y-up) for
 # fallback cross-sectional extraction when clad-body is unavailable locally.
@@ -138,7 +142,22 @@ def _ellipse_inliers_ransac(
                 best_inliers = inl
     except Exception:
         pass
-    return pts_xz[best_inliers]
+    return best_inliers
+
+
+def _ellipse_inlier_mask_ransac(pts_xz: np.ndarray) -> Optional[np.ndarray]:
+    """Boolean inlier MASK over pts_xz (v16 index-tracking factoring).
+
+    Identical RANSAC path to _ellipse_inliers_ransac; returns the mask so
+    original mesh vertex indices can be tracked (needed by the tuning loss).
+    """
+    return _ellipse_inliers_ransac(pts_xz)
+
+
+def _ellipse_inliers_ransac_mask(pts_xz: np.ndarray) -> Optional[np.ndarray]:
+    """Back-compat wrapper: mask -> points."""
+    m = _ellipse_inliers_ransac(pts_xz)
+    return pts_xz[m] if m is not None else None
 
 
 def _refine_band_perimeter(
@@ -152,9 +171,10 @@ def _refine_band_perimeter(
     rejected; anatomical bounds [0.55m, 1.60m] + strict ellipse check guard
     against degenerate fits.
     """
-    inliers = _ellipse_inliers_ransac(pts_xz)
-    if inliers is None:
+    inlier_mask = _ellipse_inliers_ransac(pts_xz)
+    if inlier_mask is None:
         return raw_perim_m, raw_hull_xz, "raw-hull (too few points)"
+    inliers = pts_xz[inlier_mask]
     perim, hull_xz = _convex_hull_perimeter_2d(inliers)
     if perim <= 0.0:
         return raw_perim_m, raw_hull_xz, "raw-hull (degenerate fit)"
@@ -397,12 +417,151 @@ def _resolve_tuning_seeds(seeds: Optional[Sequence[int]] = None) -> List[int]:
     return resolved
 
 
+def _convex_hull_indices_2d(
+    pts_xz: np.ndarray,
+    orig_indices: np.ndarray,
+) -> Tuple[np.ndarray, float, np.ndarray]:
+    """Andrew's monotone chain returning ORIGINAL vertex indices on the 2D hull.
+
+    v16 (Neon): index-tracking twin of _convex_hull_perimeter_2d (identical
+    algorithm) so the differentiable tuning loss can select the exact hull
+    vertices the eval measures.
+    """
+    if len(pts_xz) < 3:
+        return np.array([], dtype=np.int64), 0.0, pts_xz
+    rounded = np.round(pts_xz, 6)
+    _, uniq_pos = np.unique(rounded, axis=0, return_index=True)
+    pts = pts_xz[uniq_pos]
+    ids = np.asarray(orig_indices, dtype=np.int64)[uniq_pos]
+    if len(pts) < 3:
+        return np.array([], dtype=np.int64), 0.0, pts
+    order = np.lexsort((pts[:, 1], pts[:, 0]))
+    pts = pts[order]
+    ids = ids[order]
+
+    def cross(o: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+        return float((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]))
+
+    lower: List[int] = []
+    for k in range(len(pts)):
+        while len(lower) >= 2 and cross(pts[lower[-2]], pts[lower[-1]], pts[k]) <= 0:
+            lower.pop()
+        lower.append(k)
+
+    upper: List[int] = []
+    for k in range(len(pts) - 1, -1, -1):
+        while len(upper) >= 2 and cross(pts[upper[-2]], pts[upper[-1]], pts[k]) <= 0:
+            upper.pop()
+        upper.append(k)
+
+    hull_local = lower[:-1] + upper[:-1]
+    hull_ids = ids[np.asarray(hull_local, dtype=np.int64)]
+    hull_pts = pts[np.asarray(hull_local, dtype=np.int64)].astype(np.float64)
+    closed = np.vstack([hull_pts, hull_pts[0]])
+    perim = float(np.sum(np.linalg.norm(np.diff(closed, axis=0), axis=1)))
+    return hull_ids, perim, closed
+
+
+def _select_band_hull_and_inliers(vertices: np.ndarray) -> Dict[str, Dict[str, Any]]:
+    """Select eval-matched torso inlier + hull VERTEX INDICES per ISO band.
+
+    v16 (Neon): mirrors extract_iso8559_measurements VERBATIM (chest-band
+    centerline, 0.165*H lateral arm strip, RANSAC strict-ellipse inliers,
+    anatomical gates) so the differentiable active-hull loss has 0.00 cm bias
+    against the eval. ~10ms per full refresh, ~0.4ms per band hull update.
+    """
+    v = np.asarray(vertices, dtype=np.float64)
+    y_min = float(v[:, 1].min())
+    height_m = max(0.5, float(v[:, 1].max()) - y_min)
+    y_chest = y_min + LANDMARK_HEIGHT_RATIOS["chest_cm"] * height_m
+    chest_sel = np.abs(v[:, 1] - y_chest) <= 0.05 * height_m
+    body_cx = (
+        float(np.median(v[chest_sel, 0]))
+        if int(chest_sel.sum()) >= 20
+        else float(np.median(v[:, 0]))
+    )
+
+    bands: Dict[str, Dict[str, Any]] = {}
+    for key, ratio in LANDMARK_HEIGHT_RATIOS.items():
+        y_level = y_min + ratio * height_m
+        band_half = 0.025 * height_m
+        idx = np.where(np.abs(v[:, 1] - y_level) <= band_half)[0]
+        if len(idx) < 6:
+            idx = np.where(np.abs(v[:, 1] - y_level) <= band_half * 2.5)[0]
+        pts_xz = v[idx][:, [0, 2]]
+        lat_keep = np.abs(pts_xz[:, 0] - body_cx) <= 0.165 * height_m
+        if int(lat_keep.sum()) >= 20:
+            idx = idx[lat_keep]
+            pts_xz = pts_xz[lat_keep]
+
+        raw_hull_ids, raw_perim_m, _ = _convex_hull_indices_2d(pts_xz, idx)
+        inl_mask = _ellipse_inliers_ransac(pts_xz)
+        if inl_mask is not None:
+            inl_ids = idx[inl_mask]
+            hull_ids, perim_m, _ = _convex_hull_indices_2d(pts_xz[inl_mask], inl_ids)
+            valid = (
+                perim_m > 0.0
+                and perim_m <= raw_perim_m
+                and perim_m >= 0.35 * raw_perim_m
+                and (_TORSO_CIRC_MIN_M <= perim_m <= _TORSO_CIRC_MAX_M)
+            )
+            if not valid:
+                hull_ids, inl_ids, perim_m = raw_hull_ids, idx, raw_perim_m
+        else:
+            hull_ids, inl_ids, perim_m = raw_hull_ids, idx, raw_perim_m
+
+        bands[key] = {
+            "hull_ids": hull_ids,
+            "inlier_ids": inl_ids,
+            "perim_cm": perim_m * 100.0,
+            "body_cx": body_cx,
+        }
+    return bands
+
+
+# v16 (Neon H3): torso/girth-only local blendshape allowlist — freezes facial,
+# hand, foot, and asymmetric limb blendshapes at their M0b photo-fit values
+# (the v15 run optimized all 256 with 0.05*mean() reg, erasing the M0b fit and
+# distorting face/feet/knees: l-leg-valgus=-0.84, measure-thigh-circ=+0.62).
+_GIRTH_TUNING_LOCAL_EXACT = frozenset({
+    "measure-bust-circ-incr",
+    "measure-underbust-circ-incr",
+    "measure-frontchest-dist-incr",
+    "measure-waist-circ-incr",
+    "measure-hips-circ-incr",
+    "measure-waisttohip-dist-incr",
+    "measure-shoulder-dist-incr",
+    "torso-scale-depth-incr",
+    "torso-scale-horiz-incr",
+    "torso-vshape-incr",
+    "torso-muscle-pectoral-incr",
+    "torso-muscle-dorsi-incr",
+    "stomach-tone-incr",
+    "stomach-pregnant-incr",
+    "hip-scale-depth-incr",
+    "hip-scale-horiz-incr",
+    "buttocks-volume-incr",
+    "pelvis-tone-incr",
+    "breast-volume-vert-up",
+})
+
+
+def _is_girth_tuning_blendshape(label: str) -> bool:
+    """True for bilaterally-symmetric torso/girth blendshapes safe to tune in M1b."""
+    low = str(label).lower()
+    if low in _GIRTH_TUNING_LOCAL_EXACT:
+        return True
+    if low.startswith(("measure-bust", "measure-underbust", "measure-waist", "measure-hip", "measure-frontchest")):
+        return True
+    return False
+
+
 def tune_anny_to_measurements(
     anny_vertices: np.ndarray,
     anny_faces: np.ndarray,
     anny_params: Dict[str, Any],
     targets: Dict[str, float],
-    max_iters: int = 40,
+    max_iters: int = 60,
     synthetic: bool = False,
     seed: int = 42,
     init_jitter_scale: float = 0.0,
@@ -491,62 +650,250 @@ def tune_anny_to_measurements(
             ref_verts_t = ref_verts_t - ref_verts_t.mean(dim=0, keepdim=True)
             ref_verts_t[:, 1] -= ref_verts_t[:, 1].min()
 
-            opt_params = [pheno_logits] + ([local_param] if local_param is not None else [])
-            opt = torch.optim.Adam(opt_params, lr=0.04)
-            best_verts = anny_vertices
-            for _ in range(max_iters):
-                opt.zero_grad()
+            # ── v16 (Neon): M0b continuity, torso-only locals, exact-hull loss ──
+            # M0b->M1b state handoff: reuse the fitted pose parameterization,
+            # arm pose, yaw, and scale so iter-0 matches anny_mesh.npz instead
+            # of jumping to the raw A-pose (v15 iter-0: 1.745m -> ~1.88m).
+            pose_param_name = anny_params.get("pose_parameterization")
+            pp_kwargs = (
+                {"pose_parameterization": pose_param_name}
+                if (pose_param_name and pose_param_name != "class-default")
+                else {}
+            )
+            arm_pose = anny_params.get("arm_pose") or {}
+            bone_labels = list(getattr(model, "bone_labels", []))
+            pose_fixed = pose_eye.clone()
+            for b_idx, b_name in enumerate(bone_labels):
+                rv = arm_pose.get(str(b_name))
+                if rv:
+                    pose_fixed[0, b_idx, :3, :3] = _rotvec_to_rotmat(
+                        torch.tensor(rv, device=device, dtype=torch.float32)
+                    )
+            yaw_rad = float(anny_params.get("yaw_rad", 0.0))
+
+            # Anchor upright + floor-pinned reference
+            ref_up_np, _ = ensure_upright_y_up(anny_vertices)
+            ref_verts_t = torch.tensor(np.asarray(ref_up_np, dtype=np.float32), device=device)
+            ref_verts_t = ref_verts_t - ref_verts_t.mean(dim=0, keepdim=True)
+            ref_verts_t[:, 1] -= ref_verts_t[:, 1].min()
+            ref_h = float(ref_verts_t[:, 1].max().item())
+
+            # Torso-only local blendshapes (v16): freeze face/hands/feet/limbs
+            active_local_idx = [i for i, k in enumerate(local_labels) if _is_girth_tuning_blendshape(k)]
+            if not active_local_idx:
+                active_local_idx = list(range(len(local_labels)))
+            frozen_local_vals = torch.tensor(init_local, dtype=torch.float32, device=device)
+            active_local_param = (
+                torch.nn.Parameter(
+                    torch.atanh(frozen_local_vals[active_local_idx].clamp(-0.95, 0.95)).clone()
+                )
+                if active_local_idx
+                else None
+            )
+            init_active_local = active_local_param.detach().clone() if active_local_param is not None else None
+
+            # Mesh scale continuity: reproduce anny_mesh.npz height at iter-0
+            mesh_scale = 1.0
+            if anny_params.get("scale") is not None:
+                mesh_scale = float(anny_params["scale"]) * float(anny_params.get("height_rescale", 1.0))
+            else:
+                with torch.no_grad():
+                    out0 = model(
+                        pose_parameters=pose_fixed,
+                        phenotype_kwargs={k: torch.sigmoid(init_logits)[i : i + 1] for i, k in enumerate(labels)},
+                        local_changes_kwargs=(
+                            {k: torch.tanh(frozen_local_vals[i : i + 1]) for i, k in enumerate(local_labels)}
+                            if local_labels
+                            else None
+                        ),
+                        **pp_kwargs,
+                    )
+                    v0 = _yup_frame(out0["vertices"].squeeze(0))
+                    base_h0 = float(v0[:, 1].max().item())
+                    mesh_scale = float(np.clip(ref_h / max(base_h0, 0.5), 0.5, 1.8))
+
+            def _forward_mesh():
                 probs = torch.sigmoid(pheno_logits)
                 pheno_kwargs = {k: probs[i : i + 1] for i, k in enumerate(labels)}
-                local_kwargs = (
-                    {k: torch.tanh(local_param[i : i + 1]) for i, k in enumerate(local_labels)}
-                    if local_param is not None
-                    else None
-                )
+                local_kwargs = None
+                if local_labels:
+                    local_kwargs = {}
+                    ai = 0
+                    for i, k in enumerate(local_labels):
+                        if i in active_local_idx:
+                            local_kwargs[k] = torch.tanh(active_local_param[ai : ai + 1])
+                            ai += 1
+                        else:
+                            local_kwargs[k] = torch.tanh(frozen_local_vals[i : i + 1])
                 out = model(
-                    pose_parameters=pose_eye,
+                    pose_parameters=pose_fixed,
                     phenotype_kwargs=pheno_kwargs,
                     local_changes_kwargs=local_kwargs,
+                    **pp_kwargs,
                 )
-                verts_t = _yup_frame(out["vertices"].squeeze(0))
+                verts = _yup_frame(out["vertices"].squeeze(0))
+                verts = _yaw_rotate(verts, torch.tensor(yaw_rad, device=device)) * mesh_scale
+                verts = verts - verts.mean(dim=0, keepdim=True)
+                verts = verts - verts[:, 1].min() * torch.tensor(
+                    [0.0, 1.0, 0.0], device=device, dtype=verts.dtype
+                )
+                return verts
+
+            # H2: clamp height target to +-5cm of the reconstruction (tape height
+            # can differ from monocular stature by shoes/posture; v15's 11cm
+            # growth demand outweighed all girth losses combined).
+            height_target_clamped_cm = None
+            if targets.get("height_cm"):
+                ref_h_cm = ref_h * 100.0
+                height_target_clamped_cm = float(
+                    np.clip(float(targets["height_cm"]), ref_h_cm - 5.0, ref_h_cm + 5.0)
+                )
+
+            opt_params = [pheno_logits] + ([active_local_param] if active_local_param is not None else [])
+            # H3: damped Adam + cosine annealing (v15: lr=0.04, betas=(0.9,0.999)
+            # saturated phenotype params and overshot past any good iterate).
+            opt = torch.optim.Adam(opt_params, lr=0.012, betas=(0.5, 0.99))
+            sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max_iters, eta_min=0.001)
+
+            eval_every = 4
+            band_cache: Dict[str, Dict[str, Any]] = {}
+            best_mae = float("inf")
+            best_state: Dict[str, Any] = {}
+            faces_np = np.asarray(model.faces, dtype=np.int32)
+
+            def _snapshot(verts_t_now, tag: str):
+                nonlocal best_mae, best_state
+                v_np = verts_t_now.detach().cpu().numpy().astype(np.float32)
+                meas = extract_iso8559_measurements(v_np, faces_np, prefer_clad_body=not synthetic)
+                ev = compute_mae_table(meas["measurements"], targets)
+                mae = float(ev["mae_cm"])
+                st = _mesh_plausibility(verts_t_now)
+                if mae < best_mae and st["plausible"]:
+                    best_mae = mae
+                    probs_np = torch.sigmoid(pheno_logits).detach().cpu().numpy()
+                    best_state = {
+                        "verts": v_np,
+                        "semantic": {k: round(float(probs_np[i]), 4) for i, k in enumerate(labels)},
+                        "local": {},
+                        "iter": tag,
+                    }
+                    if active_local_param is not None:
+                        act_np = torch.tanh(active_local_param).detach().cpu().numpy()
+                        loc = {}
+                        ai = 0
+                        for i, k in enumerate(local_labels):
+                            if i in active_local_idx:
+                                if abs(float(act_np[ai])) > 0.01:
+                                    loc[k] = round(float(act_np[ai]), 4)
+                                ai += 1
+                        best_state["local"] = loc
+                return mae
+
+            for it in range(max_iters):
+                opt.zero_grad()
+                verts_t = _forward_mesh()
                 y_min = verts_t[:, 1].min()
                 y_span = (verts_t[:, 1].max() - y_min).clamp(min=0.5)
 
-                # Differentiable perimeter surrogate around chest/waist/hips bands
+                # Refresh eval-matched hull/inlier indices every eval_every iters
+                if it % eval_every == 0 or not band_cache:
+                    verts_np_i = verts_t.detach().cpu().numpy().astype(np.float32)
+                    band_cache = _select_band_hull_and_inliers(verts_np_i)
+
+                # Exact active-hull differentiable perimeter (v16, H1): the
+                # loss differentiates through the SAME hull vertices the eval
+                # measures — 0.00cm objective/eval bias (v15's circle
+                # surrogate was arm-swamped: +52 to +175cm off on waist/hips).
                 loss = torch.tensor(0.0, device=device)
-                for key, ratio in LANDMARK_HEIGHT_RATIOS.items():
+                for key in LANDMARK_HEIGHT_RATIOS:
                     if key not in targets or targets[key] is None:
                         continue
-                    y_lvl = y_min + ratio * y_span
-                    weights = torch.exp(-0.5 * ((verts_t[:, 1] - y_lvl) / (0.02 * y_span)) ** 2)
-                    weights = weights / (weights.sum() + 1e-8)
-                    xz = verts_t[:, [0, 2]]
-                    center_xz = (weights[:, None] * xz).sum(dim=0, keepdim=True)
-                    mean_r = (weights * torch.norm(xz - center_xz, dim=1)).sum()
-                    approx_circ_cm = 2.0 * np.pi * mean_r * 100.0
-                    loss = loss + (approx_circ_cm - float(targets[key])) ** 2
+                    band = band_cache.get(key) or {}
+                    hull_ids = band.get("hull_ids")
+                    if hull_ids is not None and len(hull_ids) >= 3:
+                        # fast hull-index refresh on intermediate iters
+                        if it % eval_every != 0:
+                            inl_ids = band.get("inlier_ids")
+                            if inl_ids is not None and len(inl_ids) >= 3:
+                                v_np_i = verts_t.detach().cpu().numpy().astype(np.float32)
+                                pts_xz = v_np_i[inl_ids][:, [0, 2]]
+                                hull_ids, _, _ = _convex_hull_indices_2d(pts_xz, inl_ids)
+                        hull_idx_t = torch.as_tensor(hull_ids, dtype=torch.long, device=device)
+                        hull_xz = verts_t[hull_idx_t][:, [0, 2]]
+                        diffs = torch.roll(hull_xz, shifts=-1, dims=0) - hull_xz
+                        pred_circ_cm = torch.sqrt((diffs * diffs).sum(dim=1) + 1e-12).sum() * 100.0
+                        loss = loss + (pred_circ_cm - float(targets[key])) ** 2
+                    else:
+                        # Fallback: lateral arm-masked Ramanujan ellipse (never
+                        # the unmasked v15 circle surrogate)
+                        y_lvl = y_min + LANDMARK_HEIGHT_RATIOS[key] * y_span
+                        band_sel = (verts_t[:, 1] - y_lvl).abs() <= 0.025 * y_span
+                        if bool(band_sel.any()):
+                            xz = verts_t[band_sel][:, [0, 2]]
+                            body_cx = float(np.median(verts_t.detach().cpu().numpy()[band_sel.detach().cpu().numpy()][:, 0])) if band_sel.any() else 0.0
+                            lat_mask = (xz[:, 0] - body_cx).abs() <= 0.165 * y_span
+                            xz_m = xz[lat_mask] if bool(lat_mask.any()) else xz
+                            c = (xz_m.mean(dim=0, keepdim=True))
+                            cov = ((xz_m - c).T @ (xz_m - c)) / max(len(xz_m) - 1, 1)
+                            var = torch.diagonal(cov)
+                            a = torch.sqrt(var.clamp(min=1e-8))
+                            approx = np.pi * (3.0 * (a[0] + a[1]) - torch.sqrt(((3.0 * a[0] + a[1]) * (a[0] + 3.0 * a[1])).clamp(min=1e-8))) * 100.0
+                            loss = loss + (approx - float(targets[key])) ** 2
 
-                if targets.get("height_cm"):
-                    loss = loss + 0.5 * (y_span * 100.0 - float(targets["height_cm"])) ** 2
+                if height_target_clamped_cm is not None:
+                    loss = loss + 0.02 * torch.nn.functional.smooth_l1_loss(
+                        y_span * 100.0,
+                        torch.tensor(height_target_clamped_cm, device=device, dtype=verts_t.dtype),
+                        beta=2.0,
+                    )
 
-                # Regularize stay-close to initial photo reconstruction
-                loss = loss + 0.25 * (pheno_logits - init_logits.detach()).pow(2).sum()
-                if local_param is not None:
-                    loss = loss + 0.05 * local_param.pow(2).mean()
+                # H3: anchor to the M0b init (not zero) + trust region
+                loss = loss + 0.50 * (pheno_logits - init_logits.detach()).pow(2).sum()
+                if active_local_param is not None:
+                    loss = loss + 0.25 * (active_local_param - init_active_local).pow(2).sum()
                 loss.backward()
+                torch.nn.utils.clip_grad_norm_(opt_params, max_norm=2.0)
                 opt.step()
-                best_verts = verts_t.detach().cpu().numpy().astype(np.float32)
+                sched.step()
+                with torch.no_grad():
+                    pheno_logits.clamp_(
+                        torch.clamp(init_logits - 1.5, min=-3.0),
+                        torch.clamp(init_logits + 1.5, max=3.0),
+                    )
+                    if active_local_param is not None:
+                        active_local_param.clamp_(
+                            torch.clamp(init_active_local - 1.2, min=-2.0),
+                            torch.clamp(init_active_local + 1.2, max=2.0),
+                        )
 
+                # Best-measured backtracking (H3): snapshot with the REAL eval
+                if it % eval_every == 0 or it == max_iters - 1:
+                    mae_now = _snapshot(verts_t, it)
+                    if best_mae < 0.35:
+                        break
+
+            # final snapshot after the last step (off-by-one fix: v15 returned
+            # pre-step verts with post-step params)
             with torch.no_grad():
-                probs = torch.sigmoid(pheno_logits).cpu().numpy()
-                for i, k in enumerate(labels):
-                    semantic[k] = round(float(probs[i]), 4)
-                if local_param is not None:
-                    local_vals = torch.tanh(local_param).cpu().numpy()
-                    for i, k in enumerate(local_labels):
-                        if abs(float(local_vals[i])) > 0.01:
-                            local_deltas[k] = round(float(local_vals[i]), 4)
-            best_verts[:, 1] -= float(best_verts[:, 1].min())
+                verts_final = _forward_mesh()
+                _snapshot(verts_final, "final")
+
+            if best_state:
+                best_verts = best_state["verts"]
+                semantic = dict(semantic)
+                semantic.update(best_state["semantic"])
+                local_deltas = dict(local_deltas)
+                local_deltas.update(best_state["local"])
+            else:
+                best_verts = verts_final.detach().cpu().numpy().astype(np.float32)
+            tuning_diagnostics = {
+                "iter0_mae_cm": None,
+                "best_mae_cm": round(best_mae, 3) if best_mae < float("inf") else None,
+                "best_iter": best_state.get("iter"),
+                "n_active_local": len(active_local_idx),
+                "mesh_scale": round(mesh_scale, 4),
+                "height_target_clamped_cm": height_target_clamped_cm,
+            }
             return {
                 "vertices": best_verts,
                 "faces": np.asarray(model.faces, dtype=np.int32),
@@ -554,6 +901,7 @@ def tune_anny_to_measurements(
                 "local_blendshapes": local_deltas,
                 "tuning_backend": "anny-autograd-adam",
                 "seed": seed,
+                "tuning_diagnostics": tuning_diagnostics,
             }
         except ImportError:
             pass
@@ -932,7 +1280,7 @@ def run_measurements_and_tuning(
     resolved_seeds = _resolve_tuning_seeds(seeds) if has_targets else []
     input_sig = hash_inputs({
         "subject_id": subject_id,
-        "algo_version": "m0c_v15",
+        "algo_version": "m0c_v16",
         # Content hash: Anny mesh is overwritten in place upstream
         "anny_npz": sha256_file(anny_npz),
         "targets": targets,
@@ -951,6 +1299,9 @@ def run_measurements_and_tuning(
     mesh_data = np.load(anny_npz)
     verts = np.asarray(mesh_data["vertices"], dtype=np.float32)
     faces = np.asarray(mesh_data["faces"], dtype=np.int32)
+    # v16 (Neon H0): legacy anny_mesh.npz files (pre-m0b_v16) are UPSIDE-DOWN —
+    # right them so direct CLI runs on cached meshes also evaluate + tune upright.
+    verts, _legacy_flipped = ensure_upright_y_up(verts)
     anny_params = json.loads(anny_params_path.read_text()) if anny_params_path.exists() else {}
 
     with StageTimer(f"m0c_m1b:{subject_id}") as timer:
