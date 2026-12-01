@@ -23,3 +23,78 @@
 - **App Changes (`lib/rendering3d/`, `app/dev/GateDashboardScreen.tsx`):** Zero native modules added (pure-JS Three.js `RoomEnvironment` + `MeshPhysicalMaterial`). Ships via **EAS OTA (`eas update`)** on preview/production channels *after* J signs off on the M-R1 prototype renders.
 - **Colab Pipeline (`spike/render_studio.py`, `common.py`, `m2_drape.py`, `m3_compose.py`):** Ships in next Colab code zip after J sign-off; `m3_v6` automatically busts stale matplotlib checkpoints while preserving M0/M1b/M2 geometry caches.
 - **FPS Guardrail Review (`>= 28 fps` target):** `AvatarScene` draws the exact unchanged control mesh (`~32K` tris for body + pants + tee), clamps native DPR to `[1, 2]`, uses a single `1024×1024` directional shadow map (`±1.4` tight frustum), and bakes `RoomEnvironment` IBL once on mount (zero per-frame PMREM work).
+
+# 📸 SESSION SNAPSHOT — 2026-11-30 19:26 EST (autosave checkpoint)
+
+## MILESTONE STATUS (end of active session)
+- **M0** ✅ CONFIRMED (photo → MHR geometry)
+- **M1a** ✅ CONFIRMED (3-subject capture, untuned recon)
+- **M1b** ✅ CONFIRMED (tuning vs tape, MAE < 2cm hard gate — v16 body)
+- **M2a** ✅ CONFIRMED (single-garment drape, 1 pose, budget <$0.05, <2min)
+- **M2b** ✅ CONFIRMED (4-pose drape sweep, all poses 0-clip)
+- **M3a** ✅ CONFIRMED (2-garment layering untucked, 0 clip, det identical)
+- **M2b/M3b determinism** ✅ (byte-identical QA verified every round)
+- Next: **M3b** (3-garment determinism hard gate — already running clean underneath) → **M-R1..M-R6 realism** (partially shipped) → **M-R7 photoreal** (modules landed, waiting for Colab deploy)
+
+## COMMITS THIS SESSION (all local, git push 403 — J's GitHub auth for iclawdius-maximus)
+- v13: `40457dd` (spike-v13-best tag)
+- v14: M1a merge `f9df036` (OTA cd533724)
+- M1a confirmation: session notes `70a7b71`
+- v14.1: `b1d3260` (pose-aware alignment sweep)
+- v14.2: `1257f62` (M0a depth-debow + arm-aware measurement)
+- Session notes: `5442535` (M1b handoff), `583ec11` (session pickup state)
+- M1b confirmation: `8aff050` (OTA 54a337dc)
+- v14.1→v14.2 Colab re-deploys: `4af2d51`, `26f0749`, `3e86497` (v21 hotfixes)
+- M-R1: `dbd040d` (studio PBR lookdev, commit f9141) + OTA b044a22d
+- M-R2+M-R3: `8aff050` (photo colors + UV atlas + PBR textures)
+- M-R4: `7e3e213` (detail mesh, m2_v6)
+- M-R5/M-R6/M-R7a/M-R7b: `9327afd` (photoreal pipeline, m3_v6, OTA b044a22d)
+- M-R4 (Neon): `7e3e213` (detail mesh + worker + common)
+- M-R7 (photoreal): gbuffer_export.py, photoreal_qa.py, photoreal_still.py, photo_texture_bake.py (in tree, audit clean)
+
+## OTA UPDATES SHIPPED (preview channel)
+1. cd533724 — M1a/M1b merged (inches-native, 4-subject capture, M1b GO/NO-GO)
+2. 54a337dc — M1b inches-native UI
+3. b044a22d — M-R5/M-R7 4-slot capture + photoreal QA + multi-view
+4. 22898211 — M-R5/M-R7 same payload (verified duplicate push)
+
+## COLAB STATE
+- Worker: running pre-v21.5 code (v13-v16 era M3a, no photoreal modules)
+- v21.5 zip in Downloads (103 files, 4.98MB), deploy cell in TUI
+- m0b_v17/m0c_v17/m2_v6/m3_v6 checkpoint busts are IN THE CODE but NOT YET ACTIVE on Colab
+- Colab runtime may have recycled — if so, Cell 1 → fresh boot → deploy v21.5
+
+## CURRENT M3a RESULTS (post-v21.2 + pre-v21.5 worker)
+- subject_01: f349597b (21:46) — QA passing (0 clip, 0 float, det True)
+- subject_02: 8e0da945 (21:58) — QA passing (0 clip, 4 float tee, det True)
+- NO M-R7 artifacts yet (no gbuffer/photoreal/photo_bake in bucket) — v21.5 not deployed to Colab yet
+
+## PENDING FOR NEXT SESSION
+1. **J: deploy v21.5 to Colab** (103 files, 4.98MB — includes photoreal modules)
+   - verify: 6 modules OK after extraction
+   - restart Cell 2
+2. **J: re-run M1b** (forces m0b_v17 refit + m0c_v17 retune)
+3. **J: re-run M3a** — photoreal pipeline auto-triggers
+4. **I: verify M-R7 outputs** — G-buffer IoU ≥ 0.92, drift ≤ 1.5cm, dE ≤ 8.0, lockback PASS
+5. **J: capture 4 photos per subject** (Front / Right / Back / Left) per capture protocol
+   - 1× main camera, 2.2-3.0m, chest height, A-pose 20-30° abduction, fitted clothes, plain bg
+   - all 4 in one 30s sequence, AE/AF locked
+6. **Agent: run tools/name-audit.py clean** before every milestone handoff
+
+## KEY FILES
+- repo: /Users/iclawd/.openclaw/workspace/projects/deprecated-ai-wardrobe
+- photoreal dossier: /Users/iclawd/.openclaw/workspace/m-r7-photoreal-dossier.md
+- v21.5 zip: ~/Downloads/ai-wardrobe-code-v21-5.zip (103 files, 4.98MB)
+- NameError audit tool: tools/name-audit.py (0 issues, extended MODULES list)
+- session pickup: SESSION-NOTES-2026-11-30.md
+- M-R1 render prototype: ~/.gemini/antigravity-cli/brain/df2881cb.../scratch/
+
+## KEY LESSONS (this session)
+1. Ratio-only plausibility gates CANNOT detect upside-down meshes — anatomical band checks needed (v20)
+2. Winding (front/back faces) needs its OWN check + fix — 2D double-sided renders hide inside-out geometry
+3. Topology/connectivity needs a component/orphan/non-manifold audit — shattered meshes hide behind 2D renders
+4. Static AST NameError audit needed for every port (tools/name-audit.py) — torch/scipy/etc. import omissions mask in warm interpreters
+5. The grader (sanity thresholds, winding, topology) is the product standard — fix garments, never weaken gates
+6. Checkpoint busting via algo_version keys — required whenever stage code changes
+7. Deploys to Colab via zips + scratch cell; OTA for app; NEVER push to git (Vercel committer policy blocks agent)
+8. venv gotchas: cold interpreter ≠ warm (import torch in fn body may be missing); scipy/requests may be missing in new venv
