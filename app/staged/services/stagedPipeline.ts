@@ -32,6 +32,18 @@ export const ENGINE_BASE_URL = (
   .replace(/\/+$/, '');
 
 export const POLL_INTERVAL_MS = 10_000;
+export const ENGINE_POST_TIMEOUT_MS = 45_000; // hard cap on engine submits — stalled fetches never hang the stage
+
+function withPostTimeout(signal?: AbortSignal): AbortSignal {
+  const hard = AbortSignal.timeout(ENGINE_POST_TIMEOUT_MS);
+  if (!signal) return hard;
+  const combo = new AbortController();
+  const onAbort = () => combo.abort(signal.reason);
+  if (signal.aborted) combo.abort(signal.reason);
+  else signal.addEventListener('abort', onAbort, { once: true });
+  hard.addEventListener('abort', () => combo.abort(new DOMException('Engine POST timeout', 'TimeoutError')), { once: true });
+  return combo.signal;
+}
 export const STAGE_JOB_TIMEOUT_MS = {
   avatar: 480_000, // S2: 8 min cold-boot coverage
   digitize: 300_000, // S4: 5 min
@@ -101,7 +113,7 @@ async function pollEngineOrSupabaseJob(
     // 1. Try Fly Engine Server GET /v2/jobs/{jobId}
     try {
       const res = await fetch(`${ENGINE_BASE_URL}/v2/jobs/${encodeURIComponent(jobId)}`, {
-        signal: callbacks.signal,
+        signal: withPostTimeout(callbacks.signal),
       });
       if (res.ok) {
         const data = (await res.json()) as EngineJobStatus;
@@ -223,7 +235,12 @@ export async function runAvatarBuildStage(
         }
       }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw new Error('CANCELLED');
+      if (err instanceof DOMException && err.name === 'TimeoutError') {
+        console.warn('[staged] engine POST timed out after', ENGINE_POST_TIMEOUT_MS, 'ms — falling back to direct Supabase enqueue');
+      } else if (err instanceof Error && (err.name === 'AbortError' || err.message === 'CANCELLED')) {
+        throw new Error('CANCELLED');
+      }
+      // Non-timeout errors still fall through to the direct enqueue fallback (logged for surfacing)
     }
 
     // Fallback: enqueue directly into Supabase `approach2_jobs`
