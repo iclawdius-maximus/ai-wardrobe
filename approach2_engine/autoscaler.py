@@ -232,6 +232,44 @@ class RunPodAutoscaler:
             self._log(f"WARN adopt_orphans failed: {exc}")
             return 0
 
+    def request_prewarm(self, gpu_id: Optional[str] = None) -> Dict[str, Any]:
+        """Spawn a warm worker immediately (no pending jobs required).
+
+        Onboarding preboot: app calls POST /v2/prewarm when the user opens the
+        first-run flow, so the ~4-6min pip+model bootstrap hides behind the
+        user's photo-taking time. Unused pods die via the normal 180s idle
+        countdown, so an abandoned prewarm costs <= ~$0.05.
+        """
+        if not self.enabled:
+            return {"ok": False, "reason": "autoscaler disabled"}
+        now = time.time()
+        if len(self._managed_pods) >= self.cfg.autoscaler_max_pods:
+            return {"ok": True, "result": "pods_at_max", "pods": len(self._managed_pods)}
+        if (now - self._last_spawn_ts) < 30:
+            return {"ok": True, "result": "spawn_throttled"}
+        gpu = gpu_id or GPU_4090  # FASHN + perception fit 24GB; fastest boot profile
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_pw"
+        b64 = self._get_bootstrap_b64()
+        try:
+            spawned = _spawn_runpod_worker(self.cfg, gpu, run_id, b64)
+        except Exception as exc:
+            self._last_error = f"prewarm spawn: {exc}"
+            self._log(f"ERROR prewarm spawn failed: {exc}")
+            return {"ok": False, "error": str(exc)}
+        if spawned and spawned.get("id"):
+            pid = str(spawned["id"])
+            self._managed_pods[pid] = ManagedPod(
+                pod_id=pid,
+                name=str(spawned.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
+                gpu_id=gpu,
+                spawned_at=now,
+                cost_per_hr=spawned.get("costPerHr"),
+            )
+            self._last_spawn_ts = now
+            self._log(f"PREWARMED pod id={pid} gpu='{gpu}' (onboarding preboot)")
+            return {"ok": True, "pod_id": pid, "gpu": gpu}
+        return {"ok": False, "error": "spawn returned no pod id"}
+
     def reconcile_once_sync(self) -> Dict[str, Any]:
         """Single reconciliation tick: sync live pods -> scale up if pending -> scale to zero after idle."""
         now = time.time()
@@ -335,19 +373,33 @@ class RunPodAutoscaler:
                 self._queue_empty_since = now
                 self._log(
                     f"queue empty with {len(self._managed_pods)} pod(s) active; "
-                    f"idle countdown started ({self.cfg.autoscaler_idle_terminate_sec}s)"
+                    f"idle countdown started ({effective_idle_limit}"
+                    f"{'+prewarm_grace' if prewarm_grace_active else ''}s)"
                 )
                 return summary
 
             idle_sec = now - self._queue_empty_since
-            if idle_sec >= self.cfg.autoscaler_idle_terminate_sec:
+            # Prewarm grace: a recently prewarmed pod (no jobs yet) gets extra
+            # runway so its ~4-6min bootstrap isn't cut short by the idle
+            # terminator. Once the grace expires with no work, it's reaped too.
+            prewarm_grace_active = any(
+                (now - mp.spawned_at) < self.cfg.autoscaler_prewarm_grace_sec
+                and not mp.adopted
+                for mp in self._managed_pods.values()
+            )
+            effective_idle_limit = (
+                self.cfg.autoscaler_prewarm_grace_sec
+                if prewarm_grace_active
+                else self.cfg.autoscaler_idle_terminate_sec
+            )
+            if idle_sec >= effective_idle_limit:
                 terminated_ids: List[str] = []
                 for pid in list(self._managed_pods.keys()):
                     try:
                         _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
                         self._managed_pods.pop(pid, None)
                         terminated_ids.append(pid)
-                        self._log(f"TERMINATED idle pod id={pid} (queue empty {idle_sec:.0f}s >= {self.cfg.autoscaler_idle_terminate_sec}s)")
+                        self._log(f"TERMINATED idle pod id={pid} (queue empty {idle_sec:.0f}s >= {effective_idle_limit}s)")
                     except Exception as term_exc:
                         self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
                 self._queue_empty_since = None

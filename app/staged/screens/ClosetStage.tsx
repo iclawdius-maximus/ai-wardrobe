@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Alert,
   FlatList,
   StyleSheet,
   Text,
@@ -30,6 +31,8 @@ export function ClosetStage() {
     savedOutfits,
     activeLayerIds,
     toggleActiveLayer,
+    deleteGarment,
+    deleteSavedOutfit,
     openComposeReveal,
     startAddAnotherGarment,
     retakeBody,
@@ -37,12 +40,24 @@ export function ClosetStage() {
 
   const [activeTab, setActiveTab] = useState<ClosetTab>('garments');
 
+  const confirmDelete = (title: string, message: string, onDelete: () => void) => {
+    Alert.alert(title, message, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: onDelete },
+    ]);
+  };
+
   const renderGarmentCard = ({ item }: { item: DigitizedGarment }) => {
     const selected = activeLayerIds.includes(item.garmentId);
     return (
       <TouchableOpacity
         style={[styles.card, selected && styles.cardSelected]}
         onPress={() => toggleActiveLayer(item.garmentId)}
+        onLongPress={() =>
+          confirmDelete('Delete garment?', `Remove "${SLOT_DISPLAY_LABEL[item.slot]}" from your closet?`, () =>
+            deleteGarment(item.garmentId),
+          )
+        }
         activeOpacity={0.85}
       >
         <View style={styles.cardImageWrap}>
@@ -71,6 +86,11 @@ export function ClosetStage() {
     <TouchableOpacity
       style={styles.card}
       onPress={() => openComposeReveal(item.layerIds, item.renderUri)}
+      onLongPress={() =>
+        confirmDelete('Delete outfit?', 'Remove this saved look from your closet?', () =>
+          deleteSavedOutfit(item.outfitId),
+        )
+      }
       activeOpacity={0.85}
     >
       <View style={styles.outfitImageWrap}>

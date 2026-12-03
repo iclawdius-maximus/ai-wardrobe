@@ -16,6 +16,7 @@ import { DigitizeStage } from './screens/DigitizeStage';
 import { GarmentSnapStage } from './screens/GarmentSnapStage';
 import { RevealStage } from './screens/RevealStage';
 import { useWardrobe } from './state/wardrobeStore';
+import { prewarmOnboardingPod } from './services/stagedPipeline';
 import { STUDIO } from './theme';
 import type { OnboardingStageIndex } from './types';
 
@@ -59,6 +60,15 @@ export function StagedFlowScreen() {
       scrollRef.current?.scrollTo({ x: stageIndex * width, animated: true });
     }
   }, [stageIndex, width, graduated, hydrated]);
+
+  // Onboarding preboot (J 2026-12-03): fire once when a non-graduated session
+  // enters the slider so the RunPod bootstrap hides behind photo-taking time.
+  // Fire-and-forget; engine throttles duplicates + idle countdown reaps unused pods.
+  useEffect(() => {
+    if (hydrated && !graduated) {
+      prewarmOnboardingPod();
+    }
+  }, [hydrated, graduated]);
 
   // Ignore momentum-end during programmatic scrolls: goToStage sets stageIndex first,
   // then scrolls — the animated scroll's momentum-end would otherwise read the

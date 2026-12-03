@@ -161,6 +161,22 @@ async function pollEngineOrSupabaseJob(
 }
 
 /**
+ * Onboarding preboot (J 2026-12-03): fire-and-forget prewarm so the ~4-6min
+ * RunPod bootstrap hides behind the user's photo-taking time. The autoscaler
+ * throttles duplicate requests and the 180s idle countdown terminates unused
+ * pods, so this is safe to call on every onboarding entry. Never throws.
+ */
+export function prewarmOnboardingPod(): void {
+  void fetch(`${ENGINE_BASE_URL}/v2/prewarm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  }).catch(() => {
+    // Prewarm is best-effort only; job-time fallback autoscaling still exists.
+  });
+}
+
+/**
  * Max 1 automatic retry for transient upload/engine request errors only.
  * Job TIMEOUT and terminal job failures surface immediately to the stage-owned retake UI.
  */

@@ -95,6 +95,14 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             "autoscaler": autoscaler.status_snapshot(),
         }
 
+    # 0) POST /v2/prewarm - onboarding preboot (spawn warm pod before jobs exist)
+    @app.post("/v2/prewarm")
+    def post_prewarm() -> Dict[str, Any]:
+        """Spawn a warm 4090 worker immediately so the ~4-6min bootstrap hides
+        behind the user's photo-taking time. Idempotent + throttled; unused
+        pods die via the normal idle countdown."""
+        return autoscaler.request_prewarm()
+
     # 1) POST /v2/measure
     @app.post("/v2/measure", response_model=BodyMeasurementProfile)
     def post_measure(req: MeasureRequest) -> BodyMeasurementProfile:

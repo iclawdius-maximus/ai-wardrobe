@@ -28,6 +28,10 @@ class EngineConfig:
     autoscaler_poll_sec: int = 15
     autoscaler_idle_terminate_sec: int = 180
     autoscaler_max_pods: int = 2
+    # Prewarmed pods (POST /v2/prewarm, no pending jobs) are protected from the
+    # idle terminator until this age so the ~4-6min bootstrap can complete and
+    # still be warm when the user's first job lands.
+    autoscaler_prewarm_grace_sec: int = 480
 
 
 def load_engine_config() -> EngineConfig:
@@ -46,4 +50,5 @@ def load_engine_config() -> EngineConfig:
         autoscaler_poll_sec=max(5, int(os.environ.get("AUTOSCALER_POLL_SEC", "15"))),
         autoscaler_idle_terminate_sec=max(30, int(os.environ.get("AUTOSCALER_IDLE_TERMINATE_SEC", "180"))),
         autoscaler_max_pods=max(1, min(2, int(os.environ.get("AUTOSCALER_MAX_PODS", "2")))),
+        autoscaler_prewarm_grace_sec=max(180, int(os.environ.get("AUTOSCALER_PREWARM_GRACE_SEC", "480"))),
     )

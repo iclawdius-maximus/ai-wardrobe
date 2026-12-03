@@ -57,6 +57,8 @@ export interface WardrobeContextValue {
   setAvatar: (avatar: AvatarProfile) => void;
   setGarmentDraft: (draft: GarmentCaptureDraft | null) => void;
   addDigitizedGarment: (garment: DigitizedGarment) => void;
+  deleteGarment: (garmentId: string) => void;
+  deleteSavedOutfit: (outfitId: string) => void;
   toggleActiveLayer: (garmentId: string) => void;
   setActiveRender: (outfitId: string, renderUri: string) => void;
   saveCurrentOutfit: (outfit: SavedOutfit) => void;
@@ -173,6 +175,15 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     setRenderTriggerKey((k) => k + 1);
   }, [garments]);
 
+  const deleteGarment = useCallback((garmentId: string) => {
+    setGarments((prev) => prev.filter((g) => g.garmentId !== garmentId));
+    setActiveLayerIds((prev) => prev.filter((id) => id !== garmentId));
+  }, []);
+
+  const deleteSavedOutfit = useCallback((outfitId: string) => {
+    setSavedOutfits((prev) => prev.filter((o) => o.outfitId !== outfitId));
+  }, []);
+
   const toggleActiveLayer = useCallback((garmentId: string) => {
     setActiveLayerIds((prev) => {
       if (prev.includes(garmentId)) {
@@ -267,6 +278,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       setAvatar,
       setGarmentDraft,
       addDigitizedGarment,
+      deleteGarment,
+      deleteSavedOutfit,
       toggleActiveLayer,
       setActiveRender,
       saveCurrentOutfit,
@@ -294,6 +307,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       setStageIndex,
       setAvatar,
       addDigitizedGarment,
+      deleteGarment,
+      deleteSavedOutfit,
       toggleActiveLayer,
       setActiveRender,
       saveCurrentOutfit,
