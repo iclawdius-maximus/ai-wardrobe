@@ -359,6 +359,15 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
     const started = Date.now();
     const garmentSlots = outfitSpec.layers.map((l) => `${l.slot}:${l.garment_id}`);
 
+    // J directive 2026-12-03 (baked): single-garment renders MUST use the FASHN
+    // v1.5 api model (track2_vton — FASHN-only, never escalates to Track-1
+    // Qwen). Verified clean output job 9849f5be (ArcFace 0.995, no NF4 mosaic).
+    // Multi-garment stacks stay on Track-1 until FASHN multi-layer is proven.
+    const effectiveEngine: EngineTrack =
+      engineOverride === 'track1_qwen' && outfitSpec.layers.length === 1
+        ? 'track2_vton'
+        : engineOverride;
+
     if (!this.engineBaseUrl) {
       const fitReport = computeOfflineFitPreview(avatar.measurements, outfitSpec);
       const stubQa: InterPassQAMetrics = {
@@ -379,13 +388,13 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
         garmentSlots,
         outfitId: outfitSpec.outfit_id,
         cacheKey: outfitSpec.cache_key,
-        engineUsed: engineOverride,
+        engineUsed: effectiveEngine,
         cacheHit: false,
         fitReport,
         interPassQa: stubQa,
         latencyMs: Date.now() - started,
-        fidelityNotes: `Offline stub (${engineOverride}) — Fit Card computed; GPU render requires Engine Server + Colab L4`,
-        raw: { stub: true, outfitSpec, engineOverride },
+        fidelityNotes: `Offline stub (${effectiveEngine}) — Fit Card computed; GPU render requires Engine Server + Colab L4`,
+        raw: { stub: true, outfitSpec, engineOverride: effectiveEngine },
       };
     }
 
@@ -425,7 +434,7 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ engine: engineOverride }),
+        body: JSON.stringify({ engine: effectiveEngine }),
       },
     );
     if (!renderRes.ok) {
@@ -439,12 +448,12 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
         garmentSlots,
         outfitId: persistedOutfitId,
         cacheKey,
-        engineUsed: String(renderPayload.engine ?? engineOverride),
+        engineUsed: String(renderPayload.engine ?? effectiveEngine),
         cacheHit: true,
         fitReport,
         interPassQa: renderPayload.inter_pass_qa as InterPassQAMetrics | undefined,
         latencyMs: Date.now() - started,
-        fidelityNotes: `Cache hit (${engineOverride})`,
+        fidelityNotes: `Cache hit (${effectiveEngine})`,
         raw: renderPayload,
       };
     }
@@ -456,7 +465,7 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
         garmentSlots,
         outfitId: persistedOutfitId,
         cacheKey,
-        engineUsed: engineOverride,
+        engineUsed: effectiveEngine,
         cacheHit: false,
         fitReport,
         latencyMs: Date.now() - started,
@@ -475,14 +484,14 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
       garmentSlots,
       outfitId: persistedOutfitId,
       cacheKey,
-      engineUsed: String(jobResult.engine ?? engineOverride),
+      engineUsed: String(jobResult.engine ?? effectiveEngine),
       cacheHit: false,
       fitReport,
       interPassQa,
       latencyMs: Date.now() - started,
       fidelityNotes:
         jobResult.status === 'complete'
-          ? `Rendered via ${engineOverride}`
+          ? `Rendered via ${effectiveEngine}`
           : String(jobResult.error ?? 'Render job failed'),
       raw: jobResult,
     };
