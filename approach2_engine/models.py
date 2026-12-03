@@ -18,6 +18,12 @@ EngineTrack = Literal[
     "track2_dag_fitdit",
     "track2_dag_catvton",
     "track2_dag_fashn15",
+    # track2_vton* = FASHN-only single-pass VTON; worker routing guarantees
+    # allow_track1_escalation defaults False for these (never silently falls
+    # back to Track-1 Qwen). J directive 2026-12-03: onboarding single-garment
+    # renders must use the FASHN api model that satisfied the quality bar.
+    "track2_vton",
+    "track2_vton_fashn15",
     "auto",
 ]
 

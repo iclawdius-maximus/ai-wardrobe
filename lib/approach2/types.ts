@@ -111,6 +111,9 @@ export type EngineTrack =
   | 'track2_dag'
   | 'track2_dag_fitdit'
   | 'track2_dag_fashn15'
+  /** FASHN-only single-pass VTON — never escalates to Track-1 Qwen (v35 routing). */
+  | 'track2_vton'
+  | 'track2_vton_fashn15'
   | 'auto';
 
 /** Mandatory Inter-Pass QA gate metrics (V2 §3B: IP-1, IP-2, IP-3). */

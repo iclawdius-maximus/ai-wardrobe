@@ -402,9 +402,12 @@ export async function runOutfitRenderStage(
     );
     const outfitId = `out_${avatar.subjectId}_${sorted.map((g) => g.garmentId).join('_')}`.slice(0, 64);
 
-    // Verified v34b routing: single outerwear -> Track 2 FASHN v1.5; otherwise Track 1 INT8
-    const isSingleOuterwear = sorted.length === 1 && sorted[0].slot === 'outerwear';
-    const engine = isSingleOuterwear ? 'track2_vton' : 'track1_qwen';
+    // J directive 2026-12-03: single-garment renders MUST use the FASHN v1.5 api
+    // model (track2_vton — FASHN-only, never escalates to Track-1 Qwen); verified
+    // clean output (ArcFace 0.995, no NF4 mosaic) job 9849f5be. Multi-garment
+    // stacks stay on Track-1 INT8 until FASHN multi-layer is proven.
+    const isSingleGarment = sorted.length === 1;
+    const engine = isSingleGarment ? 'track2_vton' : 'track1_qwen';
 
     const styling = {
       tuck_mode: 'untucked' as const,
@@ -445,7 +448,7 @@ export async function runOutfitRenderStage(
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              engine: isSingleOuterwear ? 'track2_dag_fashn15' : 'track1_qwen',
+              engine: isSingleGarment ? 'track2_vton' : 'track1_qwen',
               seed: 43,
             }),
             signal: callbacks.signal,
@@ -472,7 +475,7 @@ export async function runOutfitRenderStage(
 
     // 2. Fallback / direct Supabase `approach2_jobs` enqueue carrying verified v34b payload flags
     if (!jobId) {
-      const workerPayload: Record<string, unknown> = isSingleOuterwear
+      const workerPayload: Record<string, unknown> = isSingleGarment
         ? {
             engine: 'track2_vton',
             vton_provider: 'fashn',
