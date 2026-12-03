@@ -14,7 +14,7 @@ from typing import Dict
 # --- Google Drive Persistent Weight Cache (V2 §5B) ---
 DEFAULT_DRIVE_CACHE_DIR = "/content/drive/MyDrive/ai-wardrobe-a2-cache"
 
-WORKER_BUNDLE_VERSION = "v38"
+WORKER_BUNDLE_VERSION = "v39"
 DEFAULT_STORAGE_BUCKET = "approach2-artifacts"
 
 # --- Colab L4 (24.0 GB GDDR6) Hard VRAM Ceiling (V2 §5B & §7A) ---
@@ -27,6 +27,9 @@ PEAK_VRAM_LIMIT_GB: float = float(os.environ.get("APPROACH2_PEAK_VRAM_GB", "21.5
 ACTIVE_POLL_SECONDS: float = 2.0
 IDLE_POLL_SECONDS: float = 10.0
 ACTIVE_BURST_WINDOW_SECONDS: float = 120.0
+# J directive 2026-12-03: worker self-exits this many seconds after its last
+# job completes with no further work; container exit stops pod billing.
+POST_JOB_EXIT_SECONDS: float = 60.0
 DEFAULT_STALE_JOB_MINUTES: int = 20
 
 # --- Exact Off-the-Shelf Model IDs from V2 §2 & §4 ---
@@ -82,6 +85,7 @@ class WorkerConfig:
     active_poll_sec: float = ACTIVE_POLL_SECONDS
     idle_poll_sec: float = IDLE_POLL_SECONDS
     burst_window_sec: float = ACTIVE_BURST_WINDOW_SECONDS
+    post_job_exit_sec: float = POST_JOB_EXIT_SECONDS
     stale_job_minutes: int = DEFAULT_STALE_JOB_MINUTES
     peak_vram_limit_gb: float = PEAK_VRAM_LIMIT_GB
     synthetic_mode: bool = False
@@ -146,6 +150,7 @@ def load_worker_config(
     cache_dir: str | None = None,
     active_poll_sec: float = ACTIVE_POLL_SECONDS,
     idle_poll_sec: float = IDLE_POLL_SECONDS,
+    post_job_exit_sec: float = POST_JOB_EXIT_SECONDS,
     synthetic_mode: bool = False,
 ) -> WorkerConfig:
     resolved_cache = configure_drive_cache(cache_dir)
@@ -163,6 +168,7 @@ def load_worker_config(
         storage_bucket=bucket or DEFAULT_STORAGE_BUCKET,
         active_poll_sec=active_poll_sec,
         idle_poll_sec=idle_poll_sec,
+        post_job_exit_sec=post_job_exit_sec,
         synthetic_mode=synthetic_mode,
         vlm_provider=vlm_provider,
     )

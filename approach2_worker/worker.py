@@ -38,6 +38,7 @@ from PIL import Image
 from .config import (
     ACTIVE_POLL_SECONDS,
     IDLE_POLL_SECONDS,
+    POST_JOB_EXIT_SECONDS,
     IP1_MIN_ARCFACE_COSINE,
     WORKER_BUNDLE_VERSION,
     WorkerConfig,
@@ -671,8 +672,9 @@ class Approach2Worker:
 
         last_active_ts = 0.0
         log(
-            f"BUNDLE {self.bundle_version} worker ready (active_poll"
+            f"BUNDLE {self.bundle_version} worker ready (active_poll={self.config.active_poll_sec}s, "
             f"idle_poll={self.config.idle_poll_sec}s, "
+            f"post_job_exit={self.config.post_job_exit_sec}s, "
             f"vram_cap={self.config.peak_vram_limit_gb}GB, "
             f"synthetic={self.config.synthetic_mode})."
         )
@@ -685,6 +687,15 @@ class Approach2Worker:
                         log("No pending jobs (--once). Exiting.")
                         return
                     in_burst = (time.time() - last_active_ts) < self.config.burst_window_sec
+                    if last_active_ts > 0 and not in_burst:
+                        idle_for = time.time() - last_active_ts
+                        if idle_for >= self.config.post_job_exit_sec:
+                            log(
+                                f"No work for {idle_for:.0f}s (>= post_job_exit "
+                                f"{self.config.post_job_exit_sec:.0f}s); worker exiting cleanly. "
+                                f"Engine idle-terminator will kill the idle pod within its own 60s budget."
+                            )
+                            return
                     sleep_s = self.config.active_poll_sec if in_burst else self.config.idle_poll_sec
                     time.sleep(sleep_s)
                     continue
@@ -750,6 +761,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Approach 2 Self-Hosted Colab L4 GPU Worker")
     parser.add_argument("--active-poll", type=float, default=ACTIVE_POLL_SECONDS)
     parser.add_argument("--idle-poll", type=float, default=IDLE_POLL_SECONDS)
+    parser.add_argument(
+        "--post-job-exit",
+        type=float,
+        default=POST_JOB_EXIT_SECONDS,
+        help="Self-extract N seconds after the last job when queue stays empty (billing stop).",
+    )
     parser.add_argument("--cache-dir", type=str, default=None)
     parser.add_argument("--once", action="store_true", help="Process at most one pending job and exit")
     parser.add_argument("--synthetic", action="store_true", help="Dry-run without GPU weights")
@@ -762,6 +779,7 @@ def main() -> None:
         cache_dir=args.cache_dir,
         active_poll_sec=args.active_poll,
         idle_poll_sec=args.idle_poll,
+        post_job_exit_sec=args.post_job_exit,
         synthetic_mode=args.synthetic,
     )
     if not cfg.supabase_url or not cfg.supabase_service_key:

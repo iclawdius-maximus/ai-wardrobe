@@ -11,7 +11,7 @@ from dataclasses import dataclass
 ENGINE_VERSION: str = "a2-v2.0"
 DEFAULT_WORKER_BUNDLE_URL: str = (
     "https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/"
-    "approach2-artifacts/worker/a2_worker_bundle_v38.zip"
+    "approach2-artifacts/worker/a2_worker_bundle_v39.zip"
 )
 
 
@@ -26,7 +26,7 @@ class EngineConfig:
     runpod_api_key: str = ""
     worker_bundle_url: str = DEFAULT_WORKER_BUNDLE_URL
     autoscaler_poll_sec: int = 15
-    autoscaler_idle_terminate_sec: int = 180
+    autoscaler_idle_terminate_sec: int = 60
     autoscaler_max_pods: int = 2
     # Prewarmed pods (POST /v2/prewarm, no pending jobs) are protected from the
     # idle terminator until this age so the ~4-6min bootstrap can complete and
@@ -48,7 +48,7 @@ def load_engine_config() -> EngineConfig:
         runpod_api_key=os.environ.get("RUNPOD_API_KEY", "").strip(),
         worker_bundle_url=os.environ.get("BUNDLE_URL", DEFAULT_WORKER_BUNDLE_URL).strip(),
         autoscaler_poll_sec=max(5, int(os.environ.get("AUTOSCALER_POLL_SEC", "15"))),
-        autoscaler_idle_terminate_sec=max(30, int(os.environ.get("AUTOSCALER_IDLE_TERMINATE_SEC", "180"))),
+        autoscaler_idle_terminate_sec=max(30, int(os.environ.get("AUTOSCALER_IDLE_TERMINATE_SEC", "60"))),
         autoscaler_max_pods=max(1, min(2, int(os.environ.get("AUTOSCALER_MAX_PODS", "2")))),
         autoscaler_prewarm_grace_sec=max(180, int(os.environ.get("AUTOSCALER_PREWARM_GRACE_SEC", "480"))),
     )
