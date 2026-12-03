@@ -278,6 +278,8 @@ export function buildOutfitSpec(params: {
     slot: g.slot,
     z_index: DEFAULT_SLOT_Z_INDEX[g.slot] ?? 20 + idx,
     size: g.sizeLabel,
+    ...(g.source ? { garment_photo_type: g.source } : {}),
+    ...(g.originalImageUri ? { garment_source_image_uri: g.originalImageUri } : {}),
     garment: g,
   }));
   layers.sort((a, b) => a.z_index - b.z_index);

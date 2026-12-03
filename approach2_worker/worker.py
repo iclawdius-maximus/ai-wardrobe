@@ -49,7 +49,12 @@ os.environ.setdefault("USE_HUB_KERNELS", "0")
 from .perception import PerceptionSuite
 from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
 from .track1_synth import Track1Flux2KleinEngine, Track1QwenEngine
-from .track2_dag import Track2OcclusionDAG
+from .track2_dag import (
+    Track2OcclusionDAG,
+    normalize_garment_photo_type,
+    resolve_layer_garment_photo_type,
+    resolve_layer_source_image_uri,
+)
 from .vlm_fallback import LocalQwenVLMFallback
 from .vram_manager import VRAMResidencyManager
 
@@ -287,8 +292,9 @@ class Approach2Worker:
             }
 
         if job_type == "garment_digitize":
-            garment_url = payload.get("image_url")
+            garment_url = payload.get("image_url") or payload.get("garment_image_uri")
             slot = str(payload.get("slot", "inner_top"))
+            source = normalize_garment_photo_type(payload.get("source") or "flat-lay")
             normalize_flatlay = bool(payload.get("normalize_flatlay", False))
             rgb = _load_image_rgb(garment_url, self.supa)
             try:
@@ -315,6 +321,8 @@ class Approach2Worker:
                 "result": {
                     "cutout_uri": cutout_uri,
                     "cutout_method": classes_note,
+                    "garment_photo_type": source,
+                    "original_image_uri": garment_url,
                     "normalized_flatlay_uri": norm_uri,
                     "vlm_parse": tag_info,
                     "vram": self.vram.telemetry(),
@@ -398,6 +406,7 @@ class Approach2Worker:
             return arr
 
         garment_images: Dict[str, np.ndarray] = {}
+        garment_source_images: Dict[str, np.ndarray] = {}
         palette = [(60, 90, 140), (195, 195, 200), (75, 95, 70), (50, 55, 65)]
         for idx, layer in enumerate(layers):
             gid = str(layer.get("garment_id", f"g_{idx}"))
@@ -406,6 +415,22 @@ class Approach2Worker:
                 g_uri, self.supa, fallback_color=palette[idx % len(palette)]
             )
             garment_images[gid] = _flatten_rgba_on_white(g_arr)
+
+            # For model-mode garments, FASHN v1.5 expects the ORIGINAL person-wearing-garment
+            # photo rather than the SegFormer garment-only cutout. Flat-lay layers skip this
+            # fetch entirely to stay bit-identical to pre-v36 behavior.
+            if resolve_layer_garment_photo_type(layer) == "model":
+                src_uri = resolve_layer_source_image_uri(layer)
+                if src_uri:
+                    try:
+                        src_arr = _load_image_rgb_strict(src_uri, self.supa)
+                        if src_arr is not None:
+                            garment_source_images[gid] = _flatten_rgba_on_white(src_arr)
+                    except Exception as src_exc:
+                        log(
+                            f"WARN failed to load garment_source_image_uri={src_uri} "
+                            f"for garment_id={gid}; falling back to cutout: {src_exc}"
+                        )
 
         if engine in ("track1_qwen", "auto"):
             res = self.track1_qwen.render_outfit(
@@ -481,6 +506,7 @@ class Approach2Worker:
             dag_res = dag.render_outfit(
                 avatar_rgb=avatar_rgb,
                 garment_images_by_id=garment_images,
+                garment_source_images_by_id=garment_source_images,
                 raw_layers=layers,
                 raw_styling=styling,
                 px_per_cm=px_per_cm,

@@ -74,6 +74,10 @@ export interface GarmentItemInput {
   fabricStretch?: FabricStretchClass;
   /** Optional garment category hint (e.g. 'tee', 'hoodie', 'jeans', 'jacket', 'shirt'). */
   category?: string;
+  /** Optional photo source type ('flat-lay' | 'model'); defaults to 'flat-lay'. */
+  source?: 'flat-lay' | 'model';
+  /** Optional original un-cutout photo URI used when source === 'model'. */
+  originalImageUri?: string;
 }
 
 export type TuckMode = 'untucked' | 'tucked' | 'french_tuck';
@@ -91,6 +95,8 @@ export interface OutfitLayerSpec {
   slot: GarmentSlot;
   z_index: number;
   size: string;
+  garment_photo_type?: 'flat-lay' | 'model';
+  garment_source_image_uri?: string;
   /** Optional hydrated garment payload for client/engine requests. */
   garment?: GarmentItemInput;
 }

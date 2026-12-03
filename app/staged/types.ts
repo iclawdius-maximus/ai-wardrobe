@@ -29,6 +29,8 @@ export interface DigitizedGarment {
   slot: UiGarmentSlot;
   size: string;
   source: GarmentPhotoSource;
+  /** Resolved photo type returned by `garment_digitize` (falls back to `source`). */
+  garmentPhotoType?: GarmentPhotoSource;
   /** Original uploaded photo URL */
   originalImageUri: string;
   /** Cleaned cutout URL returned by `garment_digitize` job */

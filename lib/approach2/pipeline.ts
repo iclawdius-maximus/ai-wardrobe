@@ -410,13 +410,22 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
           outerwear_closure: outfitSpec.styling.outerwearClosure,
           sleeve_style: outfitSpec.styling.sleeveStyle,
         },
-        layers: outfitSpec.layers.map((l) => ({
-          garment_id: l.garment_id,
-          slot: l.slot,
-          z_index: l.z_index,
-          size: l.size,
-          garment: l.garment,
-        })),
+        layers: outfitSpec.layers.map((l) => {
+          const rawPhotoType = l.garment_photo_type ?? l.garment?.source;
+          const garmentPhotoType: 'flat-lay' | 'model' =
+            rawPhotoType === 'model' ? 'model' : 'flat-lay';
+          const garmentSourceImageUri =
+            l.garment_source_image_uri ?? l.garment?.originalImageUri ?? l.garment?.imageUri;
+          return {
+            garment_id: l.garment_id,
+            slot: l.slot,
+            z_index: l.z_index,
+            size: l.size,
+            garment_photo_type: garmentPhotoType,
+            ...(garmentSourceImageUri ? { garment_source_image_uri: garmentSourceImageUri } : {}),
+            garment: l.garment,
+          };
+        }),
         body_measurements_cm: avatar.measurements,
       }),
     });

@@ -102,6 +102,7 @@ class GarmentDigitizeRequest(BaseModel):
     specs_cm: Optional[Dict[str, float]] = None
     reference_card_px: Optional[float] = None
     garment_flat_px: Optional[Dict[str, float]] = None
+    source: Optional[str] = "flat-lay"
     normalize_flatlay: bool = False
 
 
@@ -113,6 +114,8 @@ class GarmentDigitalTwin(BaseModel):
     category: str
     fabric_stretch: FabricStretch
     cutout_uri: str
+    garment_photo_type: str = "flat-lay"
+    original_image_uri: Optional[str] = None
     specs_cm: Dict[str, float]
     spec_tier: int
     confidence: float
@@ -132,6 +135,8 @@ class OutfitLayerInput(BaseModel):
     size: str = "M"
     image_uri: Optional[str] = None
     category: Optional[str] = None
+    garment_photo_type: Optional[str] = None
+    garment_source_image_uri: Optional[str] = None
     garment: Optional[Dict[str, Any]] = None
 
 

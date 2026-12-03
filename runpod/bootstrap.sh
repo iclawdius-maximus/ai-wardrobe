@@ -83,7 +83,7 @@ if ! ldconfig -p 2>/dev/null | grep -q libGL.so.1; then
   apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 || true
 fi
 
-BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v35.zip}"
+BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v36.zip}"
 
 export PIP_CACHE_DIR="/workspace/a2-cache/pip"
 mkdir -p "$PIP_CACHE_DIR"
@@ -284,7 +284,7 @@ wrkr = z.read('approach2_worker/worker.py').decode()
 cfg = z.read('approach2_worker/config.py').decode()
 assert '\nimport os\n' in synth, 'os import missing'
 assert 'PIPE CALL' in synth and 'RENDER OUT' in synth and '_flatten_rgba_on_white' in wrkr
-assert 'v35' in cfg, 'unexpected bundle version'
+assert 'v36' in cfg, 'unexpected bundle version'
 print('[bootstrap] bundle content-verified')
 PY
 

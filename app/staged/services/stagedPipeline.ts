@@ -77,6 +77,21 @@ interface EngineJobStatus {
   error?: string | null;
 }
 
+function sanitizeGarmentPhotoSource(
+  raw: unknown,
+  fallback: GarmentPhotoSource = 'flat-lay',
+): GarmentPhotoSource {
+  if (typeof raw !== 'string') return fallback;
+  const val = raw.trim().toLowerCase();
+  if (val === 'model' || val === 'worn' || val === 'on-model' || val === 'on_model') {
+    return 'model';
+  }
+  if (val === 'flat-lay' || val === 'flat_lay' || val === 'flatlay' || val === 'flat') {
+    return 'flat-lay';
+  }
+  return fallback;
+}
+
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw new Error('CANCELLED');
@@ -385,14 +400,22 @@ export async function runGarmentDigitizeStage(
       (typeof done.render_uri === 'string' && done.render_uri) ||
       (typeof resObj.cutout_uri === 'string' && resObj.cutout_uri) ||
       garmentImageUri;
+    const garmentPhotoType = sanitizeGarmentPhotoSource(
+      resObj.garment_photo_type,
+      draft.source,
+    );
+    const originalImageUri =
+      (typeof resObj.original_image_uri === 'string' && resObj.original_image_uri.trim()) ||
+      garmentImageUri;
 
     return {
       garmentId,
       name: displayName,
       slot: draft.slot,
       size: sizeLabel,
-      source: draft.source,
-      originalImageUri: garmentImageUri,
+      source: garmentPhotoType,
+      garmentPhotoType,
+      originalImageUri,
       cutoutUri,
       specsCm,
       createdAt: new Date().toISOString(),
@@ -431,13 +454,18 @@ export async function runOutfitRenderStage(
       sleeve_style: 'full' as const,
     };
 
-    const layersPayload = sorted.map((g) => ({
-      garment_id: g.garmentId,
-      slot: g.slot,
-      z_index: SLOT_Z_INDEX[g.slot] ?? 20,
-      size: g.size,
-      image_uri: g.cutoutUri,
-    }));
+    const layersPayload = sorted.map((g) => {
+      const photoType = sanitizeGarmentPhotoSource(g.garmentPhotoType ?? g.source, 'flat-lay');
+      return {
+        garment_id: g.garmentId,
+        slot: g.slot,
+        z_index: SLOT_Z_INDEX[g.slot] ?? 20,
+        size: g.size,
+        image_uri: g.cutoutUri,
+        garment_photo_type: photoType,
+        garment_source_image_uri: g.originalImageUri || g.cutoutUri,
+      };
+    });
 
     // 1. Try Fly Engine /v2/outfits + /render for instant cache hit
     let jobId: string | null = null;

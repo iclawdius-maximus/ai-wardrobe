@@ -43,6 +43,15 @@ from .storage import Approach2Repository, subject_id_from_avatar_id
 # Standard credit card width = 8.56 cm (ISO/IEC 7810 ID-1) for Tier 2 flat-lay scaling
 REFERENCE_CARD_WIDTH_CM: float = 8.56
 
+_MODEL_PHOTO_ALIASES = frozenset({"model", "worn", "on-model", "on_model", "person"})
+
+
+def _normalize_garment_photo_type(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    if val in _MODEL_PHOTO_ALIASES:
+        return "model"
+    return "flat-lay"
+
 # Tier 3 category prior specs (cm) when neither size chart nor flat-lay measurements exist
 CATEGORY_PRIOR_SPECS_CM: Dict[str, Dict[str, float]] = {
     "bottom": {"waist_cm": 84.0, "hip_cm": 102.0, "inseam_cm": 76.0, "rise_cm": 27.5},
@@ -208,6 +217,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             tier = 3
             conf = 0.60
 
+        photo_type = _normalize_garment_photo_type(req.source)
         job = store.enqueue_job(
             job_type="garment_digitize",
             engine="track1_qwen" if req.normalize_flatlay else "perception",
@@ -215,6 +225,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "garment_id": garment_id,
                 "image_url": req.image_url,
                 "slot": req.slot,
+                "source": photo_type,
                 "normalize_flatlay": req.normalize_flatlay,
             },
         )
@@ -241,6 +252,8 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             category=req.category,
             fabric_stretch=req.fabric_stretch,
             cutout_uri=req.image_url,
+            garment_photo_type=photo_type,
+            original_image_uri=req.image_url,
             specs_cm=specs,
             spec_tier=tier,
             confidence=conf,

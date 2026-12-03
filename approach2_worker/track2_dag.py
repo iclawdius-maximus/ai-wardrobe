@@ -52,6 +52,58 @@ from .zindex_compiler import CompiledOutfitPlan, CompiledPass, compile_outfit_pl
 
 Track2BackendName = str  # 'fitdit' | 'catvton' | 'fashn15'
 
+_MODEL_PHOTO_ALIASES = frozenset({"model", "worn", "on-model", "on_model", "person"})
+_FLATLAY_PHOTO_ALIASES = frozenset({"flat-lay", "flat_lay", "flatlay", "flat"})
+
+
+def normalize_garment_photo_type(raw: Any) -> str:
+    """Sanitize garment photo type to FASHN v1.5's Literal['model', 'flat-lay'].
+
+    Accepts 'model'/'worn' aliases -> 'model'; defaults missing/unknown to 'flat-lay'
+    so flat-lay renders stay bit-identical to pre-v36 behavior.
+    """
+    val = str(raw or "").strip().lower()
+    if val in _MODEL_PHOTO_ALIASES:
+        return "model"
+    if val in _FLATLAY_PHOTO_ALIASES:
+        return "flat-lay"
+    return "flat-lay"
+
+
+def resolve_layer_garment_photo_type(layer: Optional[Dict[str, Any]]) -> str:
+    """Resolve per-layer garment_photo_type from top-level or nested garment dict."""
+    if not isinstance(layer, dict):
+        return "flat-lay"
+    garment = layer.get("garment")
+    garment_dict = garment if isinstance(garment, dict) else {}
+    for candidate in (
+        layer.get("garment_photo_type"),
+        layer.get("source"),
+        garment_dict.get("garment_photo_type"),
+        garment_dict.get("source"),
+    ):
+        if candidate is not None and str(candidate).strip():
+            return normalize_garment_photo_type(candidate)
+    return "flat-lay"
+
+
+def resolve_layer_source_image_uri(layer: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Resolve original pre-cutout garment photo URI from layer or nested garment dict."""
+    if not isinstance(layer, dict):
+        return None
+    garment = layer.get("garment")
+    garment_dict = garment if isinstance(garment, dict) else {}
+    for candidate in (
+        layer.get("garment_source_image_uri"),
+        layer.get("original_image_uri"),
+        garment_dict.get("garment_source_image_uri"),
+        garment_dict.get("original_image_uri"),
+        garment_dict.get("originalImageUri"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
 
 @dataclass
 class Track2DAGResult:
@@ -170,6 +222,8 @@ class SinglePassVTONAdapter:
         *,
         seed: int = 42,
         apply_box_mask: bool = False,
+        garment_photo_type: str = "flat-lay",
+        garment_image_kind: str = "cutout",
     ) -> np.ndarray:
         """Synthesize one garment onto `person_rgb` via selected Track 2 VTON backend."""
         h, w = person_rgb.shape[:2]
@@ -194,16 +248,17 @@ class SinglePassVTONAdapter:
         gen = torch.Generator(device="cuda" if torch.cuda.is_available() else "cpu").manual_seed(seed)
 
         if self.backend == "fashn15":
+            resolved_photo_type = normalize_garment_photo_type(garment_photo_type)
             cat = "bottoms" if slot == "bottom" else ("one-pieces" if slot == "one_piece" else "tops")
             print(
-                f"[track2] FASHN15 CALL: category={cat} garment_photo_type=flat-lay "
-                f"steps=30 cfg=1.5 seed={seed} res={w}x{h}"
+                f"[track2] FASHN15 CALL: category={cat} garment_photo_type={resolved_photo_type} "
+                f"source_image={garment_image_kind} steps=30 cfg=1.5 seed={seed} res={w}x{h}"
             )
             raw_out = pipe(
                 person_image=person_pil,
                 garment_image=garm_pil,
                 category=cat,
-                garment_photo_type="flat-lay",
+                garment_photo_type=resolved_photo_type,
                 num_timesteps=30,
                 guidance_scale=1.5,
                 seed=seed,
@@ -265,6 +320,7 @@ class Track2OcclusionDAG:
         raw_layers: List[Dict[str, Any]],
         raw_styling: Dict[str, Any],
         *,
+        garment_source_images_by_id: Optional[Dict[str, np.ndarray]] = None,
         px_per_cm: float = 4.8,
         fit_deltas: Optional[List[Dict[str, Any]]] = None,
         seed: int = 42,
@@ -357,10 +413,36 @@ class Track2OcclusionDAG:
                 + ip5_excess * 0.20
             )
 
+        raw_layers_by_id: Dict[str, Dict[str, Any]] = {}
+        for idx, rl in enumerate(raw_layers or []):
+            if isinstance(rl, dict):
+                gid = str(rl.get("garment_id") or f"g_{idx}")
+                raw_layers_by_id[gid] = rl
+
         for cpass in plan.passes:
-            g_rgb = garment_images_by_id.get(cpass.garment_id)
-            if g_rgb is None:
+            g_cutout_rgb = garment_images_by_id.get(cpass.garment_id)
+            if g_cutout_rgb is None:
                 continue
+
+            layer_dict = raw_layers_by_id.get(cpass.garment_id)
+            photo_type = resolve_layer_garment_photo_type(layer_dict)
+            g_rgb = g_cutout_rgb
+            g_img_kind = "cutout"
+            if photo_type == "model":
+                src_rgb = (garment_source_images_by_id or {}).get(cpass.garment_id)
+                if src_rgb is None:
+                    src_uri = resolve_layer_source_image_uri(layer_dict)
+                    if src_uri and os.path.exists(src_uri):
+                        try:
+                            src_rgb = np.array(Image.open(src_uri).convert("RGB"), dtype=np.uint8)
+                        except Exception:
+                            src_rgb = None
+                if src_rgb is not None:
+                    g_rgb = src_rgb
+                    g_img_kind = "original"
+                    debug_frames[f"debug_input_source_{cpass.garment_id}.png"] = src_rgb
+                else:
+                    g_img_kind = "cutout_fallback"
 
             pass_ok = False
             best_attempt: Optional[tuple] = None  # (score, locked_rgb, cand_rgb, qa)
@@ -377,6 +459,8 @@ class Track2OcclusionDAG:
                     cpass.slot,
                     seed=seed + cpass.pass_index * 10 + (attempt - 1) * 101,
                     apply_box_mask=(self.backend != "fashn15"),
+                    garment_photo_type=photo_type,
+                    garment_image_kind=g_img_kind,
                 )
                 cand_perc = self.perception.analyze_person(cand_rgb)
 
@@ -483,6 +567,8 @@ class Track2OcclusionDAG:
                     "total_passes": total_passes,
                     "garment_id": cpass.garment_id,
                     "slot": cpass.slot,
+                    "garment_photo_type": photo_type,
+                    "garment_image_kind": g_img_kind,
                     "mask_strategy": cpass.mask_strategy,
                     "attempt": attempt,
                     "score": round(sc, 2),
