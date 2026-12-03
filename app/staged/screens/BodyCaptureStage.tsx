@@ -34,11 +34,24 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
   const [busy, setBusy] = useState(false);
   const [tip, setTip] = useState<string | null>(null);
 
-  const acceptAndAdvance = async (uri: string, width?: number, height?: number) => {
+  const acceptAndAdvance = async (
+    uri: string,
+    width?: number,
+    height?: number,
+    opts?: { skipFrameCheck?: boolean },
+  ) => {
     setBusy(true);
     setTip(null);
+    console.log(
+      `[staged:s1] accept: enter uri=${uri.slice(0, 64)}… dims=${width ?? '?'}x${height ?? '?'} skipFrameCheck=${Boolean(opts?.skipFrameCheck)}`,
+    );
     try {
-      const check = await checkBodyCaptureFrame(uri, width, height);
+      const check = opts?.skipFrameCheck
+        ? { ok: true as const, coveragePct: 90 }
+        : await checkBodyCaptureFrame(uri, width, height);
+      console.log(
+        `[staged:s1] accept: frameCheck ok=${check.ok} coveragePct=${check.coveragePct}${check.tip ? ` tip="${check.tip.slice(0, 80)}"` : ''}`,
+      );
       if (!check.ok) {
         setTip(
           check.tip ||
@@ -46,8 +59,12 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
         );
         return;
       }
+      console.log('[staged:s1] accept: setBodyDraft + advance to Stage 2');
       setBodyDraft({ localUri: uri, width, height });
       onCaptureReady();
+    } catch (err) {
+      console.error('[staged:s1] accept: FAILED', err);
+      setTip("Something went wrong processing that photo — let's try again.");
     } finally {
       setBusy(false);
     }
@@ -78,12 +95,16 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
         quality: 0.85,
         skipProcessing: false,
       });
+      console.log(
+        `[staged:s1] capture: takePictureAsync uri=${photo?.uri ? `${photo.uri.slice(0, 64)}…` : 'null'} dims=${photo?.width ?? '?'}x${photo?.height ?? '?'}`,
+      );
       if (photo?.uri) {
         await acceptAndAdvance(photo.uri, photo.width, photo.height);
       } else {
         setTip("Let's try that again — we couldn't grab that frame.");
       }
-    } catch {
+    } catch (err) {
+      console.error('[staged:s1] capture: FAILED', err);
       setTip("Let's try that again — we couldn't grab that frame.");
     } finally {
       setBusy(false);
@@ -95,16 +116,24 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
     setBusy(true);
     setTip(null);
     try {
+      console.log('[staged:s1] pick: opening image library');
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: false,
         quality: 0.88,
       });
-      if (!result.canceled && result.assets[0]?.uri) {
-        const asset = result.assets[0];
-        await acceptAndAdvance(asset.uri, asset.width, asset.height);
+      const asset = result.canceled ? undefined : result.assets[0];
+      console.log(
+        `[staged:s1] pick: result canceled=${result.canceled} uri=${asset?.uri ? `${asset.uri.slice(0, 64)}…` : 'none'} mimeType=${asset?.mimeType ?? '?'} dims=${asset?.width ?? '?'}x${asset?.height ?? '?'} fileSize=${asset?.fileSize ?? '?'}`,
+      );
+      if (asset?.uri) {
+        // Deliberate gallery selection: skip the on-device dark check (calibrated for
+        // live camera frames — picked content:// URIs make the manipulator return a
+        // near-blank thumb, misfiring as "too dark"). Server QA validates in Stage 2.
+        await acceptAndAdvance(asset.uri, asset.width, asset.height, { skipFrameCheck: true });
       }
-    } catch {
+    } catch (err) {
+      console.error('[staged:s1] pick: FAILED', err);
       setTip("Let's try that again — we couldn't open that photo.");
     } finally {
       setBusy(false);

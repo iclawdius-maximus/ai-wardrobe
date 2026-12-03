@@ -45,10 +45,12 @@ export function StagedFlowScreen() {
 
   const goToStage = useCallback(
     (next: OnboardingStageIndex) => {
+      console.log(`[staged:flow] goToStage ${stageIndex} → ${next}`);
+      programmaticScrollRef.current = true;
       setStageIndex(next);
       scrollRef.current?.scrollTo({ x: next * width, animated: true });
     },
-    [setStageIndex, width],
+    [setStageIndex, width, stageIndex],
   );
 
   // Keep horizontal pager synced with programmatic stage changes
@@ -58,13 +60,25 @@ export function StagedFlowScreen() {
     }
   }, [stageIndex, width, graduated, hydrated]);
 
+  // Ignore momentum-end during programmatic scrolls: goToStage sets stageIndex first,
+  // then scrolls — the animated scroll's momentum-end would otherwise read the
+  // pre-scroll position and snap the stage state (and app) back to the old page.
+  const programmaticScrollRef = useRef(false);
+
   const handleMomentumScrollEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (programmaticScrollRef.current) {
+      programmaticScrollRef.current = false;
+      console.log('[staged:flow] momentumScrollEnd: skipped (programmatic scroll)');
+      return;
+    }
     const rawIdx = Math.round(e.nativeEvent.contentOffset.x / Math.max(width, 1));
     const clamped = Math.max(0, Math.min(maxUnlockedStage, rawIdx)) as OnboardingStageIndex;
     if (clamped !== rawIdx) {
+      console.log(`[staged:flow] momentumScrollEnd: clamped raw=${rawIdx} → ${clamped} (maxUnlocked=${maxUnlockedStage})`);
       scrollRef.current?.scrollTo({ x: clamped * width, animated: true });
     }
     if (clamped !== stageIndex) {
+      console.log(`[staged:flow] momentumScrollEnd: stage ${stageIndex} → ${clamped}`);
       setStageIndex(clamped);
     }
   };

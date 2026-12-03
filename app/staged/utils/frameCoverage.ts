@@ -36,6 +36,7 @@ export async function checkBodyCaptureFrame(
   height?: number,
 ): Promise<BodyFrameCheck> {
   try {
+    console.log(`[staged:s1] frameCheck: start uri=${uri.slice(0, 64)}… dims=${width ?? '?'}x${height ?? '?'}`);
     const thumb = await ImageManipulator.manipulateAsync(
       uri,
       [{ resize: { width: 96 } }],
@@ -46,8 +47,18 @@ export async function checkBodyCaptureFrame(
     const h = height || thumb.height || 128;
     const aspect = w / Math.max(h, 1);
 
-    // Very dark or blank lens-covered JPEG compresses to tiny byte length (< 1.4 KB at 96px wide)
-    const b64Len = thumb.base64 ? thumb.base64.length : 4000;
+    // Very dark or blank lens-covered JPEG compresses to tiny byte length (< 1.4 KB at 96px wide).
+    // If the manipulator can't produce base64 for the picked content:// URI, treat the check as
+    // UNAVAILABLE (fail-open) — an empty result is not evidence of a dark frame. Server QA validates.
+    const b64 = thumb.base64 || '';
+    const b64Len = b64.length;
+    console.log(
+      `[staged:s1] frameCheck: thumb dims=${thumb.width}x${thumb.height} srcDims=${width ?? '?'}x${height ?? '?'} aspect=${aspect.toFixed(2)} b64Len=${b64Len}`,
+    );
+    if (b64Len === 0) {
+      console.log('[staged:s1] frameCheck: base64 unavailable → fail-open');
+      return { ok: true, coveragePct: 88 };
+    }
     if (b64Len < 1400) {
       return {
         ok: false,
@@ -69,8 +80,10 @@ export async function checkBodyCaptureFrame(
     const ratioScore = aspect >= 0.45 && aspect <= 0.85 ? 92 : 84;
     const densityBonus = Math.min(6, Math.round((b64Len - 1400) / 1200));
     const coveragePct = Math.min(98, Math.max(76, ratioScore + densityBonus - 3));
+    console.log(`[staged:s1] frameCheck: PASS coverage=${coveragePct}`);
     return { ok: true, coveragePct };
-  } catch {
+  } catch (err) {
+    console.error('[staged:s1] frameCheck: manipulator FAILED → fail-open', err);
     // Never block user on manipulator quirks; let server QA validate
     return { ok: true, coveragePct: 88 };
   }
@@ -87,6 +100,7 @@ export async function checkGarmentCaptureFrame(
   height?: number,
 ): Promise<GarmentFrameCheck> {
   try {
+    console.log(`[staged:s3] garmentFrameCheck: start slot=${currentSlot} dims=${width ?? '?'}x${height ?? '?'}`);
     const thumb = await ImageManipulator.manipulateAsync(
       uri,
       [{ resize: { width: 96 } }],
@@ -96,13 +110,17 @@ export async function checkGarmentCaptureFrame(
     const w = width || thumb.width || 96;
     const h = height || thumb.height || 128;
     const aspect = w / Math.max(h, 1);
-    const b64Len = thumb.base64 ? thumb.base64.length : 4500;
+    const b64 = thumb.base64 || '';
+    const b64Len = b64.length || 4500;
 
     // Auto-suggest slot from framing geometry (tall narrow -> Bottom; wider -> Top/Outerwear)
     const suggestedSlot: UiGarmentSlot =
       aspect < 0.62 ? 'bottom' : currentSlot === 'outerwear' ? 'outerwear' : 'inner_top';
 
     // Very sparse/blank frame -> garment too far or under-covered
+    console.log(
+      `[staged:s3] garmentFrameCheck: thumb dims=${thumb.width}x${thumb.height} aspect=${aspect.toFixed(2)} b64Len=${b64Len}${b64 ? '' : ' (base64 unavailable → default density)'}`,
+    );
     if (b64Len < 1300) {
       return {
         ok: false,
@@ -123,8 +141,10 @@ export async function checkGarmentCaptureFrame(
     }
 
     const coveragePct = Math.min(97, Math.max(85, Math.round(84 + Math.min(13, b64Len / 900))));
+    console.log(`[staged:s3] garmentFrameCheck: PASS coverage=${coveragePct} slot=${suggestedSlot} b64Len=${b64Len}`);
     return { ok: true, coveragePct, suggestedSlot };
-  } catch {
+  } catch (err) {
+    console.error('[staged:s3] garmentFrameCheck: manipulator FAILED → fail-open', err);
     return { ok: true, coveragePct: 88, suggestedSlot: currentSlot };
   }
 }
