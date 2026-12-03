@@ -741,16 +741,72 @@ def build_spatial_drape_prompt(
         else:
             parts.append(f"Wearing garment from Picture {idx} size {size}{fit_clause}.")
 
+    present_slots = {str(layer.get("slot", "")) for layer in layers}
+    has_outerwear = "outerwear" in present_slots
+    has_mid_layer = "mid_layer" in present_slots
+    has_inner_top = "inner_top" in present_slots
+    has_one_piece = "one_piece" in present_slots
+    has_bottom = "bottom" in present_slots
+    has_upper = has_outerwear or has_mid_layer or has_inner_top or has_one_piece
+
     if has_keyed_directives and landmark_pcts:
         hip_p = landmark_pcts.get("hip_pct", 48)
         wrist_p = landmark_pcts.get("wrist_pct", 44)
         waist_p = landmark_pcts.get("waist_pct", 39)
         ankle_p = landmark_pcts.get("ankle_pct", 88)
-        parts.append(
-            f"TAILORED FIT ANCHORS: jacket hem at hip bone (~{hip_p}% body height), cuffs at wrist bone (~{wrist_p}%), "
-            f"chest/stomach air gap <2cm (zero boxy bulk), jeans at natural waist (~{waist_p}%) with zero thigh bagging and single-break ankle hems (~{ankle_p}%, no stacking). "
-            f"Repeat anchors: hem ~{hip_p}%, cuffs ~{wrist_p}%, waist ~{waist_p}%, ankle ~{ankle_p}%, <2cm gap. Soft studio lighting, crisp seams."
-        )
+        anchor_clauses: List[str] = []
+        repeat_clauses: List[str] = []
+        if has_outerwear:
+            anchor_clauses.append(f"jacket hem at hip bone (~{hip_p}% body height)")
+            anchor_clauses.append(f"cuffs at wrist bone (~{wrist_p}%)")
+            repeat_clauses.extend([f"hem ~{hip_p}%", f"cuffs ~{wrist_p}%"])
+        elif has_mid_layer:
+            anchor_clauses.append(f"top hem at hip bone (~{hip_p}% body height)")
+            anchor_clauses.append(f"cuffs at wrist bone (~{wrist_p}%)")
+            repeat_clauses.extend([f"hem ~{hip_p}%", f"cuffs ~{wrist_p}%"])
+        elif has_inner_top:
+            anchor_clauses.append(f"tee hem at hip bone (~{hip_p}% body height)")
+            repeat_clauses.append(f"hem ~{hip_p}%")
+        elif has_one_piece:
+            anchor_clauses.append(f"natural waist (~{waist_p}% body height)")
+            repeat_clauses.append(f"waist ~{waist_p}%")
+
+        if has_upper:
+            anchor_clauses.append("chest/stomach air gap <2cm (zero boxy bulk)")
+            repeat_clauses.append("<2cm gap")
+
+        if has_bottom:
+            anchor_clauses.append(
+                f"jeans at natural waist (~{waist_p}%) with zero thigh bagging and single-break ankle hems (~{ankle_p}%, no stacking)"
+            )
+            repeat_clauses.extend([f"waist ~{waist_p}%", f"ankle ~{ankle_p}%"])
+
+        if anchor_clauses:
+            parts.append(
+                f"TAILORED FIT ANCHORS: {', '.join(anchor_clauses)}. "
+                f"Repeat anchors: {', '.join(repeat_clauses)}. Soft studio lighting, crisp seams."
+            )
+        else:
+            parts.append("Soft studio lighting, crisp seams.")
     else:
-        parts.append("Tailored close fit with <2cm chest air gap, jacket hem at hip bone, cuffs at wrist bone, zero thigh bagging. Soft studio lighting, crisp seams.")
+        fallback_clauses: List[str] = []
+        if has_upper:
+            fallback_clauses.append("<2cm chest air gap")
+        if has_outerwear:
+            fallback_clauses.append("jacket hem at hip bone")
+            fallback_clauses.append("cuffs at wrist bone")
+        elif has_mid_layer:
+            fallback_clauses.append("top hem at hip bone")
+            fallback_clauses.append("cuffs at wrist bone")
+        elif has_inner_top:
+            fallback_clauses.append("tee hem at hip bone")
+        if has_bottom:
+            fallback_clauses.append("zero thigh bagging")
+
+        if fallback_clauses:
+            parts.append(
+                f"Tailored close fit with {', '.join(fallback_clauses)}. Soft studio lighting, crisp seams."
+            )
+        else:
+            parts.append("Tailored close fit. Soft studio lighting, crisp seams.")
     return " ".join(parts)

@@ -27,7 +27,7 @@ import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -35,6 +35,7 @@ from PIL import Image
 from .config import (
     ACTIVE_POLL_SECONDS,
     IDLE_POLL_SECONDS,
+    IP1_MIN_ARCFACE_COSINE,
     WORKER_BUNDLE_VERSION,
     WorkerConfig,
     configure_torch_alloc_env,
@@ -46,7 +47,7 @@ configure_torch_alloc_env()
 # Prevent transformers 5.x from fetching untrusted remote hub kernels (rate-limit/trust crashes).
 os.environ.setdefault("USE_HUB_KERNELS", "0")
 from .perception import PerceptionSuite
-from .supabase_client import Approach2SupabaseClient
+from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
 from .track1_synth import Track1Flux2KleinEngine, Track1QwenEngine
 from .track2_dag import Track2OcclusionDAG
 from .vlm_fallback import LocalQwenVLMFallback
@@ -68,6 +69,73 @@ def log(msg: str) -> None:
 
 def _placeholder_rgb(width: int = 768, height: int = 1024, color: tuple = (220, 224, 230)) -> np.ndarray:
     return np.full((height, width, 3), color, dtype=np.uint8)
+
+
+MISSING_AVATAR_ERROR = "avatar reference missing — cannot render"
+IP4_HEAD_NOT_DETECTED_MAX_PX = 2.0
+
+
+def _load_image_rgb_strict(
+    uri: Optional[str],
+    supa: Optional[Approach2SupabaseClient],
+) -> Optional[np.ndarray]:
+    """Load an image strictly from URI or local path; NEVER returns a placeholder."""
+    if not uri or not str(uri).strip():
+        return None
+    clean_uri = str(uri).strip()
+    if clean_uri.startswith(("http://", "https://")):
+        if supa is None:
+            return None
+        raw = supa.download_bytes(clean_uri)
+        img = Image.open(io.BytesIO(raw))
+        if img.mode == "RGBA":
+            return np.array(img, dtype=np.uint8)
+        return np.array(img.convert("RGB"), dtype=np.uint8)
+    p = Path(clean_uri)
+    if p.exists():
+        img = Image.open(p)
+        if img.mode == "RGBA":
+            return np.array(img, dtype=np.uint8)
+        return np.array(img.convert("RGB"), dtype=np.uint8)
+    return None
+
+
+def evaluate_qa_job_outcome(qa: Optional[Dict[str, Any]]) -> Tuple[str, Optional[str]]:
+    """Decide job status ('complete' vs 'failed') and failure message from inter_pass_qa.
+
+    Hard-fails when:
+      - Face check AND head detection both fail:
+          ip1_arcface < IP1_MIN_ARCFACE_COSINE (0.65) AND ip4_head_height_px <= 2.0
+      - Or qa['passed'] is False with no soft-fail warnings recorded.
+
+    Retried partial soft-failures remain 'complete' only when the face/head check passes.
+    """
+    if not qa:
+        return "complete", None
+
+    arcface = qa.get("ip1_arcface")
+    head_h = qa.get("ip4_head_height_px")
+    warnings = [str(w) for w in (qa.get("warnings") or []) if w]
+
+    face_failed = isinstance(arcface, (int, float)) and float(arcface) < IP1_MIN_ARCFACE_COSINE
+    head_missing = isinstance(head_h, (int, float)) and float(head_h) <= IP4_HEAD_NOT_DETECTED_MAX_PX
+
+    if face_failed and head_missing:
+        msg = (
+            "; ".join(warnings)
+            if warnings
+            else (
+                f"QA gate failed: face/head missing "
+                f"(ip1_arcface={float(arcface):.3f} < {IP1_MIN_ARCFACE_COSINE}, "
+                f"ip4_head_height_px={float(head_h):.1f} <= {IP4_HEAD_NOT_DETECTED_MAX_PX})"
+            )
+        )
+        return "failed", msg
+
+    if qa.get("passed") is False and not warnings:
+        return "failed", "QA gate failed"
+
+    return "complete", None
 
 
 def _load_image_rgb(
@@ -266,7 +334,47 @@ class Approach2Worker:
             return {"stage": "complete", "result": {"vlm": parsed, "vram": self.vram.telemetry()}}
 
         # Default: `outfit_render` (Multi-Garment Outfit-First Core)
-        avatar_rgb = _load_image_rgb(payload.get("avatar_uri"), self.supa)
+        avatar_uri = str(payload.get("avatar_uri") or "").strip() or None
+        avatar_id = str(payload.get("avatar_id") or "").strip()
+        subject_id = str(payload.get("subject_id") or "").strip() or subject_id_from_avatar_id(avatar_id)
+        if not avatar_uri and (avatar_id or subject_id) and self.supa is not None:
+            try:
+                avatar_uri = self.supa.resolve_avatar_uri(avatar_id=avatar_id, subject_id=subject_id)
+                if avatar_uri:
+                    log(
+                        f"Resolved missing avatar_uri from Supabase for "
+                        f"avatar_id={avatar_id or 'none'} subject_id={subject_id or 'none'} -> {avatar_uri}"
+                    )
+            except Exception as resolve_exc:
+                log(f"WARN avatar_uri resolution failed for avatar_id={avatar_id}: {resolve_exc}")
+
+        avatar_rgb: Optional[np.ndarray] = None
+        if avatar_uri:
+            try:
+                avatar_rgb = _load_image_rgb_strict(avatar_uri, self.supa)
+            except Exception as load_exc:
+                log(f"ERROR failed to load avatar_uri={avatar_uri}: {load_exc}")
+                avatar_rgb = None
+
+        if avatar_rgb is None:
+            log(
+                f"FAIL-FAST job={job_id}: {MISSING_AVATAR_ERROR} "
+                f"(avatar_id={avatar_id or 'none'}, avatar_uri={avatar_uri!r})"
+            )
+            return {
+                "status": "failed",
+                "stage": "failed",
+                "engine": engine,
+                "render_uri": None,
+                "inter_pass_qa": {},
+                "result": {
+                    "progress_message": MISSING_AVATAR_ERROR,
+                    "avatar_id": avatar_id or None,
+                    "vram": self.vram.telemetry(),
+                },
+                "error": MISSING_AVATAR_ERROR,
+            }
+
         layers = payload.get("layers") or []
         styling = payload.get("styling") or {}
         px_per_cm = float(payload.get("px_per_cm") or 4.8)
@@ -402,6 +510,24 @@ class Approach2Worker:
         else:
             raise ValueError(f"Unknown engine track: {engine}")
 
+        qa_status, qa_error = evaluate_qa_job_outcome(out_qa)
+        if qa_status == "failed":
+            log(f"QA GATE FAILED job={job_id}: {qa_error}")
+            return {
+                "status": "failed",
+                "stage": "failed_qa",
+                "engine": engine_used,
+                "render_uri": None,
+                "inter_pass_qa": out_qa,
+                "result": {
+                    **extra,
+                    "failed_render_uri": render_uri,
+                    "progress_message": qa_error,
+                    "vram": self.vram.telemetry(),
+                },
+                "error": qa_error,
+            }
+
         cache_key = payload.get("cache_key")
         outfit_id = payload.get("outfit_id")
         if self.supa is not None and cache_key and outfit_id:
@@ -417,11 +543,13 @@ class Approach2Worker:
                 log(f"WARN render_cache upsert failed: {exc}")
 
         return {
+            "status": "complete",
             "stage": "complete",
             "engine": engine_used,
             "render_uri": render_uri,
             "inter_pass_qa": out_qa,
             "result": {**extra, "vram": self.vram.telemetry()},
+            "error": None,
         }
 
     def run_loop(self, *, run_once: bool = False) -> None:
@@ -460,32 +588,36 @@ class Approach2Worker:
                 job_id = str(claimed["id"])
                 try:
                     outcome = self.process_job(claimed)
-                    # QA-aware status: a render whose gates failed catastrophically
-                    # is `failed`, soft-failed is `complete` with warnings; honest
-                    # semantics so clients can distinguish usable vs. reject.
+                    # QA-aware status: fail-fast missing-avatar or catastrophic face/head
+                    # QA failures are marked `failed` with explicit error/progress_message;
+                    # honest semantics so clients never display a faceless render.
                     qa = outcome.get("inter_pass_qa") or {}
-                    status = "complete"
-                    if (
-                        qa
-                        and qa.get("passed") is False
-                        and not qa.get("warnings")
-                    ):
-                        status = "failed"
-                    elif qa and qa.get("passed") is False:
-                        status = "complete"  # soft-fail: warnings carried in QA
+                    status = outcome.get("status")
+                    err_msg = outcome.get("error")
+                    if status is None:
+                        status, qa_err = evaluate_qa_job_outcome(qa)
+                        if qa_err and not err_msg:
+                            err_msg = qa_err
+                    result_dict = dict(outcome.get("result") or {})
+                    if status == "failed" and err_msg and "progress_message" not in result_dict:
+                        result_dict["progress_message"] = err_msg
+                    stage = outcome.get("stage") or ("failed" if status == "failed" else "complete")
                     self.supa.update_job(
                         job_id,
                         {
                             "status": status,
-                            "stage": outcome.get("stage", "complete"),
+                            "stage": stage,
                             "engine": outcome.get("engine", claimed.get("engine")),
-                            "render_uri": outcome.get("render_uri"),
-                            "inter_pass_qa": outcome.get("inter_pass_qa", {}),
-                            "result": outcome.get("result", {}),
-                            "error": None,
+                            "render_uri": None if status == "failed" else outcome.get("render_uri"),
+                            "inter_pass_qa": qa,
+                            "result": result_dict,
+                            "error": err_msg if status == "failed" else None,
                         },
                     )
-                    log(f"Completed job={job_id} vram={self.vram.telemetry()}")
+                    if status == "failed":
+                        log(f"Failed job={job_id} error={err_msg} vram={self.vram.telemetry()}")
+                    else:
+                        log(f"Completed job={job_id} vram={self.vram.telemetry()}")
                 except Exception as job_exc:
                     tb = traceback.format_exc()
                     log(f"ERROR job={job_id}: {job_exc}\n{tb}")

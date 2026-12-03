@@ -42,6 +42,57 @@ VERTICAL_PROPORTION_PROMPT_CLAUSE = (
     "the collar sits at the shoulder line with the chin clearly above it; "
     "single person alone against a plain empty light-grey studio backdrop, no other people or objects."
 )
+
+
+def build_retry_amendment(
+    stage_layers: List[Dict[str, Any]],
+    ip4_res: IP4Result,
+    ip5_res: IP5Result,
+) -> str:
+    """Build layer-aware FIX NECK / FIX FIT retry prompt amendments.
+
+    Jacket/collar and long-sleeve cuff/wrist clauses are strictly gated on the
+    present layer slots so tee-only (inner_top) outfits never receive jacket or
+    cuff contamination.
+    """
+    stage_slots = {str(layer.get("slot", "")) for layer in (stage_layers or [])}
+    has_outerwear = "outerwear" in stage_slots
+    has_mid_layer = "mid_layer" in stage_slots
+    has_inner_top = "inner_top" in stage_slots
+    has_one_piece = "one_piece" in stage_slots
+    has_bottom = "bottom" in stage_slots
+    has_upper = has_outerwear or has_mid_layer or has_inner_top or has_one_piece
+
+    amend_parts: List[str] = []
+    if not ip4_res.passed:
+        if has_outerwear:
+            amend_parts.append(
+                "FIX NECK: lower jacket collar to shoulder line so full neck between chin and collar matches Picture 1."
+            )
+        elif has_upper:
+            amend_parts.append(
+                "FIX NECK: lower neckline to shoulder line so full neck between chin and neckline matches Picture 1."
+            )
+
+    if not ip5_res.passed:
+        fit_fixes: List[str] = []
+        if not ip5_res.hem_ok:
+            if has_outerwear:
+                fit_fixes.append("crop jacket hem to hip bone")
+            elif has_mid_layer:
+                fit_fixes.append("crop top hem to hip bone")
+            elif has_inner_top:
+                fit_fixes.append("align tee hem at hip bone")
+        if not ip5_res.sleeve_ok and (has_outerwear or has_mid_layer):
+            fit_fixes.append("shorten sleeves to wrist bone")
+        if not ip5_res.width_ok and has_upper:
+            fit_fixes.append("tailor chest/waist close (<2cm gap, zero boxy width)")
+        if not ip5_res.pant_hem_ok and has_bottom:
+            fit_fixes.append("slim-straight jeans, single-break ankle hem")
+        if fit_fixes:
+            amend_parts.append("FIX FIT: " + ", ".join(fit_fixes) + ".")
+
+    return " ".join(amend_parts)
 from .metric_fit_guide import (
     build_spatial_drape_prompt,
     derive_keyed_fit_deltas,
@@ -858,21 +909,24 @@ class _BaseTrack1Engine:
             # conditioning interference. Set via track1 debug_flags.
             _dbg = getattr(self, "debug_flags", None) or {}
             if _dbg.get("clean_prompt"):
-                n = len(stage_layers)
-                _pic = {
-                    1: "the jeans from Picture 2",
-                    2: "the graphic t-shirt from Picture 2",
-                }
-                if n == 1:
-                    wear_txt = _pic.get(stage_layers[0].get("slot") == "bottom" and 1 or 2, "the garment from Picture 2")
-                    prompt = f"The person in Picture 1 is wearing {wear_txt}, worn untucked. Keep the person's face, pose, body proportions, and studio background from Picture 1 unchanged."
-                else:
-                    slots = [str(l.get("slot")) for l in stage_layers]
-                    prompt = (
-                        "The person in Picture 1 is wearing the jeans from Picture 2, the graphic t-shirt from Picture 3 worn untucked, "
-                        "and the open jacket from Picture 4 over the t-shirt. "
-                        "Keep the person's face, pose, body proportions, and studio background from Picture 1 unchanged."
-                    )
+                wear_items: List[str] = []
+                for p_idx, lyr in enumerate(stage_layers, start=2):
+                    sl = str(lyr.get("slot", ""))
+                    if sl == "bottom":
+                        wear_items.append(f"the jeans from Picture {p_idx}")
+                    elif sl == "inner_top":
+                        wear_items.append(f"the graphic t-shirt from Picture {p_idx} worn untucked")
+                    elif sl == "outerwear":
+                        wear_items.append(f"the open jacket from Picture {p_idx}")
+                    elif sl == "mid_layer":
+                        wear_items.append(f"the mid-layer from Picture {p_idx}")
+                    else:
+                        wear_items.append(f"the garment from Picture {p_idx}")
+                wear_txt = ", ".join(wear_items) if wear_items else "the garment from Picture 2"
+                prompt = (
+                    f"The person in Picture 1 is wearing {wear_txt}. "
+                    "Keep the person's face, pose, body proportions, and studio background from Picture 1 unchanged."
+                )
             else:
                 prompt = build_spatial_drape_prompt(stage_layers, plan.styling, effective_fit_deltas)
                 if stage.preserve_inner_center_chest:
@@ -908,9 +962,20 @@ class _BaseTrack1Engine:
                     if warp_meta.get("warped"):
                         stage_base_rgb = warped_underlay
                         self.last_debug_frames["debug_warp_underlay.png"] = warped_underlay
+                        warp_slots = {str(l.get("slot", "")) for l in stage_layers}
+                        has_warp_outer = "outerwear" in warp_slots
+                        has_warp_bottom = "bottom" in warp_slots
+                        if has_warp_outer and has_warp_bottom:
+                            warp_clause = "keep that exact tee fit while naturally draping the open jacket and slim jeans around it."
+                        elif has_warp_outer:
+                            warp_clause = "keep that exact tee fit while naturally draping the open jacket around it."
+                        elif has_warp_bottom:
+                            warp_clause = "keep that exact tee fit while naturally draping the slim jeans below it."
+                        else:
+                            warp_clause = "keep that exact tee fit naturally draped on the torso."
                         prompt = (
                             f"{prompt} Picture 1 already has the inner tee fitted to exact target width and hip-bone hem; "
-                            "keep that exact tee fit while naturally draping the open jacket and slim jeans around it."
+                            f"{warp_clause}"
                         )
                     print(f"[track1A] DRAPE_MODE=warp top_gid={top_gid} meta={warp_meta}")
                 else:
@@ -1079,23 +1144,8 @@ class _BaseTrack1Engine:
                     f"ip5_passed={ip5_res.passed} ({ip5_res.reason}) "
                     f"kp_drift={ip1_res.keypoint_drift_pct:.3f}% (limit {IP1_MAX_KEYPOINT_DRIFT_PCT}%)"
                 )
-                amend_parts: List[str] = []
-                if not ip4_res.passed:
-                    amend_parts.append(
-                        "FIX NECK: lower jacket collar to shoulder line so full neck between chin and collar matches Picture 1."
-                    )
-                if not ip5_res.passed:
-                    fit_fixes: List[str] = []
-                    if not ip5_res.hem_ok:
-                        fit_fixes.append("crop jacket hem to hip bone")
-                    if not ip5_res.sleeve_ok:
-                        fit_fixes.append("shorten sleeves to wrist bone")
-                    if not ip5_res.width_ok:
-                        fit_fixes.append("tailor chest/waist close (<2cm gap, zero boxy width)")
-                    if not ip5_res.pant_hem_ok:
-                        fit_fixes.append("slim-straight jeans, single-break ankle hem")
-                    amend_parts.append("FIX FIT: " + ", ".join(fit_fixes) + ".")
-                retry_prompt = f"{prompt} {' '.join(amend_parts)}".strip()
+                amend_txt = build_retry_amendment(stage_layers, ip4_res, ip5_res)
+                retry_prompt = f"{prompt} {amend_txt}".strip() if amend_txt else prompt
                 prompts_used.append(retry_prompt)
                 cand2, locked2, qa2, ip1_2, ip4_2, ip5_2 = _eval_attempt(
                     2, retry_prompt, seed + stage.stage_index + 101

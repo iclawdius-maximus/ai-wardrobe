@@ -24,6 +24,28 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def subject_id_from_avatar_id(avatar_id: str) -> Optional[str]:
+    """Extract subject_id from canonical avatar_id format `av_<subject_id>_<mode>`."""
+    parts = (avatar_id or "").strip().split("_")
+    if len(parts) >= 3 and parts[0] == "av":
+        return "_".join(parts[1:-1])
+    return None
+
+
+def _extract_avatar_job_uri(job: Dict[str, Any]) -> Optional[str]:
+    """Extract the produced avatar image URI from a completed `avatar` job row."""
+    res = job.get("result")
+    res_dict = res if isinstance(res, dict) else {}
+    for candidate in (
+        job.get("render_uri"),
+        res_dict.get("avatar_twin_uri"),
+        res_dict.get("preview_uri"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
+
 class Approach2Repository:
     """Supabase PostgREST persistence with transparent in-memory fallback."""
 
@@ -94,6 +116,112 @@ class Approach2Repository:
         if self.use_supabase:
             return self._select_one("approach2_subjects", {"subject_id": f"eq.{subject_id}"})
         return self._subjects.get(subject_id)
+
+    def get_subject_by_avatar_id(self, avatar_id: str) -> Optional[Dict[str, Any]]:
+        if not avatar_id:
+            return None
+        if self.use_supabase:
+            return self._select_one(
+                "approach2_subjects",
+                {"avatar_id": f"eq.{avatar_id}", "order": "updated_at.desc"},
+            )
+        matches = [s for s in self._subjects.values() if s.get("avatar_id") == avatar_id]
+        if not matches:
+            return None
+        matches.sort(key=lambda s: str(s.get("updated_at") or ""), reverse=True)
+        return matches[0]
+
+    def find_latest_complete_avatar_uri(
+        self,
+        avatar_id: str,
+        subject_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Return artifact URL from the latest completed `avatar` job for this avatar/subject."""
+        if self.use_supabase:
+            queries: List[Dict[str, str]] = []
+            if avatar_id:
+                queries.append(
+                    {
+                        "job_type": "eq.avatar",
+                        "status": "eq.complete",
+                        "payload->>avatar_id": f"eq.{avatar_id}",
+                        "order": "created_at.desc",
+                        "limit": "5",
+                    }
+                )
+            if subject_id:
+                queries.append(
+                    {
+                        "job_type": "eq.avatar",
+                        "status": "eq.complete",
+                        "payload->>subject_id": f"eq.{subject_id}",
+                        "order": "created_at.desc",
+                        "limit": "5",
+                    }
+                )
+            for params in queries:
+                rows = self._select_many("approach2_jobs", params)
+                for row in rows:
+                    uri = _extract_avatar_job_uri(row)
+                    if uri:
+                        return uri
+            return None
+
+        complete_jobs = sorted(
+            (
+                j
+                for j in self._jobs.values()
+                if j.get("job_type") == "avatar" and j.get("status") == "complete"
+            ),
+            key=lambda j: str(j.get("created_at") or ""),
+            reverse=True,
+        )
+        if avatar_id:
+            for job in complete_jobs:
+                if (job.get("payload") or {}).get("avatar_id") == avatar_id:
+                    uri = _extract_avatar_job_uri(job)
+                    if uri:
+                        return uri
+        if subject_id:
+            for job in complete_jobs:
+                if (job.get("payload") or {}).get("subject_id") == subject_id:
+                    uri = _extract_avatar_job_uri(job)
+                    if uri:
+                        return uri
+        return None
+
+    def resolve_avatar_uri(self, avatar_id: str) -> Optional[str]:
+        """Resolve `avatar_id` -> canonical avatar image URI.
+
+        Preferred order:
+          1. Stored `subject.avatar_twin_uri`
+          2. Latest completed `avatar` job artifact URL (`payload->>avatar_id`, else `payload->>subject_id`)
+          3. Fallback `subject.avatar_preview_uri` (front capture photo)
+        """
+        aid = (avatar_id or "").strip()
+        if not aid:
+            return None
+
+        subject = self.get_subject_by_avatar_id(aid)
+        subject_id = str((subject or {}).get("subject_id") or "").strip() or subject_id_from_avatar_id(aid)
+        if subject is None and subject_id:
+            subject = self.get_subject(subject_id)
+
+        if subject:
+            twin_uri = str(subject.get("avatar_twin_uri") or "").strip()
+            if twin_uri:
+                return twin_uri
+
+        job_uri = self.find_latest_complete_avatar_uri(avatar_id=aid, subject_id=subject_id)
+        if job_uri:
+            return job_uri
+
+        if subject:
+            preview_uri = str(subject.get("avatar_preview_uri") or "").strip()
+            if preview_uri:
+                return preview_uri
+
+        return None
 
     # --- Garments ---
     def save_garment(self, garment_id: str, record: Dict[str, Any]) -> Dict[str, Any]:

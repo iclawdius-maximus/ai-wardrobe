@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
 import requests
@@ -23,6 +23,28 @@ CONTENT_TYPES = {
     ".webp": "image/webp",
     ".json": "application/json",
 }
+
+
+def subject_id_from_avatar_id(avatar_id: str) -> Optional[str]:
+    """Extract subject_id from canonical avatar_id format `av_<subject_id>_<mode>`."""
+    parts = (avatar_id or "").strip().split("_")
+    if len(parts) >= 3 and parts[0] == "av":
+        return "_".join(parts[1:-1])
+    return None
+
+
+def _extract_avatar_job_uri(job: Dict[str, Any]) -> Optional[str]:
+    """Extract the produced avatar image URI from a completed `avatar` job row."""
+    res = job.get("result")
+    res_dict = res if isinstance(res, dict) else {}
+    for candidate in (
+        job.get("render_uri"),
+        res_dict.get("avatar_twin_uri"),
+        res_dict.get("preview_uri"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
 
 
 class Approach2SupabaseClient:
@@ -161,3 +183,115 @@ class Approach2SupabaseClient:
         resp = self.session.get(url, timeout=self.timeout)
         resp.raise_for_status()
         return resp.content
+
+    def _select_rows(self, table: str, params: Dict[str, str]) -> List[Dict[str, Any]]:
+        resp = self.session.get(
+            self._rest(table),
+            params={"select": "*", **params},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        rows = resp.json()
+        return rows if isinstance(rows, list) else []
+
+    def get_subject(self, subject_id: str) -> Optional[Dict[str, Any]]:
+        if not subject_id:
+            return None
+        rows = self._select_rows(
+            "approach2_subjects",
+            {"subject_id": f"eq.{subject_id}", "limit": "1"},
+        )
+        return rows[0] if rows else None
+
+    def get_subject_by_avatar_id(self, avatar_id: str) -> Optional[Dict[str, Any]]:
+        if not avatar_id:
+            return None
+        rows = self._select_rows(
+            "approach2_subjects",
+            {"avatar_id": f"eq.{avatar_id}", "order": "updated_at.desc", "limit": "1"},
+        )
+        return rows[0] if rows else None
+
+    def find_latest_complete_avatar_uri(
+        self,
+        avatar_id: str,
+        subject_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Return artifact URL from the latest completed `avatar` job for this avatar/subject."""
+        queries: List[Dict[str, str]] = []
+        if avatar_id:
+            queries.append(
+                {
+                    "job_type": "eq.avatar",
+                    "status": "eq.complete",
+                    "payload->>avatar_id": f"eq.{avatar_id}",
+                    "order": "created_at.desc",
+                    "limit": "5",
+                }
+            )
+        if subject_id:
+            queries.append(
+                {
+                    "job_type": "eq.avatar",
+                    "status": "eq.complete",
+                    "payload->>subject_id": f"eq.{subject_id}",
+                    "order": "created_at.desc",
+                    "limit": "5",
+                }
+            )
+        for params in queries:
+            rows = self._select_rows("approach2_jobs", params)
+            for row in rows:
+                uri = _extract_avatar_job_uri(row)
+                if uri:
+                    return uri
+        return None
+
+    def resolve_avatar_uri(
+        self,
+        avatar_id: str,
+        subject_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Resolve avatar image URI via Supabase.
+
+        Preferred order:
+          1. Stored `subject.avatar_twin_uri`
+          2. Latest completed `avatar` job artifact URL (`payload->>avatar_id`, else `payload->>subject_id`)
+          3. Fallback `subject.avatar_preview_uri`
+        """
+        aid = (avatar_id or "").strip()
+        sid = (subject_id or "").strip() or subject_id_from_avatar_id(aid)
+
+        subject: Optional[Dict[str, Any]] = None
+        if aid:
+            try:
+                subject = self.get_subject_by_avatar_id(aid)
+            except Exception:
+                subject = None
+        if subject is not None and not sid:
+            sid = str(subject.get("subject_id") or "").strip() or None
+        if subject is None and sid:
+            try:
+                subject = self.get_subject(sid)
+            except Exception:
+                subject = None
+
+        if subject:
+            twin_uri = str(subject.get("avatar_twin_uri") or "").strip()
+            if twin_uri:
+                return twin_uri
+
+        if aid or sid:
+            try:
+                job_uri = self.find_latest_complete_avatar_uri(avatar_id=aid, subject_id=sid)
+                if job_uri:
+                    return job_uri
+            except Exception:
+                pass
+
+        if subject:
+            preview_uri = str(subject.get("avatar_preview_uri") or "").strip()
+            if preview_uri:
+                return preview_uri
+
+        return None

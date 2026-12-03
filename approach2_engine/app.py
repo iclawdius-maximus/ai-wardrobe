@@ -38,7 +38,7 @@ from .models import (
     StackedFitReportResponse,
 )
 from .photogrammetry import solve_body_measurements
-from .storage import Approach2Repository
+from .storage import Approach2Repository, subject_id_from_avatar_id
 
 # Standard credit card width = 8.56 cm (ISO/IEC 7810 ID-1) for Tier 2 flat-lay scaling
 REFERENCE_CARD_WIDTH_CM: float = 8.56
@@ -265,9 +265,8 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         body_cm = req.body_measurements_cm
         if not body_cm:
             # Resolve subject measurements if avatar_id follows av_<subject_id>_*
-            parts = req.avatar_id.split("_")
-            if len(parts) >= 3 and parts[0] == "av":
-                subj_guess = "_".join(parts[1:-1])
+            subj_guess = subject_id_from_avatar_id(req.avatar_id)
+            if subj_guess:
                 subj = store.get_subject(subj_guess)
                 if subj and subj.get("measurements_cm"):
                     body_cm = subj["measurements_cm"]
@@ -318,13 +317,25 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                     inter_pass_qa=hit.get("inter_pass_qa"),
                 )
 
+        avatar_id = str(outfit.get("avatar_id") or "").strip()
+        avatar_uri = store.resolve_avatar_uri(avatar_id)
+        if not avatar_uri:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Avatar reference image not found for avatar_id='{avatar_id}'. "
+                    "Complete POST /v2/avatar with a front image before rendering."
+                ),
+            )
+
         job = store.enqueue_job(
             job_type="outfit_render",
             engine=engine,
             outfit_id=outfit_id,
             payload={
                 "outfit_id": outfit_id,
-                "avatar_id": outfit["avatar_id"],
+                "avatar_id": avatar_id,
+                "avatar_uri": avatar_uri,
                 "cache_key": cache_key,
                 "engine": engine,
                 "styling": outfit["styling"],
