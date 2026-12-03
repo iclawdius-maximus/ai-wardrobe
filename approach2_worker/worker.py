@@ -686,10 +686,8 @@ class Approach2Worker:
                     if run_once:
                         log("No pending jobs (--once). Exiting.")
                         return
-                    in_burst = (time.time() - last_active_ts) < self.config.burst_window_sec
-                    if last_active_ts > 0 and not in_burst:
-                        idle_for = time.time() - last_active_ts
-                        if idle_for >= self.config.post_job_exit_sec:
+                    idle_for = time.time() - (last_active_ts or 0.0)
+                    if last_active_ts > 0 and idle_for >= self.config.post_job_exit_sec:
                             log(
                                 f"No work for {idle_for:.0f}s (>= post_job_exit "
                                 f"{self.config.post_job_exit_sec:.0f}s); worker exiting cleanly. "
