@@ -62,6 +62,77 @@ class IP3Result:
 
 
 IP4_MAX_VERTICAL_DRIFT_PCT: float = 4.0
+INNER_LAYER_MAX_CHANGED_RATIO: float = 0.60
+INNER_LAYER_PIXEL_DELTA_THRESHOLD: float = 22.0
+
+
+@dataclass(frozen=True)
+class InnerLayerPreservationResult:
+    """Presence gate verifying inner-layer pixels survived an outerwear pass (v38)."""
+
+    preserved_pct: float
+    changed_pct: float
+    mean_color_delta: float
+    evaluated_pixels: int
+    passed: bool
+    reason: str = ""
+
+
+def evaluate_inner_layer_preservation(
+    before_rgb: np.ndarray,
+    after_rgb: np.ndarray,
+    inner_layer_mask: np.ndarray,
+    *,
+    max_changed_ratio: float = INNER_LAYER_MAX_CHANGED_RATIO,
+    pixel_delta_threshold: float = INNER_LAYER_PIXEL_DELTA_THRESHOLD,
+) -> InnerLayerPreservationResult:
+    """Verify prior inner-layer garment pixels survived an outerwear pass.
+
+    Compares `before_rgb` (frame entering the outerwear pass) against `after_rgb`
+    inside `inner_layer_mask`. If > `max_changed_ratio` (default 60%) of masked
+    pixels changed beyond `pixel_delta_threshold` (mean RGB abs diff out of 255),
+    returns `passed=False` so the DAG retries the pass with a forced stronger clamp.
+    """
+    if before_rgb.shape != after_rgb.shape:
+        raise ValueError(
+            f"Shape mismatch: before {before_rgb.shape} vs after {after_rgb.shape}"
+        )
+
+    mask_bool = np.asarray(inner_layer_mask) > 0.5
+    count = int(np.sum(mask_bool))
+    if count == 0:
+        return InnerLayerPreservationResult(
+            preserved_pct=100.0,
+            changed_pct=0.0,
+            mean_color_delta=0.0,
+            evaluated_pixels=0,
+            passed=True,
+            reason="",
+        )
+
+    before_px = before_rgb[mask_bool].astype(np.float32)
+    after_px = after_rgb[mask_bool].astype(np.float32)
+    pixel_deltas = np.mean(np.abs(after_px - before_px), axis=-1)
+    preserved_ratio = float(np.mean(pixel_deltas <= float(pixel_delta_threshold)))
+    changed_ratio = 1.0 - preserved_ratio
+    mean_delta = float(np.mean(pixel_deltas))
+    passed = changed_ratio <= float(max_changed_ratio)
+    reason = (
+        ""
+        if passed
+        else (
+            f"inner layer wiped: {changed_ratio * 100.0:.1f}% pixels changed "
+            f"(> {max_changed_ratio * 100.0:.0f}%, mean_delta={mean_delta:.1f})"
+        )
+    )
+    return InnerLayerPreservationResult(
+        preserved_pct=round(preserved_ratio * 100.0, 2),
+        changed_pct=round(changed_ratio * 100.0, 2),
+        mean_color_delta=round(mean_delta, 2),
+        evaluated_pixels=count,
+        passed=passed,
+        reason=reason,
+    )
 
 
 @dataclass(frozen=True)

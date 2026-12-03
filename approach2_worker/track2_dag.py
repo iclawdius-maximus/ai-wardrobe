@@ -15,17 +15,20 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
+from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 from .config import DEFAULT_RENDER_HEIGHT, DEFAULT_RENDER_WIDTH, MODEL_IDS
 from .inter_pass_qa import (
     IP4Result,
     IP5Result,
+    InnerLayerPreservationResult,
     InterPassQAReport,
     cosine_similarity,
+    evaluate_inner_layer_preservation,
     evaluate_inter_pass_gates,
     evaluate_ip1_identity_anatomy,
     evaluate_ip2_occlusion_preservation,
@@ -39,7 +42,14 @@ from .metric_fit_guide import (
     derive_keyed_fit_deltas,
     landmarks_from_keypoints,
 )
-from .perception import PerceptionBundle, PerceptionSuite
+from .perception import (
+    SEGFORMER_DRESS,
+    SEGFORMER_PANTS,
+    SEGFORMER_SKIRT,
+    SEGFORMER_UPPER_CLOTHES,
+    PerceptionBundle,
+    PerceptionSuite,
+)
 from .pixel_lock import apply_pixel_lock
 from .track1_synth import (
     Track1QwenEngine,
@@ -125,6 +135,181 @@ def _has_nonempty_file(path: str) -> bool:
         return os.path.isfile(path) and os.path.getsize(path) > 0
     except OSError:
         return False
+
+
+def _extract_slot_garment_mask(
+    perc: PerceptionBundle,
+    slot: str,
+    clamped_garment_mask: np.ndarray,
+    fallback_edit_mask: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Extract the applied garment mask for a specific slot from a completed/candidate pass.
+
+    Restricts SegFormer-Clothes parsing to the classes belonging to `slot` intersected
+    with the 45px-clamped avatar garment mask so multi-pass masks stay cleanly separated
+    (e.g., pass-2 tee mask excludes pass-1 jeans).
+    """
+    clamped_f = np.clip(clamped_garment_mask.astype(np.float32), 0.0, 1.0)
+    parsing = getattr(perc, "parsing_map", None)
+    if parsing is not None and parsing.shape[:2] == clamped_f.shape[:2]:
+        if slot == "bottom":
+            slot_classes = (SEGFORMER_PANTS, SEGFORMER_SKIRT)
+        elif slot in ("inner_top", "mid_layer", "outerwear"):
+            slot_classes = (SEGFORMER_UPPER_CLOTHES, SEGFORMER_DRESS)
+        else:
+            slot_classes = (
+                SEGFORMER_UPPER_CLOTHES,
+                SEGFORMER_DRESS,
+                SEGFORMER_PANTS,
+                SEGFORMER_SKIRT,
+            )
+        cls_mask = np.isin(parsing, slot_classes).astype(np.float32) * clamped_f
+        if np.any(cls_mask > 0.5):
+            return cls_mask
+
+    if fallback_edit_mask is not None and fallback_edit_mask.shape[:2] == clamped_f.shape[:2]:
+        fb = clamped_f * (fallback_edit_mask > 0.5).astype(np.float32)
+        if np.any(fb > 0.5):
+            return fb
+    return clamped_f
+
+
+def _build_open_outerwear_corridor_mask(
+    pass_mask: GeneratedPassMask,
+    height: int,
+    width: int,
+    *,
+    include_center_neck_v: bool = True,
+) -> Optional[np.ndarray]:
+    """Build float32 [H, W] central hollow corridor mask (1.0 = preserve inner layer) for open outerwear.
+
+    Reuses the deterministic split-lapel corridor bounds already computed by
+    `build_split_lapel_open_outerwear_mask` so open coats/cardigans preserve the
+    center tee graphic and reduce collar neck-swallowing without clipping coat sleeves/hems.
+    Returns None for closed (zipped/buttoned) outerwear strategies.
+    """
+    meta = pass_mask.metadata or {}
+    if meta.get("strategy") != "split_lapel_hollow_center":
+        return None
+
+    corridor_left = int(meta.get("corridor_left", 0))
+    corridor_right = int(meta.get("corridor_right", 0))
+    core_left = int(meta.get("core_left", corridor_left))
+    core_right = int(meta.get("core_right", corridor_right))
+    collar_top_y = int(meta.get("collar_top_y", pass_mask.target_bounds.top_y))
+    feather_px = int(meta.get("feather_px", 18))
+    top_y = max(0, int(pass_mask.target_bounds.top_y))
+    bottom_y = min(height - 1, int(pass_mask.target_bounds.bottom_y))
+
+    if corridor_right <= corridor_left or bottom_y <= top_y:
+        return None
+
+    corridor_w = corridor_right - corridor_left
+    # Cap lapel feather relative to corridor width so small canvases / narrow torsos
+    # never collapse the protected inner-tee core.
+    eff_feather = min(max(0, feather_px), max(2, corridor_w // 3))
+
+    raw = np.zeros((height, width), dtype=np.float32)
+    raw[collar_top_y : bottom_y + 1, corridor_left:corridor_right] = 1.0
+
+    # Taper center-neck V opening above collar_top_y so an open coat collar sits
+    # on the left/right sides of the neck instead of hallucinating a high sweater collar.
+    if include_center_neck_v and collar_top_y > top_y:
+        cx = 0.5 * (corridor_left + corridor_right)
+        neck_half_w = max(4, int(round(corridor_w * 0.375)))
+        nl = max(0, int(round(cx - neck_half_w)))
+        nr = min(width, int(round(cx + neck_half_w)))
+        if nr > nl:
+            raw[top_y:collar_top_y, nl:nr] = 1.0
+
+    if eff_feather > 0:
+        sigma = max(0.5, min(eff_feather, 24) / 3.0)
+        corridor = np.clip(gaussian_filter(raw, sigma=sigma), 0.0, 1.0).astype(np.float32)
+    else:
+        corridor = raw
+
+    # Pin the hard inner core strictly to 1.0 (matches build_split_lapel_open_outerwear_mask,
+    # scaled safely when eff_feather < feather_px).
+    inset = min(max(1, eff_feather // 2), max(1, corridor_w // 4))
+    pin_left = min(core_left, corridor_left + inset)
+    pin_right = max(core_right, corridor_right - inset)
+    if pin_right > pin_left and bottom_y >= collar_top_y:
+        corridor[collar_top_y : bottom_y + 1, pin_left:pin_right] = 1.0
+    return corridor
+
+
+def composite_outerwear_preserving_inner(
+    current_rgb: np.ndarray,
+    candidate_rgb: np.ndarray,
+    parsed_coat_mask: np.ndarray,
+    preservation_mask: np.ndarray,
+    *,
+    open_corridor_mask: Optional[np.ndarray] = None,
+    coat_dilate_px: int = 10,
+    feather_px: int = 10,
+    stronger_clamp: bool = False,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Backend-agnostic post-pass composite for outerwear over existing inner layers (v38).
+
+    Composites `candidate_rgb` ONLY within the coat region (dilated `coat_dilate_px` outside
+    preserved inner layers so outer sleeves/cuffs are never clipped), while keeping
+    `current_rgb` everywhere else — and specifically preserving `preservation_mask` minus
+    the coat region (plus the central open-lapel corridor when `open_corridor_mask` is set).
+
+    When `stronger_clamp=True` (used on inner-layer presence gate retry), disables coat
+    dilation, tightens feathering, and expands the open-corridor freeze by +6px so the
+    inner garment is guaranteed to survive.
+
+    Returns `(composited_rgb_uint8, coat_alpha_float32)`.
+    """
+    if current_rgb.shape != candidate_rgb.shape:
+        raise ValueError(
+            f"Shape mismatch: current {current_rgb.shape} vs candidate {candidate_rgb.shape}"
+        )
+
+    coat_f = np.clip(parsed_coat_mask.astype(np.float32), 0.0, 1.0)
+    pres_f = np.clip(preservation_mask.astype(np.float32), 0.0, 1.0)
+
+    eff_dilate = 0 if stronger_clamp else max(0, int(coat_dilate_px))
+    coat_bool = coat_f > 0.5
+    if eff_dilate > 0 and np.any(coat_bool):
+        coat_dilated = (distance_transform_edt(~coat_bool) <= float(eff_dilate)).astype(np.float32)
+    else:
+        coat_dilated = coat_f
+
+    # Dilate coat freely outside preserved inner layers (sleeves/cuffs/shoulders), but do
+    # not allow dilation to encroach into preserved inner garment pixels.
+    eff_coat = np.where(pres_f > 0.5, coat_f, np.maximum(coat_f, coat_dilated)).astype(np.float32)
+
+    # Feather the coat silhouette ONCE before applying the already-feathered open corridor,
+    # so lapel transitions stay smooth without blurring candidate pixels back into the tee.
+    eff_feather = min(max(0, int(feather_px)), 4) if stronger_clamp else max(0, int(feather_px))
+    if eff_feather > 0:
+        sigma = max(0.5, min(eff_feather, 24) / 3.0)
+        coat_alpha = gaussian_filter(eff_coat, sigma=sigma)
+        # Prevent candidate bleed back over strictly preserved inner-garment pixels
+        strictly_preserved = (pres_f > 0.5) & (eff_coat < 0.05)
+        coat_alpha = np.where(strictly_preserved, 0.0, coat_alpha)
+        coat_alpha = np.clip(coat_alpha, 0.0, 1.0).astype(np.float32)
+    else:
+        coat_alpha = np.clip(eff_coat, 0.0, 1.0).astype(np.float32)
+
+    if open_corridor_mask is not None:
+        corridor_f = np.clip(open_corridor_mask.astype(np.float32), 0.0, 1.0)
+        if stronger_clamp and np.any(corridor_f > 0.5):
+            expanded = (distance_transform_edt(~(corridor_f > 0.5)) <= 6.0).astype(np.float32)
+            corridor_f = np.maximum(corridor_f, expanded)
+        coat_alpha = np.clip(coat_alpha * (1.0 - corridor_f), 0.0, 1.0).astype(np.float32)
+        if stronger_clamp:
+            coat_alpha = np.where(corridor_f > 0.5, 0.0, coat_alpha).astype(np.float32)
+
+    alpha_3 = coat_alpha[:, :, None]
+    blended = (
+        current_rgb.astype(np.float32) * (1.0 - alpha_3)
+        + candidate_rgb.astype(np.float32) * alpha_3
+    )
+    composited = np.clip(np.round(blended), 0, 255).astype(np.uint8)
+    return composited, coat_alpha
 
 
 def _ensure_fashn15_weights(weights_dir: str) -> str:
@@ -277,6 +462,12 @@ class SinglePassVTONAdapter:
         if self.backend == "fashn15":
             resolved_photo_type = normalize_garment_photo_type(garment_photo_type)
             cat = "bottoms" if slot == "bottom" else ("one-pieces" if slot == "one_piece" else "tops")
+            if slot == "outerwear":
+                print(
+                    "[track2] FASHN15 CATEGORY: slot=outerwear mapped to category=tops "
+                    "(fashn_vton/fashn-human-parser has no outerwear class; "
+                    "post-pass occlusion composite preserves inner layers)"
+                )
             print(
                 f"[track2] FASHN15 CALL: category={cat} garment_photo_type={resolved_photo_type} "
                 f"source_image={garment_image_kind} steps=30 cfg=1.5 seed={seed} res={w}x{h}"
@@ -446,6 +637,10 @@ class Track2OcclusionDAG:
                 gid = str(rl.get("garment_id") or f"g_{idx}")
                 raw_layers_by_id[gid] = rl
 
+        # Carry each completed pass's applied garment mask forward so outerwear/layered
+        # passes can preserve previously rendered inner garments (v38).
+        prior_pass_masks: List[Tuple[str, np.ndarray]] = []
+
         for cpass in plan.passes:
             g_cutout_rgb = garment_images_by_id.get(cpass.garment_id)
             if g_cutout_rgb is None:
@@ -471,8 +666,34 @@ class Track2OcclusionDAG:
                 else:
                     g_img_kind = "cutout_fallback"
 
+            # Keep single-garment and 2-garment (jeans+tee) inner passes bit-identical;
+            # activate occlusion-preserving outerwear composite only when layering outerwear
+            # (or a mid_layer over an existing inner_top) on top of prior rendered garments.
+            has_prior_inner_top = any(
+                s in ("inner_top", "mid_layer", "one_piece") for s, _ in prior_pass_masks
+            )
+            is_layered_outer_pass = (
+                (cpass.slot == "outerwear" and len(prior_pass_masks) > 0)
+                or (cpass.slot == "mid_layer" and has_prior_inner_top)
+            )
+            preservation_mask: Optional[np.ndarray] = None
+            prior_inner_top_mask: Optional[np.ndarray] = None
+            if is_layered_outer_pass:
+                preservation_mask = np.maximum.reduce(
+                    [m.astype(np.float32) for _, m in prior_pass_masks]
+                )
+                upper_masks = [
+                    m.astype(np.float32)
+                    for s, m in prior_pass_masks
+                    if s in ("inner_top", "mid_layer", "one_piece")
+                ]
+                if upper_masks:
+                    prior_inner_top_mask = np.maximum.reduce(upper_masks)
+
             pass_ok = False
-            best_attempt: Optional[tuple] = None  # (score, locked_rgb, cand_rgb, qa)
+            force_stronger_clamp = False
+            best_attempt: Optional[tuple] = None  # (score, locked_rgb, cand_rgb, qa, slot_mask)
+            chosen_slot_mask: Optional[np.ndarray] = None
 
             for attempt in (1, 2):
                 feather = cpass.feather_px if attempt == 1 else max(4, cpass.feather_px + 4)
@@ -500,19 +721,54 @@ class Track2OcclusionDAG:
                     f"dropped_offbody_px={dropped_offbody_px}"
                 )
 
-                # For single-pass FASHN v1.5, lock using clamped parsed garment mask + neck-aware identity lock;
-                # for box-masked backends (catvton/fitdit), preserve edit_mask union within 45px avatar fg.
-                if self.backend == "fashn15":
-                    lock_garm = clamped_garm
-                else:
-                    clamped_edit, _ = _clamp_garment_mask_to_avatar(
-                        pass_mask.edit_mask, ref_perc.foreground_matte, radius_px=45
+                open_corridor_mask: Optional[np.ndarray] = None
+                coat_alpha: Optional[np.ndarray] = None
+                stronger_clamp = (attempt > 1) and force_stronger_clamp
+
+                if is_layered_outer_pass and preservation_mask is not None:
+                    # v38: Backend-agnostic post-pass composite preserving prior inner layers
+                    parsed_coat_mask = _extract_slot_garment_mask(
+                        cand_perc,
+                        cpass.slot,
+                        clamped_garm,
+                        fallback_edit_mask=pass_mask.edit_mask,
                     )
-                    lock_garm = np.maximum(clamped_garm, clamped_edit)
+                    open_corridor_mask = _build_open_outerwear_corridor_mask(
+                        pass_mask, height, width
+                    )
+                    render_for_lock, coat_alpha = composite_outerwear_preserving_inner(
+                        current_rgb=current_rgb,
+                        candidate_rgb=cand_rgb,
+                        parsed_coat_mask=parsed_coat_mask,
+                        preservation_mask=preservation_mask,
+                        open_corridor_mask=open_corridor_mask,
+                        coat_dilate_px=10,
+                        feather_px=10,
+                        stronger_clamp=stronger_clamp,
+                    )
+                    lock_garm, _ = _clamp_garment_mask_to_avatar(
+                        np.maximum(preservation_mask, coat_alpha),
+                        ref_perc.foreground_matte,
+                        radius_px=45,
+                    )
+                    debug_frames[f"debug_outerwear_comp_p{cpass.pass_index}_a{attempt}.png"] = (
+                        render_for_lock
+                    )
+                else:
+                    render_for_lock = cand_rgb
+                    # For single-pass FASHN v1.5, lock using clamped parsed garment mask + neck-aware identity lock;
+                    # for box-masked backends (catvton/fitdit), preserve edit_mask union within 45px avatar fg.
+                    if self.backend == "fashn15":
+                        lock_garm = clamped_garm
+                    else:
+                        clamped_edit, _ = _clamp_garment_mask_to_avatar(
+                            pass_mask.edit_mask, ref_perc.foreground_matte, radius_px=45
+                        )
+                        lock_garm = np.maximum(clamped_garm, clamped_edit)
 
                 locked = apply_pixel_lock(
                     original_rgb=avatar_resized,
-                    rendered_rgb=cand_rgb,
+                    rendered_rgb=render_for_lock,
                     original_identity_mask=ref_perc.identity_lock_mask,
                     rendered_garment_mask=lock_garm,
                     feather_px=8,
@@ -522,6 +778,45 @@ class Track2OcclusionDAG:
                 lck_garm_clamped, _ = _clamp_garment_mask_to_avatar(
                     lck_perc.garment_mask, ref_perc.foreground_matte, radius_px=45
                 )
+                applied_slot_mask = _extract_slot_garment_mask(
+                    lck_perc,
+                    cpass.slot,
+                    lck_garm_clamped,
+                    fallback_edit_mask=pass_mask.edit_mask,
+                )
+
+                # v38 Section B: Inner-layer presence gate after outerwear/layered passes
+                inner_qa: Optional[InnerLayerPreservationResult] = None
+                if is_layered_outer_pass and prior_inner_top_mask is not None:
+                    if open_corridor_mask is not None:
+                        check_mask = (
+                            (prior_inner_top_mask > 0.5) & (open_corridor_mask > 0.85)
+                        ).astype(np.float32)
+                        if not np.any(check_mask > 0.5):
+                            check_mask = (
+                                (prior_inner_top_mask > 0.5) & (open_corridor_mask > 0.5)
+                            ).astype(np.float32)
+                        if not np.any(check_mask > 0.5) and coat_alpha is not None:
+                            check_mask = (
+                                (prior_inner_top_mask > 0.5) & (coat_alpha < 0.5)
+                            ).astype(np.float32)
+                    elif coat_alpha is not None:
+                        check_mask = (
+                            (prior_inner_top_mask > 0.5) & (coat_alpha < 0.5)
+                        ).astype(np.float32)
+                    else:
+                        check_mask = prior_inner_top_mask
+
+                    inner_qa = evaluate_inner_layer_preservation(
+                        current_rgb, locked.composited, check_mask
+                    )
+                    print(
+                        f"[track2] INNER_LAYER_PRESERVATION pass {cpass.pass_index}: "
+                        f"tee_pixels_preserved={inner_qa.preserved_pct:.1f}% "
+                        f"(changed={inner_qa.changed_pct:.1f}%, mean_delta={inner_qa.mean_color_delta:.1f}, "
+                        f"px={inner_qa.evaluated_pixels}, passed={inner_qa.passed}, "
+                        f"stronger_clamp={stronger_clamp})"
+                    )
 
                 raw_arc = cosine_similarity(ref_perc.face_embedding, cand_perc.face_embedding)
                 ip1 = evaluate_ip1_identity_anatomy(
@@ -585,9 +880,13 @@ class Track2OcclusionDAG:
                     ip1_arcface_raw=raw_arc,
                     attempt=attempt,
                 )
-                sc = _score_attempt(ip1, ip4, ip5)
+                inner_ok = (inner_qa is None) or inner_qa.passed
+                if not inner_ok and inner_qa is not None and inner_qa.reason:
+                    qa.warnings.append(inner_qa.reason)
+
+                sc = _score_attempt(ip1, ip4, ip5) + (0.0 if inner_ok else 150.0)
                 if best_attempt is None or sc <= best_attempt[0]:
-                    best_attempt = (sc, locked.composited, cand_rgb, qa)
+                    best_attempt = (sc, locked.composited, cand_rgb, qa, applied_slot_mask)
 
                 telem = {
                     "pass_index": cpass.pass_index,
@@ -601,17 +900,29 @@ class Track2OcclusionDAG:
                     "score": round(sc, 2),
                     "qa": qa.to_metrics_dict(retried=(attempt > 1), pass_count=cpass.pass_index),
                 }
+                if inner_qa is not None:
+                    telem["inner_layer_preservation"] = {
+                        "tee_pixels_preserved_pct": inner_qa.preserved_pct,
+                        "changed_pct": inner_qa.changed_pct,
+                        "mean_color_delta": inner_qa.mean_color_delta,
+                        "evaluated_pixels": inner_qa.evaluated_pixels,
+                        "passed": inner_qa.passed,
+                        "stronger_clamp": stronger_clamp,
+                    }
                 pass_telemetry.append(telem)
                 if progress_cb is not None:
                     progress_cb(f"pass_{cpass.pass_index}_of_{total_passes}", telem["qa"])
 
-                if qa.recommended_action == "advance" or (ip4.passed and ip5.passed):
+                if inner_ok and (qa.recommended_action == "advance" or (ip4.passed and ip5.passed)):
                     current_rgb = locked.composited
+                    chosen_slot_mask = applied_slot_mask
                     debug_frames["debug_track2_raw.png"] = cand_rgb
                     last_qa = qa
                     pass_ok = True
                     break
                 if attempt == 1:
+                    if not inner_ok:
+                        force_stronger_clamp = True
                     any_retried = True
                     debug_frames["debug_attempt1_raw.png"] = cand_rgb
                     debug_frames["debug_attempt1_locked.png"] = locked.composited
@@ -620,10 +931,13 @@ class Track2OcclusionDAG:
 
             if not pass_ok:
                 if best_attempt is not None and not allow_track1_escalation:
-                    _, best_locked, best_raw, best_qa = best_attempt
+                    _, best_locked, best_raw, best_qa, best_slot_mask = best_attempt
                     current_rgb = best_locked
+                    chosen_slot_mask = best_slot_mask
                     debug_frames["debug_track2_raw.png"] = best_raw
                     last_qa = best_qa
+                    if chosen_slot_mask is not None:
+                        prior_pass_masks.append((cpass.slot, chosen_slot_mask))
                     continue
 
                 # Legacy Track 2 DAG escalation to Track 1 (when allow_track1_escalation=True)
@@ -656,6 +970,9 @@ class Track2OcclusionDAG:
                     latency_sec=round(time.time() - t0, 2),
                     debug_frames=debug_frames if upload_debug_images else {},
                 )
+
+            if chosen_slot_mask is not None:
+                prior_pass_masks.append((cpass.slot, chosen_slot_mask))
 
         final_qa = (
             last_qa.to_metrics_dict(
