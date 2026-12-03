@@ -25,7 +25,7 @@ GRAPHQL_URL = "https://api.runpod.io/graphql"
 DEFAULT_IMAGE = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
 DEFAULT_BUNDLE_URL = (
     "https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/"
-    "approach2-artifacts/worker/a2_worker_bundle_v36.zip"
+    "approach2-artifacts/worker/a2_worker_bundle_v37.zip"
 )
 
 
@@ -64,7 +64,7 @@ def create_pod(
     image_name: str,
     bundle_url: str,
     bootstrap_path: Path,
-    volume_gb: int = 80,
+    volume_gb: int = 120,
     container_disk_gb: int = 40,
 ) -> Dict[str, Any]:
     """Create an on-demand RunPod pod using env vars + dockerArgs entrypoint."""

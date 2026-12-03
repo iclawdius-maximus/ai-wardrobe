@@ -26,11 +26,14 @@ from approach2_worker.inter_pass_qa import IP4Result, IP5Result, VerticalProport
 from approach2_worker.metric_fit_guide import build_spatial_drape_prompt
 from approach2_worker.supabase_client import Approach2SupabaseClient
 from approach2_worker.track1_synth import Track1SynthesisResult, build_retry_amendment
+from approach2_worker.track2_dag import _ensure_fashn15_weights
 from approach2_worker.worker import (
     MISSING_AVATAR_ERROR,
     Approach2Worker,
     _load_image_rgb_strict,
     evaluate_qa_job_outcome,
+    format_job_exception_patch,
+    is_disk_quota_error,
 )
 from approach2_worker.zindex_compiler import StylingFlags
 
@@ -599,5 +602,102 @@ def test_worker_run_loop_persists_failed_status_and_error(tmp_path: Path) -> Non
 
 
 def test_worker_bundle_version_bumped_consistently() -> None:
-    assert WORKER_BUNDLE_VERSION == "v36"
+    assert WORKER_BUNDLE_VERSION == "v37"
     assert f"a2_worker_bundle_{WORKER_BUNDLE_VERSION}.zip" in DEFAULT_WORKER_BUNDLE_URL
+
+
+def test_ensure_fashn15_weights_skips_when_nonempty_and_downloads_when_missing_or_empty(
+    tmp_path: Path, monkeypatch
+) -> None:
+    weights_dir = tmp_path / "fashn_vton_15"
+    dwpose_dir = weights_dir / "dwpose"
+    dwpose_dir.mkdir(parents=True)
+
+    # 1) All 3 files present and non-empty -> must NOT import/call hf_hub_download
+    (weights_dir / "model.safetensors").write_bytes(b"weights-ok")
+    (dwpose_dir / "yolox_l.onnx").write_bytes(b"yolox-ok")
+    (dwpose_dir / "dw-ll_ucoco_384.onnx").write_bytes(b"dwpose-ok")
+
+    calls: List[tuple[str, str, str]] = []
+    fake_hf = types.ModuleType("huggingface_hub")
+
+    def _fake_download(*, repo_id: str, filename: str, local_dir: str) -> str:
+        calls.append((repo_id, filename, local_dir))
+        out = Path(local_dir) / filename
+        out.write_bytes(b"downloaded")
+        return str(out)
+
+    fake_hf.hf_hub_download = _fake_download  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hf)
+
+    ret = _ensure_fashn15_weights(str(weights_dir))
+    assert ret == str(weights_dir)
+    assert calls == []
+
+    # 2) 0-byte model.safetensors + missing dwpose file -> downloads only those two
+    (weights_dir / "model.safetensors").write_bytes(b"")
+    (dwpose_dir / "yolox_l.onnx").unlink()
+
+    _ensure_fashn15_weights(str(weights_dir))
+    assert calls == [
+        ("fashn-ai/fashn-vton-1.5", "model.safetensors", str(weights_dir)),
+        ("fashn-ai/DWPose", "yolox_l.onnx", str(dwpose_dir)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "exc,expected",
+    [
+        (OSError(122, "Disk quota exceeded"), True),
+        (RuntimeError("Task error: File reconstruction error: IO Error: Disk quota exceeded (os error 122)"), True),
+        (RuntimeError("OSError: [Errno 122] Disk quota exceeded"), True),
+        (RuntimeError("File reconstruction error during xet download"), True),
+        (ValueError("unrelated validation error"), False),
+    ],
+)
+def test_is_disk_quota_error(exc: BaseException, expected: bool) -> None:
+    assert is_disk_quota_error(exc) is expected
+
+
+def test_disk_quota_exception_patch_includes_progress_message_and_du_snapshot(tmp_path: Path) -> None:
+    (tmp_path / "a2-cache").mkdir()
+    (tmp_path / "a2-cache" / "blob.bin").write_bytes(b"x" * 2048)
+
+    exc = RuntimeError(
+        "Task error: File reconstruction error: IO Error: Disk quota exceeded (os error 122)"
+    )
+    patch = format_job_exception_patch(exc, workspace_root=str(tmp_path))
+    assert patch["status"] == "failed"
+    assert patch["stage"] == "failed"
+    assert "DISK QUOTA" in patch["error"]
+    assert "a2-cache" in patch["error"]
+    assert "DISK QUOTA" in patch["result"]["progress_message"]
+    assert "a2-cache" in patch["result"]["progress_message"]
+    assert patch["result"]["disk_quota_exceeded"] is True
+    assert "a2-cache" in patch["result"]["workspace_du"]
+
+
+def test_worker_run_loop_reports_disk_quota_progress_message(tmp_path: Path) -> None:
+    cfg = WorkerConfig(cache_dir=tmp_path, supabase_url="", supabase_service_key="", synthetic_mode=True)
+    supa = MagicMock(spec=Approach2SupabaseClient)
+    supa.recover_stale_running_jobs.return_value = 0
+    job_row = {
+        "id": "dd08fd21-0000-0000-0000-000000000000",
+        "job_type": "outfit_render",
+        "engine": "track2_vton",
+        "payload": {},
+    }
+    supa.fetch_next_pending_job.return_value = job_row
+    supa.claim_job.return_value = job_row
+
+    worker = Approach2Worker(cfg, supa=supa)
+    worker.process_job = MagicMock(side_effect=OSError(122, "Disk quota exceeded"))  # type: ignore[method-assign]
+    worker.run_loop(run_once=True)
+
+    supa.update_job.assert_called_once()
+    job_id_arg, patch = supa.update_job.call_args.args
+    assert job_id_arg == "dd08fd21-0000-0000-0000-000000000000"
+    assert patch["status"] == "failed"
+    assert "DISK QUOTA" in patch["error"]
+    assert "DISK QUOTA" in patch["result"]["progress_message"]
+    assert patch["result"]["disk_quota_exceeded"] is True

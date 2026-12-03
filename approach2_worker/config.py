@@ -14,7 +14,7 @@ from typing import Dict
 # --- Google Drive Persistent Weight Cache (V2 §5B) ---
 DEFAULT_DRIVE_CACHE_DIR = "/content/drive/MyDrive/ai-wardrobe-a2-cache"
 
-WORKER_BUNDLE_VERSION = "v36"
+WORKER_BUNDLE_VERSION = "v37"
 DEFAULT_STORAGE_BUCKET = "approach2-artifacts"
 
 # --- Colab L4 (24.0 GB GDDR6) Hard VRAM Ceiling (V2 §5B & §7A) ---

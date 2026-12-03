@@ -15,7 +15,11 @@ export HF_HOME="/workspace/a2-cache/huggingface"
 export HUGGINGFACE_HUB_CACHE="/workspace/a2-cache/huggingface/hub"
 export TORCH_HOME="/workspace/a2-cache/torch"
 export INSIGHTFACE_HOME="/workspace/a2-cache/onnx"
-export HF_HUB_ENABLE_HF_TRANSFER=1
+export HF_HUB_DISABLE_XET=1
+export HF_XET_HIGH_PERFORMANCE=0
+unset HF_HUB_ENABLE_HF_TRANSFER || true
+export TMPDIR="/tmp"
+mkdir -p /tmp
 export USE_HUB_KERNELS=0
 export APPROACH2_QWEN_CFG="${APPROACH2_QWEN_CFG:-1.0}"
 
@@ -83,7 +87,7 @@ if ! ldconfig -p 2>/dev/null | grep -q libGL.so.1; then
   apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 || true
 fi
 
-BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v36.zip}"
+BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v37.zip}"
 
 export PIP_CACHE_DIR="/workspace/a2-cache/pip"
 mkdir -p "$PIP_CACHE_DIR"
@@ -191,7 +195,6 @@ run_pip_with_watchdog "deps" \
   "pillow>=10.0.0" \
   "requests>=2.31.0" \
   "huggingface-hub${APPROACH2_HUB_SPEC:->=0.27.0,<1.0}" \
-  "hf_transfer" \
   "sentencepiece" \
   "protobuf" \
   "onnxruntime-gpu>=1.19.0" \
@@ -274,6 +277,137 @@ if [ -f /root/.insightface/models/buffalo_l.zip ] && [ ! -d /root/.insightface/m
   unzip -o -q /root/.insightface/models/buffalo_l.zip -d /root/.insightface/models/buffalo_l || true
 fi
 echo "[bootstrap] checkpoint pre-fetch done"
+
+prefetch_file_with_watchdog() {
+  local label="$1"
+  local url="$2"
+  local dest="$3"
+  local min_bytes="$4"
+  local dest_dir dest_name part_file
+  dest_dir="$(dirname "$dest")"
+  dest_name="$(basename "$dest")"
+  part_file="${dest}.part"
+  mkdir -p "$dest_dir"
+
+  if [ -f "$dest" ]; then
+    local existing_bytes
+    existing_bytes=$(stat -c %s "$dest" 2>/dev/null || wc -c < "$dest" 2>/dev/null || echo 0)
+    if [ "$existing_bytes" -ge "$min_bytes" ]; then
+      echo "[bootstrap] prefetch ($label) already present (${existing_bytes} bytes >= ${min_bytes}) — skipping"
+      return 0
+    fi
+    echo "[bootstrap] WARN prefetch ($label) existing file too small (${existing_bytes} < ${min_bytes}) — re-downloading"
+    rm -f "$dest"
+  fi
+
+  local attempt=1
+  local max_attempts=2
+  local stall_limit=240
+  local max_total=600
+  local heartbeat_sec=20
+
+  while [ "$attempt" -le "$max_attempts" ]; do
+    local dl_log="/tmp/prefetch_${label}_attempt${attempt}.log"
+    : > "$dl_log"
+    local dl_pid
+    if [ "$attempt" -eq 1 ] && command -v aria2c >/dev/null 2>&1; then
+      echo "[bootstrap] prefetch ($label) attempt #$attempt via aria2c -> $dest"
+      aria2c -q -x 8 -s 8 -c --file-allocation=none \
+        --max-tries=5 --retry-wait=5 --connect-timeout=30 --timeout=60 \
+        -d "$dest_dir" -o "${dest_name}.part" "$url" >"$dl_log" 2>&1 &
+      dl_pid=$!
+    else
+      rm -f "$part_file" "${part_file}.aria2"
+      echo "[bootstrap] prefetch ($label) attempt #$attempt via curl -> $dest"
+      curl -fsSL --retry 5 --retry-delay 5 --connect-timeout 30 --max-time "$max_total" \
+        -o "$part_file" "$url" >"$dl_log" 2>&1 &
+      dl_pid=$!
+    fi
+
+    local start_ts last_growth_ts last_prog cur_prog cur_size now elapsed idle stalled
+    start_ts=$(date +%s)
+    last_growth_ts="$start_ts"
+    last_prog=""
+    stalled=0
+
+    while kill -0 "$dl_pid" 2>/dev/null; do
+      sleep "$heartbeat_sec"
+      now=$(date +%s)
+      elapsed=$((now - start_ts))
+      cur_prog=$(stat -c '%b:%s:%Y' "$part_file" 2>/dev/null || echo "0:0:0")
+      cur_size=$(stat -c %s "$part_file" 2>/dev/null || wc -c < "$part_file" 2>/dev/null || echo 0)
+      if [ "$cur_prog" != "$last_prog" ]; then
+        last_prog="$cur_prog"
+        last_growth_ts="$now"
+      fi
+      idle=$((now - last_growth_ts))
+      echo "[bootstrap] prefetch ($label) running... ${elapsed}s (bytes=${cur_size}, idle=${idle}s)"
+      if [ "$idle" -ge "$stall_limit" ] || [ "$elapsed" -ge "$max_total" ]; then
+        echo "[bootstrap] WARN prefetch ($label) stalled/timed out (elapsed=${elapsed}s idle=${idle}s) — killing pid=${dl_pid}"
+        kill -TERM "$dl_pid" 2>/dev/null || true
+        sleep 3
+        kill -KILL "$dl_pid" 2>/dev/null || true
+        stalled=1
+        break
+      fi
+    done
+
+    local rc=0
+    wait "$dl_pid" || rc=$?
+    if [ -s "$dl_log" ]; then
+      tail -n 20 "$dl_log" || true
+    fi
+
+    local final_bytes=0
+    if [ -f "$part_file" ]; then
+      final_bytes=$(stat -c %s "$part_file" 2>/dev/null || wc -c < "$part_file" 2>/dev/null || echo 0)
+    fi
+
+    if [ "$stalled" -eq 0 ] && [ "$rc" -eq 0 ] && [ "$final_bytes" -ge "$min_bytes" ]; then
+      mv -f "$part_file" "$dest"
+      rm -f "${part_file}.aria2"
+      echo "[bootstrap] prefetch ($label) OK: ${final_bytes} bytes in $(($(date +%s) - start_ts))s"
+      return 0
+    fi
+
+    echo "[bootstrap] WARN prefetch ($label) attempt #$attempt failed (stalled=$stalled rc=$rc bytes=$final_bytes min=$min_bytes)"
+    rm -f "$part_file" "${part_file}.aria2"
+    attempt=$((attempt + 1))
+  done
+
+  echo "[bootstrap] WARN prefetch ($label) failed after $max_attempts attempts"
+  return 1
+}
+
+# Pre-fetch FASHN VTON v1.5 weights directly over plain HTTP (no hf-xet chunk reconstruction)
+# into the exact layout _ensure_fashn15_weights expects (/workspace/a2-cache/fashn_vton_15),
+# so first job claim skips the ~2GB download completely.
+echo "[bootstrap] pre-fetching FASHN v1.5 weights -> /workspace/a2-cache/fashn_vton_15 (direct HTTP, no xet)"
+FASHN_DIR="/workspace/a2-cache/fashn_vton_15"
+mkdir -p "$FASHN_DIR/dwpose"
+prefetch_file_with_watchdog "fashn_model" \
+  "https://huggingface.co/fashn-ai/fashn-vton-1.5/resolve/main/model.safetensors" \
+  "$FASHN_DIR/model.safetensors" \
+  1500000000 || echo "[bootstrap] WARN fashn model.safetensors prefetch failed (worker fallback uses HF_HUB_DISABLE_XET=1)"
+prefetch_file_with_watchdog "fashn_dwpose_yolox" \
+  "https://huggingface.co/fashn-ai/DWPose/resolve/main/yolox_l.onnx" \
+  "$FASHN_DIR/dwpose/yolox_l.onnx" \
+  150000000 || echo "[bootstrap] WARN fashn dwpose yolox_l.onnx prefetch failed (worker fallback uses HF_HUB_DISABLE_XET=1)"
+prefetch_file_with_watchdog "fashn_dwpose_body" \
+  "https://huggingface.co/fashn-ai/DWPose/resolve/main/dw-ll_ucoco_384.onnx" \
+  "$FASHN_DIR/dwpose/dw-ll_ucoco_384.onnx" \
+  100000000 || echo "[bootstrap] WARN fashn dwpose dw-ll_ucoco_384.onnx prefetch failed (worker fallback uses HF_HUB_DISABLE_XET=1)"
+
+if [ -f "$FASHN_DIR/model.safetensors" ]; then
+  _fashn_bytes=$(stat -c %s "$FASHN_DIR/model.safetensors" 2>/dev/null || wc -c < "$FASHN_DIR/model.safetensors" 2>/dev/null || echo 0)
+  _fashn_mb=$(( (_fashn_bytes + 524288) / 1048576 ))
+  echo "[bootstrap] fashn weights pre-fetched: model.safetensors ${_fashn_mb}MB"
+fi
+ls -lh "$FASHN_DIR" "$FASHN_DIR/dwpose" 2>/dev/null || true
+echo "[bootstrap] disk usage after prefetch:"
+df -h / /workspace || true
+du -sh /workspace/* /workspace/a2-cache/* 2>/dev/null || true
+
 echo "[bootstrap] fetching bundle: $BUNDLE_URL"
 curl -fsSL -o /workspace/bundle.zip "$BUNDLE_URL"
 python3 - <<'PY'
@@ -284,7 +418,7 @@ wrkr = z.read('approach2_worker/worker.py').decode()
 cfg = z.read('approach2_worker/config.py').decode()
 assert '\nimport os\n' in synth, 'os import missing'
 assert 'PIPE CALL' in synth and 'RENDER OUT' in synth and '_flatten_rgba_on_white' in wrkr
-assert 'v36' in cfg, 'unexpected bundle version'
+assert 'v37' in cfg, 'unexpected bundle version'
 print('[bootstrap] bundle content-verified')
 PY
 

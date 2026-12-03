@@ -119,16 +119,45 @@ class Track2DAGResult:
     debug_frames: Dict[str, np.ndarray] = field(default_factory=dict)
 
 
-def _ensure_fashn15_weights(weights_dir: str) -> str:
-    """Download FASHN VTON v1.5 weights (model.safetensors + DWPose ONNX) if missing."""
-    from huggingface_hub import hf_hub_download  # type: ignore
+def _has_nonempty_file(path: str) -> bool:
+    """Return True only when `path` exists as a regular file with size > 0."""
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
 
+
+def _ensure_fashn15_weights(weights_dir: str) -> str:
+    """Download FASHN VTON v1.5 weights (model.safetensors + DWPose ONNX) if missing or empty.
+
+    Skips all downloads (and avoids importing huggingface_hub) when bootstrap pre-fetch
+    has already populated non-empty files at the expected layout.
+    """
     os.makedirs(weights_dir, exist_ok=True)
     dwpose_dir = os.path.join(weights_dir, "dwpose")
     os.makedirs(dwpose_dir, exist_ok=True)
 
     model_path = os.path.join(weights_dir, "model.safetensors")
-    if not os.path.exists(model_path):
+    dwpose_files = ("yolox_l.onnx", "dw-ll_ucoco_384.onnx")
+    missing_model = not _has_nonempty_file(model_path)
+    missing_dwpose = [
+        fname for fname in dwpose_files if not _has_nonempty_file(os.path.join(dwpose_dir, fname))
+    ]
+
+    if not missing_model and not missing_dwpose:
+        model_mb = os.path.getsize(model_path) / (1024 * 1024)
+        print(
+            f"[track2] FASHN v1.5 weights already present in {weights_dir} "
+            f"(model.safetensors={model_mb:.1f}MB) — skipping download"
+        )
+        return weights_dir
+
+    # Defense in depth: never let hf-xet chunk reconstruction trip RunPod mfs quota
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+    os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "0")
+    from huggingface_hub import hf_hub_download  # type: ignore
+
+    if missing_model:
         print(f"[track2] downloading fashn-ai/fashn-vton-1.5 model.safetensors -> {weights_dir}")
         hf_hub_download(
             repo_id="fashn-ai/fashn-vton-1.5",
@@ -136,15 +165,13 @@ def _ensure_fashn15_weights(weights_dir: str) -> str:
             local_dir=weights_dir,
         )
 
-    for fname in ("yolox_l.onnx", "dw-ll_ucoco_384.onnx"):
-        fpath = os.path.join(dwpose_dir, fname)
-        if not os.path.exists(fpath):
-            print(f"[track2] downloading fashn-ai/DWPose {fname} -> {dwpose_dir}")
-            hf_hub_download(
-                repo_id="fashn-ai/DWPose",
-                filename=fname,
-                local_dir=dwpose_dir,
-            )
+    for fname in missing_dwpose:
+        print(f"[track2] downloading fashn-ai/DWPose {fname} -> {dwpose_dir}")
+        hf_hub_download(
+            repo_id="fashn-ai/DWPose",
+            filename=fname,
+            local_dir=dwpose_dir,
+        )
     return weights_dir
 
 

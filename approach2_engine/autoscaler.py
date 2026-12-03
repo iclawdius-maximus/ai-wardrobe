@@ -42,6 +42,8 @@ WORKER_STACK_ENV: Dict[str, str] = {
     "APPROACH2_HUB_SPEC": ">=1.0",
     "APPROACH2_DEP_PIN_RELAX": "accelerate>=1.2.0 peft>=0.14.0",
     "USE_HUB_KERNELS": "0",
+    "HF_HUB_DISABLE_XET": "1",
+    "HF_XET_HIGH_PERFORMANCE": "0",
     "APPROACH2_QWEN_CFG": "1.0",
     "APPROACH2_PEAK_VRAM_GB": "21.5",
     "APPROACH2_TOTAL_VRAM_GB": "24.0",
@@ -132,7 +134,7 @@ def _spawn_runpod_worker(
     pod_input = {
         "cloudType": "SECURE",
         "gpuCount": 1,
-        "volumeInGb": 80,
+        "volumeInGb": 120,
         "containerDiskInGb": 40,
         "minVcpuCount": 4,
         "minMemoryInGb": 24,
@@ -369,16 +371,6 @@ class RunPodAutoscaler:
                 self._queue_empty_since = None
                 return summary
 
-            if self._queue_empty_since is None:
-                self._queue_empty_since = now
-                self._log(
-                    f"queue empty with {len(self._managed_pods)} pod(s) active; "
-                    f"idle countdown started ({effective_idle_limit}"
-                    f"{'+prewarm_grace' if prewarm_grace_active else ''}s)"
-                )
-                return summary
-
-            idle_sec = now - self._queue_empty_since
             # Prewarm grace: a recently prewarmed pod (no jobs yet) gets extra
             # runway so its ~4-6min bootstrap isn't cut short by the idle
             # terminator. Once the grace expires with no work, it's reaped too.
@@ -392,6 +384,17 @@ class RunPodAutoscaler:
                 if prewarm_grace_active
                 else self.cfg.autoscaler_idle_terminate_sec
             )
+
+            if self._queue_empty_since is None:
+                self._queue_empty_since = now
+                self._log(
+                    f"queue empty with {len(self._managed_pods)} pod(s) active; "
+                    f"idle countdown started ({effective_idle_limit}"
+                    f"{'+prewarm_grace' if prewarm_grace_active else ''}s)"
+                )
+                return summary
+
+            idle_sec = now - self._queue_empty_since
             if idle_sec >= effective_idle_limit:
                 terminated_ids: List[str] = []
                 for pid in list(self._managed_pods.keys()):

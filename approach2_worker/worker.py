@@ -20,9 +20,12 @@ Dry-run plumbing check (zero GPU weights):
 from __future__ import annotations
 
 import argparse
+import errno
 import io
 import os
+import re
 import signal
+import subprocess
 import time
 import traceback
 from datetime import datetime, timezone
@@ -46,6 +49,9 @@ from .config import (
 configure_torch_alloc_env()
 # Prevent transformers 5.x from fetching untrusted remote hub kernels (rate-limit/trust crashes).
 os.environ.setdefault("USE_HUB_KERNELS", "0")
+# Defense in depth: disable hf-xet chunk reconstruction (trips RunPod mfs disk quota / os error 122).
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "0")
 from .perception import PerceptionSuite
 from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
 from .track1_synth import Track1Flux2KleinEngine, Track1QwenEngine
@@ -78,6 +84,83 @@ def _placeholder_rgb(width: int = 768, height: int = 1024, color: tuple = (220, 
 
 MISSING_AVATAR_ERROR = "avatar reference missing — cannot render"
 IP4_HEAD_NOT_DETECTED_MAX_PX = 2.0
+DISK_QUOTA_ERROR_RE = re.compile(
+    r"Disk quota exceeded|os error 122|Errno 122|File reconstruction error",
+    re.IGNORECASE,
+)
+
+
+def is_disk_quota_error(exc: BaseException | str) -> bool:
+    """Detect RunPod/mfs disk quota failures (errno 122 / hf-xet reconstruction IO errors)."""
+    if isinstance(exc, str):
+        return bool(DISK_QUOTA_ERROR_RE.search(exc))
+    cur: Optional[BaseException] = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        err_no = getattr(cur, "errno", None)
+        if err_no in (122, getattr(errno, "EDQUOT", 122)):
+            return True
+        if DISK_QUOTA_ERROR_RE.search(str(cur)):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def capture_workspace_du_snapshot(root: str = "/workspace", max_chars: int = 600) -> str:
+    """Capture a compact `du -sh <root>/*` snapshot for ops diagnosis (never raises)."""
+    try:
+        root_path = Path(root)
+        if not root_path.exists():
+            return f"{root}: missing"
+        entries = sorted(str(p) for p in root_path.iterdir())
+        if not entries:
+            return f"{root}: empty"
+        proc = subprocess.run(
+            ["du", "-sh", *entries],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        if not lines:
+            err = (proc.stderr or "").strip()
+            return err[:max_chars] if err else f"{root}: du returned no output"
+        joined = "; ".join(lines)
+        return joined[:max_chars]
+    except Exception as exc:
+        return f"{root}: du unavailable ({exc})"
+
+
+def format_job_exception_patch(
+    job_exc: BaseException,
+    *,
+    workspace_root: str = "/workspace",
+) -> Dict[str, Any]:
+    """Build the Supabase job failure patch; enrich disk quota errors with du diagnostics."""
+    base_err = f"{type(job_exc).__name__}: {job_exc}"
+    if is_disk_quota_error(job_exc):
+        du_snap = capture_workspace_du_snapshot(workspace_root)
+        progress_msg = (
+            f"DISK QUOTA exceeded on worker pod (os error 122) — "
+            f"terminate/recreate pod or raise volumeInGb. du({workspace_root}/*): {du_snap}"
+        )
+        return {
+            "status": "failed",
+            "stage": "failed",
+            "error": f"DISK QUOTA: {base_err} | du({workspace_root}/*): {du_snap}",
+            "result": {
+                "progress_message": progress_msg,
+                "disk_quota_exceeded": True,
+                "workspace_du": du_snap,
+            },
+        }
+    return {
+        "status": "failed",
+        "stage": "failed",
+        "error": base_err,
+    }
 
 
 def _load_image_rgb_strict(
@@ -647,14 +730,13 @@ class Approach2Worker:
                 except Exception as job_exc:
                     tb = traceback.format_exc()
                     log(f"ERROR job={job_id}: {job_exc}\n{tb}")
-                    self.supa.update_job(
-                        job_id,
-                        {
-                            "status": "failed",
-                            "stage": "failed",
-                            "error": f"{type(job_exc).__name__}: {job_exc}",
-                        },
-                    )
+                    fail_patch = format_job_exception_patch(job_exc)
+                    if (fail_patch.get("result") or {}).get("disk_quota_exceeded"):
+                        log(
+                            f"DISK QUOTA job={job_id} du_snapshot="
+                            f"{fail_patch['result']['workspace_du']}"
+                        )
+                    self.supa.update_job(job_id, fail_patch)
                 if run_once:
                     return
             except Exception as loop_exc:
