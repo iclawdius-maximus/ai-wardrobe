@@ -1,0 +1,17 @@
+[bootstrap] start 2026-12-02T06:53:02Z run_id=20261202_064614_c6abe600
+NVIDIA GeForce RTX 4090, 24564 MiB, 595.112.07
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          40G  4.9G   36G  13% /
+/dev/nvme0n1     80G  4.0K   80G   1% /workspace
+Python 3.11.10
+[bootstrap] installing python deps
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: python3 -m pip install --upgrade pip
+ERROR: Cannot install diffusers==0.43.0, huggingface-hub<1.0 and >=0.27.0 and transformers==4.57.1 because these package versions have conflicting dependencies.
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: python3 -m pip install --upgrade pip
+ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/en/latest/topics/dependency-resolution/#dealing-with-dependency-conflicts
+[bootstrap] exiting with code=1 at 2026-12-02T06:53:07Z

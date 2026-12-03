@@ -1,0 +1,44 @@
+[bootstrap] start 2026-12-02T01:09:45Z run_id=20261202_010541_c1a7e100
+NVIDIA GeForce RTX 4090, 24564 MiB, 580.196.07
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          40G  2.3G   38G   6% /
+/dev/md0         80G  4.0K   80G   1% /workspace
+Python 3.11.10
+[bootstrap] installing python deps
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: python3 -m pip install --upgrade pip
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: python3 -m pip install --upgrade pip
+[bootstrap] verifying runtime imports and CUDA
+[bootstrap] import OK: torch=2.4.1+cu124
+/usr/local/lib/python3.11/dist-packages/torch/cuda/__init__.py:128: UserWarning: CUDA initialization: CUDA unknown error - this may be due to an incorrectly set up environment, e.g. changing env variable CUDA_VISIBLE_DEVICES after program start. Setting the available devices to be zero. (Triggered internally at ../c10/cuda/CUDAFunctions.cpp:108.)
+  return torch._C._cuda_getDeviceCount() > 0
+[bootstrap] import OK: diffusers=0.36.0
+[bootstrap] import OK: transformers=4.57.1
+[bootstrap] import OK: accelerate=1.11.0
+[bootstrap] import OK: bitsandbytes=0.50.2
+[bootstrap] import OK: peft=0.18.1
+[bootstrap] import OK: timm=1.0.31
+[bootstrap] import OK: einops=0.8.2
+[bootstrap] import OK: kornia=0.7.4
+[bootstrap] import OK: scipy=1.17.1
+[bootstrap] import OK: onnxruntime=1.32.0
+[bootstrap] import OK: insightface=2.1
+[bootstrap] import OK: rtmlib=ok
+[bootstrap] import OK: cv2=5.1.0
+[bootstrap] import OK: requests=2.32.3
+/usr/local/lib/python3.11/dist-packages/torch/amp/autocast_mode.py:265: UserWarning: User provided device_type of 'cuda', but CUDA is not available. Disabling
+  warnings.warn(
+/usr/local/lib/python3.11/dist-packages/torch/cuda/__init__.py:128: UserWarning: CUDA initialization: CUDA unknown error - this may be due to an incorrectly set up environment, e.g. changing env variable CUDA_VISIBLE_DEVICES after program start. Setting the available devices to be zero. (Triggered internally at ../c10/cuda/CUDAFunctions.cpp:108.)
+  return torch._C._cuda_getDeviceCount() > 0
+[bootstrap] H1 PINNED OK: diffusers=0.36.0 transformers=4.57.1
+[bootstrap] QwenImageEditPlusPipeline OK
+[bootstrap] CUDA not ready (attempt 1/3) - waiting 10s
+[bootstrap] CUDA not ready (attempt 2/3) - waiting 10s
+[bootstrap] CUDA not ready (attempt 3/3) - waiting 10s
+[bootstrap] FATAL: CUDA unavailable with torch 2.4.1+cu124 after retries - bad node
+[bootstrap] exiting with code=4 at 2026-12-02T01:10:27Z

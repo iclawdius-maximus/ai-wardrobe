@@ -1,0 +1,7 @@
+[bootstrap] start 2026-12-02T07:36:11Z run_id=20261202_073608_c8bda800
+NVIDIA GeForce RTX 4090, 24564 MiB, 595.112.07
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          40G   16M   40G   1% /
+/dev/nvme3n1     80G  4.0K   80G   1% /workspace
+Python 3.11.10
+[bootstrap] installing python deps

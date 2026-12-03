@@ -1,0 +1,1178 @@
+[bootstrap] start 2026-12-01T23:29:57Z run_id=20261201_232955_a3b4c5d6
+NVIDIA GeForce RTX 4090, 24564 MiB, 595.112.07
+Filesystem                         Size  Used Avail Use% Mounted on
+overlay                             40G   16M   40G   1% /
+/dev/mapper/ubuntu--vg-docker--lv   80G  4.0K   80G   1% /workspace
+Python 3.11.10
+[bootstrap] installing python deps
+ERROR: pip's dependency resolver does not currently take into account all the packages that are installed. This behaviour is the source of the following dependency conflicts.
+httpcore 1.0.5 requires h11<0.15,>=0.13, but you have h11 0.16.0 which is incompatible.
+torchaudio 2.4.1+cu124 requires torch==2.4.1, but you have torch 2.15.0 which is incompatible.
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: python3 -m pip install --upgrade pip
+[bootstrap] verifying runtime imports and CUDA
+[bootstrap] import OK: torch=2.15.0+cu132
+/usr/local/lib/python3.11/dist-packages/huggingface_hub/constants.py:302: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+  warnings.warn(
+[bootstrap] import OK: diffusers=0.43.0
+[bootstrap] import OK: transformers=5.25.0
+[bootstrap] import OK: accelerate=1.16.0
+[bootstrap] import OK: bitsandbytes=0.50.2
+[bootstrap] import OK: peft=0.22.0
+[bootstrap] import OK: timm=1.0.31
+[bootstrap] import OK: einops=0.8.2
+[bootstrap] import OK: kornia=0.9.2
+[bootstrap] import OK: scipy=1.17.1
+[bootstrap] import OK: onnxruntime=1.32.0
+[bootstrap] import OK: insightface=2.1
+[bootstrap] import OK: rtmlib=ok
+[bootstrap] import OK: cv2=5.1.0
+[bootstrap] import OK: requests=2.32.3
+[bootstrap] QwenImageEditPlusPipeline OK
+[bootstrap] CUDA OK: NVIDIA GeForce RTX 4090 (25.3 GB)
+[bootstrap] pre-fetching pose checkpoints via aria2c (multi-connection)
+-rw-r--r-- 1 root root 228708578 Nov 22  2023 end2end.onnx
+-rw-r--r-- 1 root root     45024 Nov 22  2023 output_onnxruntime.jpg
+[bootstrap] checkpoint pre-fetch done
+[bootstrap] fetching bundle: https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v21.zip
+[bootstrap] bundle content-verified
+[bootstrap] starting worker (render job claims from Supabase queue)
+[2026-12-01 23:33:40 UTC] [a2-worker] BUNDLE v21 worker ready (active_pollidle_poll=10.0s, vram_cap=21.5GB, synthetic=False).
+[2026-12-01 23:33:40 UTC] [a2-worker] Processing job=a3b4c5d6-e7f8-49a0-b123-45678abcdef0 type=outfit_render engine=track1_qwen
+/usr/local/lib/python3.11/dist-packages/huggingface_hub/constants.py:302: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+  warnings.warn(
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+[transformers] A new version of the following files was downloaded from https://huggingface.co/ZhengPeng7/BiRefNet:
+- BiRefNet_config.py
+. Make sure to double-check they do not contain any added malicious code. To avoid downloading new versions of the code file, you can pin a revision.
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+[transformers] A new version of the following files was downloaded from https://huggingface.co/ZhengPeng7/BiRefNet:
+- birefnet.py
+. Make sure to double-check they do not contain any added malicious code. To avoid downloading new versions of the code file, you can pin a revision.
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Loading weights:   0%|          | 0/754 [00:00<?, ?it/s]Loading weights:  42%|████▏     | 315/754 [00:00<00:00, 3119.24it/s]Loading weights:  86%|████████▋ | 652/754 [00:00<00:00, 3254.75it/s]Loading weights: 100%|██████████| 754/754 [00:00<00:00, 3164.70it/s]
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Loading weights:   0%|          | 0/380 [00:00<?, ?it/s]Loading weights:  81%|████████▏ | 309/380 [00:00<00:00, 3079.84it/s]Loading weights: 100%|██████████| 380/380 [00:00<00:00, 2986.37it/s]
+/usr/local/lib/python3.11/dist-packages/onnxruntime/capi/onnxruntime_inference_collection.py:197: UserWarning: Specified provider 'CUDAExecutionProvider' is not in available provider names.Available providers: 'AzureExecutionProvider, CPUExecutionProvider'
+  warnings.warn(
+load /workspace/a2-cache/torch/hub/checkpoints/yolox_m_8xb8-300e_humanart-c2c7a14a.onnx with onnxruntime backend
+[0;93m2026-12-01 23:33:58.565088508 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1701'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-01 23:33:58.565122257 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1706'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-01 23:33:58.565151831 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1709'. It is not used by any node and should be removed from the model.[m
+load /workspace/a2-cache/torch/hub/checkpoints/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx with onnxruntime backend
+download_path: /root/.insightface/models/buffalo_l
+Downloading /root/.insightface/models/buffalo_l.zip from https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip...
+  0%|          | 0/281857 [00:00<?, ?KB/s]  1%|          | 3497/281857 [00:00<00:07, 34968.12KB/s]  4%|▍         | 12457/281857 [00:00<00:04, 67094.81KB/s]  8%|▊         | 21537/281857 [00:00<00:03, 77914.40KB/s] 11%|█         | 30961/281857 [00:00<00:02, 84355.82KB/s] 14%|█▍        | 39561/281857 [00:00<00:02, 84944.54KB/s] 17%|█▋        | 48802/281857 [00:00<00:02, 87480.99KB/s] 21%|██        | 58064/281857 [00:00<00:02, 89157.01KB/s] 24%|██▍       | 67250/281857 [00:00<00:02, 90014.40KB/s] 27%|██▋       | 76545/281857 [00:00<00:02, 90921.50KB/s] 30%|███       | 85795/281857 [00:01<00:02, 91407.30KB/s] 34%|███▎      | 95038/281857 [00:01<00:02, 91719.09KB/s] 37%|███▋      | 104372/281857 [00:01<00:01, 92209.63KB/s] 40%|████      | 113593/281857 [00:01<00:01, 91874.96KB/s] 44%|████▎     | 122895/281857 [00:01<00:01, 92217.30KB/s] 47%|████▋     | 132153/281857 [00:01<00:01, 92322.94KB/s] 50%|█████     | 141429/281857 [00:01<00:01, 92449.85KB/s] 53%|█████▎    | 150675/281857 [00:01<00:01, 92297.97KB/s] 57%|█████▋    | 159905/281857 [00:01<00:01, 91937.66KB/s] 60%|██████    | 169179/281857 [00:01<00:01, 92175.26KB/s] 63%|██████▎   | 178465/281857 [00:02<00:01, 92376.60KB/s] 67%|██████▋   | 187717/281857 [00:02<00:01, 92416.08KB/s] 70%|██████▉   | 197093/281857 [00:02<00:00, 92817.07KB/s] 73%|███████▎  | 206466/281857 [00:02<00:00, 93083.59KB/s] 77%|███████▋  | 215775/281857 [00:02<00:00, 92524.53KB/s] 80%|███████▉  | 225029/281857 [00:02<00:00, 92391.05KB/s] 83%|████████▎ | 234393/281857 [00:02<00:00, 92759.00KB/s] 86%|████████▋ | 243670/281857 [00:02<00:00, 92656.87KB/s] 90%|████████▉ | 252993/281857 [00:02<00:00, 92816.41KB/s] 93%|█████████▎| 262275/281857 [00:02<00:00, 92481.54KB/s] 96%|█████████▋| 271524/281857 [00:03<00:00, 92240.31KB/s]100%|█████████▉| 280749/281857 [00:03<00:00, 92072.87KB/s]100%|██████████| 281857/281857 [00:03<00:00, 90307.19KB/s]
+/usr/local/lib/python3.11/dist-packages/insightface/utils/face_align.py:23: FutureWarning: `estimate` is deprecated since version 0.26 and will be removed in version 2.2. Please use `SimilarityTransform.from_estimate` class constructor instead.
+  tform.estimate(lmk, dst)
+[track1A] GPU bf16-capable: True -> weight dtype torch.bfloat16
+/usr/local/lib/python3.11/dist-packages/diffusers/utils/deprecation_utils.py:23: FutureWarning: `torch_dtype` is deprecated and will be removed in version 1.0.0. Please use `dtype` instead.
+  deprecate("torch_dtype", "1.0.0", _TORCH_DTYPE_DEPRECATION_MESSAGE)
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:   0%|          | 0/32 [00:00<?, ?it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:   6%|▋         | 2/32 [00:00<00:01, 15.34it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>Exception ignored in: 
+<function BaseFileLock.__del__ at 0x798cb243e160>Traceback (most recent call last):
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+            if self.is_locked:
+self.release(force=True)if self.is_locked: 
+
+   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+          if self.is_locked:
+       ^^^  ^^^  ^ ^^^^ ^^^^^    ^^^^^^if self.is_locked:^^^
+ ^^^^^Exception ignored in: ^<function BaseFileLock.__del__ at 0x798cb243e160>^Exception ignored in: 
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+^^<function BaseFileLock.__del__ at 0x798cb243e160>
+^^
+^^^Traceback (most recent call last):
+ 
+ ^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+ ^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+      self.release(force=True) ^    ^    
+    ^^return self._context.lock_file_fd is not None
+^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+ return self._context.lock_file_fd is not None
+^  return self._context.lock_file_fd is not None
+   ^     self.release(force=True)   ^            
+        File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+     ^^^^^    if self.is_locked:
+ ^^^^ ^^^^^ ^^^^ ^^^^^  ^^ ^^^^^^    ^^^^^^
+^^if self.is_locked:
+ ^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+AttributeError^^^^ ^^: ^ ^
+^^^^ 'UnixFileLock' object has no attribute '_context'^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+
+AttributeError: ^'UnixFileLock' object has no attribute '_context'^ 
+
+  ^^^AttributeError    ^: 'UnixFileLock' object has no attribute '_context'
+    return self._context.lock_file_fd is not Nonereturn self._context.lock_file_fd is not None^^^^^^^^
+   ^
+ ^    
+   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+            ^     ^^return self._context.lock_file_fd is not None
+^^^^^^^^^^^^^ ^^^ ^^ ^ ^^ ^^
+
+  AttributeError: AttributeError'UnixFileLock' object has no attribute '_context'
+ : 'UnixFileLock' object has no attribute '_context' 
+  ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+     Exception ignored in:  <function BaseFileLock.__del__ at 0x798cb243e160> ^Exception ignored in: 
+<function BaseFileLock.__del__ at 0x798cb243e160>^Traceback (most recent call last):
+
+Traceback (most recent call last):
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+^^^^^^^^^^    
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    return self._context.lock_file_fd is not None
+        if self.is_locked: 
+          if self.is_locked:  
+           ^ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^AttributeError^^: 'UnixFileLock' object has no attribute '_context'^^
+^
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+        return self._context.lock_file_fd is not Nonereturn self._context.lock_file_fd is not None
+ 
+                   ^  ^^^^^^^^^^^^^^^^^^^^
+^AttributeError: ^'UnixFileLock' object has no attribute '_context'
+^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  25%|██▌       | 8/32 [00:00<00:00, 34.13it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  38%|███▊      | 12/32 [00:00<00:00, 25.97it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  47%|████▋     | 15/32 [00:00<00:00, 25.79it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  56%|█████▋    | 18/32 [00:00<00:00, 23.71it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  62%|██████▎   | 20/32 [00:11<00:00, 23.71it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  66%|██████▌   | 21/32 [00:27<00:30,  2.80s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  69%|██████▉   | 22/32 [00:51<00:55,  5.51s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  72%|███████▏  | 23/32 [00:51<00:42,  4.70s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  78%|███████▊  | 25/32 [00:53<00:24,  3.55s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  81%|████████▏ | 26/32 [01:09<00:21,  3.55s/it]Fetching 32 files:  84%|████████▍ | 27/32 [01:09<00:24,  4.92s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  88%|████████▊ | 28/32 [01:10<00:16,  4.10s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  91%|█████████ | 29/32 [01:48<00:33, 11.13s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  94%|█████████▍| 30/32 [01:49<00:17,  8.80s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  97%|█████████▋| 31/32 [01:49<00:06,  6.69s/it]Fetching 32 files: 100%|██████████| 32/32 [01:49<00:00,  3.43s/it]
+Loading pipeline components...:   0%|          | 0/6 [00:00<?, ?it/s]Loading pipeline components...:  17%|█▋        | 1/6 [00:00<00:00,  8.47it/s]Loading pipeline components...:  33%|███▎      | 2/6 [00:00<00:01,  2.87it/s]You are loading your model in 8bit or 4bit but no linear modules were found in your model. Please double check your model architecture, or submit an issue on github if you think this is a bug.
+Loading pipeline components...:  50%|█████     | 3/6 [00:05<00:06,  2.25s/it]Loading pipeline components...:  67%|██████▋   | 4/6 [00:06<00:03,  1.88s/it][transformers] Qwen2_5_VLConfig got `key=rope_scaling` in kwargs but hasn't set it as attribute. For RoPE standardization you need to set `self.rope_parameters` in model's config. 
+[transformers] Unrecognized keys in `rope_parameters` for 'rope_type'='default': {'mrope_section'}
+
+Loading weights:   0%|          | 0/729 [00:00<?, ?it/s][A
+Loading weights:   0%|          | 1/729 [00:02<29:19,  2.42s/it][A
+Loading weights:   0%|          | 2/729 [00:02<14:31,  1.20s/it][A
+Loading weights:   1%|          | 4/729 [00:02<05:56,  2.03it/s][A
+Loading weights:   1%|          | 6/729 [00:03<03:38,  3.30it/s][A
+Loading weights:   2%|▏         | 16/729 [00:03<00:56, 12.61it/s][A
+Loading weights:   3%|▎         | 20/729 [00:03<00:49, 14.41it/s][A
+Loading weights:   4%|▍         | 28/729 [00:03<00:31, 22.48it/s][A
+Loading weights:   5%|▍         | 33/729 [00:03<00:29, 23.68it/s][A
+Loading weights:   5%|▌         | 40/729 [00:03<00:23, 29.12it/s][A
+Loading weights:   6%|▌         | 44/729 [00:04<00:25, 26.97it/s][A
+Loading weights:   7%|▋         | 52/729 [00:04<00:19, 34.51it/s][A
+Loading weights:   8%|▊         | 57/729 [00:04<00:20, 32.44it/s][A
+Loading weights:   9%|▉         | 64/729 [00:04<00:17, 37.70it/s][A
+Loading weights:   9%|▉         | 69/729 [00:04<00:19, 34.64it/s][A
+Loading weights:  10%|█         | 76/729 [00:04<00:16, 38.90it/s][A
+Loading weights:  11%|█         | 81/729 [00:04<00:18, 34.77it/s][A
+Loading weights:  12%|█▏        | 88/729 [00:05<00:16, 39.53it/s][A
+Loading weights:  13%|█▎        | 93/729 [00:05<00:18, 35.17it/s][A
+Loading weights:  14%|█▎        | 100/729 [00:05<00:15, 40.35it/s][A
+Loading weights:  14%|█▍        | 105/729 [00:05<00:17, 36.46it/s][A
+Loading weights:  15%|█▌        | 112/729 [00:05<00:14, 41.47it/s][A
+Loading weights:  16%|█▌        | 117/729 [00:05<00:16, 36.57it/s][A
+Loading weights:  17%|█▋        | 124/729 [00:06<00:14, 41.63it/s][A
+Loading weights:  18%|█▊        | 129/729 [00:06<00:15, 37.63it/s][A
+Loading weights:  19%|█▊        | 136/729 [00:06<00:13, 42.64it/s][A
+Loading weights:  19%|█▉        | 141/729 [00:06<00:20, 28.43it/s][A
+Loading weights:  20%|██        | 148/729 [00:06<00:16, 34.23it/s][A
+Loading weights:  21%|██        | 153/729 [00:06<00:17, 33.04it/s][A
+Loading weights:  22%|██▏       | 160/729 [00:07<00:14, 38.99it/s][A
+Loading weights:  23%|██▎       | 165/729 [00:07<00:15, 36.01it/s][A
+Loading weights:  24%|██▎       | 172/729 [00:07<00:13, 40.81it/s][A
+Loading weights:  24%|██▍       | 177/729 [00:07<00:14, 37.15it/s][A
+Loading weights:  25%|██▌       | 184/729 [00:07<00:12, 42.58it/s][A
+Loading weights:  26%|██▌       | 189/729 [00:07<00:14, 38.02it/s][A
+Loading weights:  27%|██▋       | 197/729 [00:07<00:11, 44.83it/s][A
+Loading weights:  28%|██▊       | 202/729 [00:08<00:11, 45.29it/s][A
+Loading weights:  29%|██▊       | 208/729 [00:08<00:10, 48.10it/s][A
+Loading weights:  29%|██▉       | 214/729 [00:08<00:12, 41.48it/s][A
+Loading weights:  30%|███       | 220/729 [00:08<00:11, 44.92it/s][A
+Loading weights:  31%|███       | 225/729 [00:08<00:12, 39.68it/s][A
+Loading weights:  32%|███▏      | 232/729 [00:08<00:11, 44.98it/s][A
+Loading weights:  33%|███▎      | 237/729 [00:08<00:12, 39.57it/s][A
+Loading weights:  33%|███▎      | 244/729 [00:09<00:10, 44.17it/s][A
+Loading weights:  34%|███▍      | 249/729 [00:09<00:12, 39.26it/s][A
+Loading weights:  35%|███▌      | 256/729 [00:09<00:10, 43.89it/s][A
+Loading weights:  36%|███▌      | 261/729 [00:09<00:12, 38.61it/s][A
+Loading weights:  37%|███▋      | 268/729 [00:09<00:10, 43.61it/s][A
+Loading weights:  37%|███▋      | 273/729 [00:09<00:11, 38.76it/s][A
+Loading weights:  38%|███▊      | 280/729 [00:09<00:10, 43.66it/s][A
+Loading weights:  39%|███▉      | 285/729 [00:10<00:11, 38.55it/s][A
+Loading weights:  40%|████      | 292/729 [00:10<00:10, 43.26it/s][A
+Loading weights:  41%|████      | 297/729 [00:10<00:11, 38.32it/s][A
+Loading weights:  42%|████▏     | 304/729 [00:10<00:09, 43.06it/s][A
+Loading weights:  42%|████▏     | 309/729 [00:10<00:10, 38.30it/s][A
+Loading weights:  43%|████▎     | 316/729 [00:10<00:09, 43.36it/s][A
+Loading weights:  44%|████▍     | 321/729 [00:10<00:10, 38.60it/s][A
+Loading weights:  45%|████▍     | 328/729 [00:11<00:09, 43.53it/s][A
+Loading weights:  46%|████▌     | 333/729 [00:11<00:10, 39.33it/s][A
+Loading weights:  50%|█████     | 365/729 [00:11<00:03, 101.99it/s][A
+Loading weights:  55%|█████▌    | 403/729 [00:11<00:01, 168.35it/s][A
+Loading weights:  61%|██████    | 443/729 [00:11<00:01, 225.02it/s][A
+Loading weights:  67%|██████▋   | 487/729 [00:11<00:00, 278.38it/s][A
+Loading weights:  72%|███████▏  | 528/729 [00:11<00:00, 314.21it/s][A
+Loading weights:  78%|███████▊  | 571/729 [00:11<00:00, 343.54it/s][A
+Loading weights:  84%|████████▎ | 609/729 [00:11<00:00, 353.20it/s][A
+Loading weights:  89%|████████▉ | 647/729 [00:12<00:00, 360.23it/s][A
+Loading weights:  94%|█████████▍| 685/729 [00:12<00:00, 362.90it/s][A
+Loading weights: 100%|█████████▉| 726/729 [00:12<00:00, 349.46it/s][ALoading weights: 100%|██████████| 729/729 [00:12<00:00, 59.06it/s] 
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Fetching 21 files:   0%|          | 0/21 [00:00<?, ?it/s][AException ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Fetching 21 files:   5%|▍         | 1/21 [00:00<00:02,  7.50it/s][AException ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+Exception ignored in: Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+<function BaseFileLock.__del__ at 0x798cb243e160>Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+Exception ignored in: Exception ignored in:     <function BaseFileLock.__del__ at 0x798cb243e160>
+    self.release(force=True)<function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+      File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    self.release(force=True)
+self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       self.release(force=True)  
+    File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+        if self.is_locked:^^if self.is_locked:
+    
+     ^^   ^ Exception ignored in:  ^^self.release(force=True)    ^ ^ ^ ^ ^<function BaseFileLock.__del__ at 0x798cb243e160>^^^
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+^^^^
+Traceback (most recent call last):
+^^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+^^^
+    ^^    if self.is_locked:   ^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+if self.is_locked:
+
+ ^^^^^ ^^^^^^  ^^       
+^   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^^ ^ ^^^^
+^^^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^^    return self._context.lock_file_fd is not None
+^^        self.release(force=True)^^return self._context.lock_file_fd is not None
+  ^^ ^ ^^  
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+^^^^^      return self._context.lock_file_fd is not None ^ ^
+
+  ^^^   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+   ^^        ^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+if self.is_locked:
+   ^       ^^    ^^^^^return self._context.lock_file_fd is not None 
+ ^ ^^  ^     ^^^^ ^return self._context.lock_file_fd is not None
+^ 
+   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^^^^^  ^^^
+AttributeError     ^  : ^
+^^^ 'UnixFileLock' object has no attribute '_context'AttributeError ^     ^
+^: return self._context.lock_file_fd is not None
+ ^^'UnixFileLock' object has no attribute '_context'^^^^ 
+^^ ^^^   ^^
+AttributeError^ ^: 'UnixFileLock' object has no attribute '_context'
+  ^    ^  ^^^^^ ^^ ^^^  ^ ^^^^^^  ^^^^^^^
+^^^^AttributeError: ^^
+'UnixFileLock' object has no attribute '_context'^^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^^^^^
+AttributeError
+^: 'UnixFileLock' object has no attribute '_context'
+    ^^return self._context.lock_file_fd is not None
+
+AttributeError:   'UnixFileLock' object has no attribute '_context'
+         ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Fetching 21 files:  38%|███▊      | 8/21 [00:00<00:00, 38.60it/s][AException ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^Exception ignored in: ^<function BaseFileLock.__del__ at 0x798cb243e160>
+^^Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+        self.release(force=True)return self._context.lock_file_fd is not None
+     
+   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+     ^^^^^^^^    Exception ignored in: ^<function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+^if self.is_locked:  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+^
+Exception ignored in: ^<function BaseFileLock.__del__ at 0x798cb243e160>
+ ^
+AttributeError: Traceback (most recent call last):
+  'UnixFileLock' object has no attribute '_context'
+      File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+   self.release(force=True)
+ ^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+^^^^    self.release(force=True)
+^^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    ^^^if self.is_locked:^
+^   
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+       if self.is_locked:
+   ^  ^     ^ Exception ignored in: return self._context.lock_file_fd is not None ^<function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+^
+^^^^^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+^ ^ ^^^^^^^^^ ^
+^Exception ignored in:  <function BaseFileLock.__del__ at 0x798cb243e160>^^  ^^
+    File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+ 
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+ Traceback (most recent call last):
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+ ^^^^^^^    ^if self.is_locked:    ^    
+   return self._context.lock_file_fd is not Nonereturn self._context.lock_file_fd is not None
+        self.release(force=True) 
+
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+ ^^^^ ^^  ^^  ^^
+ ^AttributeError : ^'UnixFileLock' object has no attribute '_context'  ^^
+^   ^^        ^^^^^
+^^    ^if self.is_locked:^^^^^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+
+^^ ^ ^^^^^     ^^^
+ return self._context.lock_file_fd is not None^^AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Exception ignored in: 
+   AttributeError: 'UnixFileLock' object has no attribute '_context'
+<function BaseFileLock.__del__ at 0x798cb243e160>     
+     Traceback (most recent call last):
+^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+ ^^^^^^^^^^^^^^^^^^^^
+AttributeError^: 'UnixFileLock' object has no attribute '_context'
+^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None    self.release(force=True)
+
+    File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+             ^if self.is_locked:^
+ ^  ^^^   Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+ ^^^^^^^^^^^
+AttributeError^^    : 'UnixFileLock' object has no attribute '_context'self.release(force=True)
+^^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+
+^^^^    if self.is_locked:
+ ^ ^  
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+   ^^^    
+^^Fetching 21 files:  62%|██████▏   | 13/21 [00:00<00:00, 34.16it/s]^^return self._context.lock_file_fd is not None
+ ^^^^ ^^[A^  
+   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+      ^    ^^^^return self._context.lock_file_fd is not None^
+^ ^^^ ^^^ 
+ AttributeError : 'UnixFileLock' object has no attribute '_context'     
+ ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Fetching 21 files:  90%|█████████ | 19/21 [00:00<00:00, 40.69it/s][AException ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 21 files: 100%|██████████| 21/21 [00:00<00:00, 38.93it/s]
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Fetching 7 files:   0%|          | 0/7 [00:00<?, ?it/s][AException ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+    Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    self.release(force=True)
+      File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+if self.is_locked:
+       ^^^^    ^^if self.is_locked:
+^ ^ ^ ^ ^ ^ ^ ^^
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           return self._context.lock_file_fd is not None 
+       ^ ^ ^ ^ ^ ^ ^ ^^^^^^^^^^^^
+^AttributeError^: ^'UnixFileLock' object has no attribute '_context'^
+^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    if self.is_locked:    if self.is_locked:
+ 
+           ^  ^^^^^    ^^^^^^^^self.release(force=True)^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    if self.is_locked:
+         return self._context.lock_file_fd is not None return self._context.lock_file_fd is not None 
+ 
+                   ^  ^^^ ^^^ ^^^  ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^^^^^^^^^^^^^^^
+AttributeError
+AttributeError: 'UnixFileLock' object has no attribute '_context': 'UnixFileLock' object has no attribute '_context'
+    return self._context.lock_file_fd is not None
+
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Fetching 7 files:  29%|██▊       | 2/7 [00:00<00:00, 13.62it/s][AException ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Fetching 7 files: 100%|██████████| 7/7 [00:00<00:00,  7.13it/s][AFetching 7 files: 100%|██████████| 7/7 [00:00<00:00,  7.42it/s]
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Fetching 7 files:   0%|          | 0/7 [00:00<?, ?it/s][AException ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^Exception ignored in: ^<function BaseFileLock.__del__ at 0x798cb243e160>^^^
+^Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'    Exception ignored in: self.release(force=True)
+
+Exception ignored in:   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+<function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+<function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+      File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+if self.is_locked:
+     self.release(force=True)
+   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+     ^^^^^^        self.release(force=True)
+if self.is_locked:  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+
+   ^^ ^  ^ ^^^^^^^^^^^^^
+^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    if self.is_locked:
+          return self._context.lock_file_fd is not None     
+^return self._context.lock_file_fd is not None ^^
+  ^  ^^  ^^^ ^   ^     ^  ^ ^^^^ ^ ^^ ^^^
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^^^
+^^Fetching 7 files:  29%|██▊       | 2/7 [00:00<00:00, 14.92it/s]^^^[A^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+^^    return self._context.lock_file_fd is not None
+^ ^^ 
+ AttributeError :  'UnixFileLock' object has no attribute '_context' 
+     ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+Fetching 7 files: 100%|██████████| 7/7 [00:00<00:00,  6.98it/s][AFetching 7 files: 100%|██████████| 7/7 [00:00<00:00,  7.30it/s]
+Loading pipeline components...:  83%|████████▎ | 5/6 [00:24<00:07,  7.66s/it]
+Loading checkpoint shards:   0%|          | 0/5 [00:00<?, ?it/s][A
+Loading checkpoint shards:  20%|██        | 1/5 [00:05<00:23,  5.84s/it][A
+Loading checkpoint shards:  40%|████      | 2/5 [00:11<00:17,  5.87s/it][A
+Loading checkpoint shards:  60%|██████    | 3/5 [00:18<00:12,  6.18s/it][A
+Loading checkpoint shards:  80%|████████  | 4/5 [00:26<00:06,  6.84s/it][A
+Loading checkpoint shards: 100%|██████████| 5/5 [00:26<00:00,  4.67s/it][ALoading checkpoint shards: 100%|██████████| 5/5 [00:26<00:00,  5.39s/it]
+Loading pipeline components...: 100%|██████████| 6/6 [00:52<00:00, 14.57s/it]Loading pipeline components...: 100%|██████████| 6/6 [00:52<00:00,  8.73s/it]
+[track1A] LoRA repo lightx2v/Qwen-Image-Edit-2511-Lightning files: ['.gitattributes', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-fp32.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-fp32.safetensors', 'README.md', 'qwen_image_edit_2511_fp8_e4m3fn_scaled.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_8steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_comfyui_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_1.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_10.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_11.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_12.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_13.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_14.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_15.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_16.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_17.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_18.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_19.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_2.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_20.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_21.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_22.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_23.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_24.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_25.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_26.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_27.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_28.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_29.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_3.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_30.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_31.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_32.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_33.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_34.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_35.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_36.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_37.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_38.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_39.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_4.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_40.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_41.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_42.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_43.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_44.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_45.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_46.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_47.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_48.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_49.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_5.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_50.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_51.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_52.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_53.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_54.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_55.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_56.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_57.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_58.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_59.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_6.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_7.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_8.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_9.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/diffusion_pytorch_model.safetensors.index.json', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/non_block.safetensors']
+[track1A] LoRA resolved weight_name=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x798cb243e160>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+[track1A] Lightning LoRA status: loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+[track1A] render params: steps=8 cfg=1.0 lora=loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors imgs=4 res=768x1024 seed=44
+[track1A] PIPE CALL: cfg=1.0 steps=8 imgs=4 res=768x1024
+/usr/local/lib/python3.11/dist-packages/triton/knobs.py:504: UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED for backward compatibility in Triton 3.9. The default will change to DISABLED in Triton 3.10; set TRITON_DEFAULT_FP_FUSION=1 to keep fusion enabled or =0 to adopt the new default early and silence this warning.
+  warn_once(FP_FUSION_DEFAULT_WARNING)
+  0%|          | 0/8 [00:00<?, ?it/s] 12%|█▎        | 1/8 [00:15<01:51, 15.88s/it] 25%|██▌       | 2/8 [00:21<00:57,  9.63s/it] 38%|███▊      | 3/8 [00:26<00:38,  7.63s/it] 50%|█████     | 4/8 [00:31<00:26,  6.70s/it] 62%|██████▎   | 5/8 [00:36<00:18,  6.18s/it] 75%|███████▌  | 6/8 [00:42<00:11,  5.87s/it] 88%|████████▊ | 7/8 [00:47<00:05,  5.67s/it]100%|██████████| 8/8 [00:52<00:00,  5.54s/it]100%|██████████| 8/8 [00:52<00:00,  6.59s/it]
+[track1A] RENDER OUT: sha1=d913734fd2fa shape=(1024, 768, 3)
+/usr/local/lib/python3.11/dist-packages/insightface/utils/face_align.py:23: FutureWarning: `estimate` is deprecated since version 0.26 and will be removed in version 2.2. Please use `SimilarityTransform.from_estimate` class constructor instead.
+  tform.estimate(lmk, dst)
+[2026-12-01 23:38:47 UTC] [a2-worker] Completed job=a3b4c5d6-e7f8-49a0-b123-45678abcdef0 vram={'peak_limit_gb': 21.5, 'current_gb': 1.88, 'peak_observed_gb': 1.88, 'resident_gpu': ['perception'], 'pinned_cpu': [], 'evictions': 2}

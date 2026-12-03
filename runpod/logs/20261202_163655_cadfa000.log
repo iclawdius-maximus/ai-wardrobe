@@ -1,0 +1,1345 @@
+[bootstrap] start 2026-12-02T16:37:00Z run_id=20261202_163655_cadfa000
+NVIDIA GeForce RTX 4090, 24564 MiB, 595.112.07
+Filesystem                Size  Used Avail Use% Mounted on
+overlay                    40G   16M   40G   1% /
+mfs#euro.runpod.net:9421  2.3P  1.7P  571T  76% /workspace
+Python 3.11.10
+[bootstrap] installing python deps
+[bootstrap] pip (torch) starting attempt #1
+Looking in indexes: https://download.pytorch.org/whl/cu124
+Collecting torch==2.6.0
+  Downloading https://download-r2.pytorch.org/whl/cu124/torch-2.6.0%2Bcu124-cp311-cp311-linux_x86_64.whl.metadata (28 kB)
+Collecting torchvision==0.21.0
+  Downloading https://download-r2.pytorch.org/whl/cu124/torchvision-0.21.0%2Bcu124-cp311-cp311-linux_x86_64.whl.metadata (6.1 kB)
+Requirement already satisfied: filelock in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (3.13.1)
+Collecting typing-extensions>=4.10.0 (from torch==2.6.0)
+  Downloading typing_extensions-4.16.0-py3-none-any.whl.metadata (3.3 kB)
+Requirement already satisfied: networkx in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (3.2.1)
+Requirement already satisfied: jinja2 in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (3.1.3)
+Requirement already satisfied: fsspec in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (2024.2.0)
+Collecting nvidia-cuda-nvrtc-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cuda-nvrtc-cu12/nvidia_cuda_nvrtc_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (24.6 MB)
+Collecting nvidia-cuda-runtime-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cuda-runtime-cu12/nvidia_cuda_runtime_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (883 kB)
+Collecting nvidia-cuda-cupti-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cuda-cupti-cu12/nvidia_cuda_cupti_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (13.8 MB)
+Requirement already satisfied: nvidia-cudnn-cu12==9.1.0.70 in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (9.1.0.70)
+Collecting nvidia-cublas-cu12==12.4.5.8 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cublas-cu12/nvidia_cublas_cu12-12.4.5.8-py3-none-manylinux2014_x86_64.whl (363.4 MB)
+Collecting nvidia-cufft-cu12==11.2.1.3 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cufft-cu12/nvidia_cufft_cu12-11.2.1.3-py3-none-manylinux2014_x86_64.whl (211.5 MB)
+Collecting nvidia-curand-cu12==10.3.5.147 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-curand-cu12/nvidia_curand_cu12-10.3.5.147-py3-none-manylinux2014_x86_64.whl (56.3 MB)
+Collecting nvidia-cusolver-cu12==11.6.1.9 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cusolver-cu12/nvidia_cusolver_cu12-11.6.1.9-py3-none-manylinux2014_x86_64.whl (127.9 MB)
+Collecting nvidia-cusparse-cu12==12.3.1.170 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cusparse-cu12/nvidia_cusparse_cu12-12.3.1.170-py3-none-manylinux2014_x86_64.whl (207.5 MB)
+Collecting nvidia-cusparselt-cu12==0.6.2 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cusparselt-cu12/nvidia_cusparselt_cu12-0.6.2-py3-none-manylinux2014_x86_64.whl (150.1 MB)
+Collecting nvidia-nccl-cu12==2.21.5 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-nccl-cu12/nvidia_nccl_cu12-2.21.5-py3-none-manylinux2014_x86_64.whl (188.7 MB)
+Collecting nvidia-nvtx-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-nvtx-cu12/nvidia_nvtx_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (99 kB)
+Collecting nvidia-nvjitlink-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-nvjitlink-cu12/nvidia_nvjitlink_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (21.1 MB)
+Collecting triton==3.2.0 (from torch==2.6.0)
+  Downloading https://download-r2.pytorch.org/whl/triton-3.2.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (1.4 kB)
+Collecting sympy==1.13.1 (from torch==2.6.0)
+  Downloading sympy-1.13.1-py3-none-any.whl.metadata (12 kB)
+Requirement already satisfied: numpy in /usr/local/lib/python3.11/dist-packages (from torchvision==0.21.0) (1.26.3)
+Requirement already satisfied: pillow!=8.3.*,>=5.3.0 in /usr/local/lib/python3.11/dist-packages (from torchvision==0.21.0) (10.2.0)
+Requirement already satisfied: mpmath<1.4,>=1.1.0 in /usr/local/lib/python3.11/dist-packages (from sympy==1.13.1->torch==2.6.0) (1.3.0)
+Requirement already satisfied: MarkupSafe>=2.0 in /usr/local/lib/python3.11/dist-packages (from jinja2->torch==2.6.0) (2.1.5)
+Downloading https://download-r2.pytorch.org/whl/cu124/torch-2.6.0%2Bcu124-cp311-cp311-linux_x86_64.whl (768.5 MB)
+[bootstrap] pip (torch) still running... 20s (bytes=4319, idle=0s)
+Downloading https://download-r2.pytorch.org/whl/cu124/torchvision-0.21.0%2Bcu124-cp311-cp311-linux_x86_64.whl (7.3 MB)
+Downloading sympy-1.13.1-py3-none-any.whl (6.2 MB)
+Downloading https://download-r2.pytorch.org/whl/triton-3.2.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (166.7 MB)
+Downloading typing_extensions-4.16.0-py3-none-any.whl (45 kB)
+Installing collected packages: triton, nvidia-cusparselt-cu12, typing-extensions, sympy, nvidia-nvtx-cu12, nvidia-nvjitlink-cu12, nvidia-nccl-cu12, nvidia-curand-cu12, nvidia-cufft-cu12, nvidia-cuda-runtime-cu12, nvidia-cuda-nvrtc-cu12, nvidia-cuda-cupti-cu12, nvidia-cublas-cu12, nvidia-cusparse-cu12, nvidia-cusolver-cu12, torch, torchvision
+  Attempting uninstall: triton
+    Found existing installation: triton 3.0.0
+    Uninstalling triton-3.0.0:
+      Successfully uninstalled triton-3.0.0
+  Attempting uninstall: typing-extensions
+    Found existing installation: typing_extensions 4.9.0
+    Uninstalling typing_extensions-4.9.0:
+      Successfully uninstalled typing_extensions-4.9.0
+  Attempting uninstall: sympy
+    Found existing installation: sympy 1.12
+    Uninstalling sympy-1.12:
+      Successfully uninstalled sympy-1.12
+  Attempting uninstall: nvidia-nvtx-cu12
+    Found existing installation: nvidia-nvtx-cu12 12.4.99
+    Uninstalling nvidia-nvtx-cu12-12.4.99:
+      Successfully uninstalled nvidia-nvtx-cu12-12.4.99
+  Attempting uninstall: nvidia-nvjitlink-cu12
+    Found existing installation: nvidia-nvjitlink-cu12 12.4.99
+    Uninstalling nvidia-nvjitlink-cu12-12.4.99:
+      Successfully uninstalled nvidia-nvjitlink-cu12-12.4.99
+  Attempting uninstall: nvidia-nccl-cu12
+    Found existing installation: nvidia-nccl-cu12 2.20.5
+    Uninstalling nvidia-nccl-cu12-2.20.5:
+      Successfully uninstalled nvidia-nccl-cu12-2.20.5
+  Attempting uninstall: nvidia-curand-cu12
+    Found existing installation: nvidia-curand-cu12 10.3.5.119
+    Uninstalling nvidia-curand-cu12-10.3.5.119:
+      Successfully uninstalled nvidia-curand-cu12-10.3.5.119
+  Attempting uninstall: nvidia-cufft-cu12
+    Found existing installation: nvidia-cufft-cu12 11.2.0.44
+    Uninstalling nvidia-cufft-cu12-11.2.0.44:
+      Successfully uninstalled nvidia-cufft-cu12-11.2.0.44
+  Attempting uninstall: nvidia-cuda-runtime-cu12
+    Found existing installation: nvidia-cuda-runtime-cu12 12.4.99
+    Uninstalling nvidia-cuda-runtime-cu12-12.4.99:
+      Successfully uninstalled nvidia-cuda-runtime-cu12-12.4.99
+  Attempting uninstall: nvidia-cuda-nvrtc-cu12
+    Found existing installation: nvidia-cuda-nvrtc-cu12 12.4.99
+    Uninstalling nvidia-cuda-nvrtc-cu12-12.4.99:
+      Successfully uninstalled nvidia-cuda-nvrtc-cu12-12.4.99
+  Attempting uninstall: nvidia-cuda-cupti-cu12
+    Found existing installation: nvidia-cuda-cupti-cu12 12.4.99
+    Uninstalling nvidia-cuda-cupti-cu12-12.4.99:
+      Successfully uninstalled nvidia-cuda-cupti-cu12-12.4.99
+  Attempting uninstall: nvidia-cublas-cu12
+    Found existing installation: nvidia-cublas-cu12 12.4.2.65
+    Uninstalling nvidia-cublas-cu12-12.4.2.65:
+      Successfully uninstalled nvidia-cublas-cu12-12.4.2.65
+  Attempting uninstall: nvidia-cusparse-cu12
+    Found existing installation: nvidia-cusparse-cu12 12.3.0.142
+    Uninstalling nvidia-cusparse-cu12-12.3.0.142:
+      Successfully uninstalled nvidia-cusparse-cu12-12.3.0.142
+  Attempting uninstall: nvidia-cusolver-cu12
+    Found existing installation: nvidia-cusolver-cu12 11.6.0.99
+    Uninstalling nvidia-cusolver-cu12-11.6.0.99:
+      Successfully uninstalled nvidia-cusolver-cu12-11.6.0.99
+  Attempting uninstall: torch
+    Found existing installation: torch 2.4.1+cu124
+    Uninstalling torch-2.4.1+cu124:
+[bootstrap] pip (torch) still running... 40s (bytes=8000, idle=0s)
+      Successfully uninstalled torch-2.4.1+cu124
+  Attempting uninstall: torchvision
+    Found existing installation: torchvision 0.19.1+cu124
+    Uninstalling torchvision-0.19.1+cu124:
+      Successfully uninstalled torchvision-0.19.1+cu124
+Successfully installed nvidia-cublas-cu12-12.4.5.8 nvidia-cuda-cupti-cu12-12.4.127 nvidia-cuda-nvrtc-cu12-12.4.127 nvidia-cuda-runtime-cu12-12.4.127 nvidia-cufft-cu12-11.2.1.3 nvidia-curand-cu12-10.3.5.147 nvidia-cusolver-cu12-11.6.1.9 nvidia-cusparse-cu12-12.3.1.170 nvidia-cusparselt-cu12-0.6.2 nvidia-nccl-cu12-2.21.5 nvidia-nvjitlink-cu12-12.4.127 nvidia-nvtx-cu12-12.4.127 sympy-1.13.1 torch-2.6.0+cu124 torchvision-0.21.0+cu124 triton-3.2.0 typing-extensions-4.16.0
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+[bootstrap] pip (torch) still running... 60s (bytes=9077, idle=0s)
+[bootstrap] pip (torch) completed OK in 60s
+[bootstrap] pip (deps) starting attempt #1
+Collecting kornia<0.8,>=0.7.3
+  Downloading kornia-0.7.4-py2.py3-none-any.whl.metadata (18 kB)
+Collecting jinja2>=3.1.6
+  Downloading jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+Collecting bitsandbytes>=0.46.1
+  Downloading bitsandbytes-0.50.2-py3-none-manylinux_2_24_x86_64.whl.metadata (10 kB)
+Collecting diffusers>=0.43.0
+  Downloading diffusers-0.43.0-py3-none-any.whl.metadata (20 kB)
+Collecting transformers<6,>=5.0
+  Downloading transformers-5.25.0-py3-none-any.whl.metadata (27 kB)
+Collecting accelerate>=1.2.0
+  Downloading accelerate-1.16.0-py3-none-any.whl.metadata (19 kB)
+Collecting peft>=0.14.0
+  Downloading peft-0.22.0-py3-none-any.whl.metadata (15 kB)
+Collecting safetensors>=0.4.5
+  Downloading safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (4.2 kB)
+Collecting einops>=0.8.0
+  Downloading einops-0.8.2-py3-none-any.whl.metadata (13 kB)
+Collecting timm>=1.0.9
+  Downloading timm-1.0.31-py3-none-any.whl.metadata (42 kB)
+Collecting scipy>=1.11.0
+  Downloading scipy-1.17.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (62 kB)
+Requirement already satisfied: pillow>=10.0.0 in /usr/local/lib/python3.11/dist-packages (10.2.0)
+Requirement already satisfied: requests>=2.31.0 in /usr/local/lib/python3.11/dist-packages (2.32.3)
+Collecting huggingface-hub>=1.0
+  Downloading huggingface_hub-2.5.0-py3-none-any.whl.metadata (16 kB)
+Collecting hf_transfer
+  Downloading hf_transfer-0.1.9-cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (1.7 kB)
+Collecting sentencepiece
+  Downloading sentencepiece-0.2.3-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (34 kB)
+Collecting protobuf
+  Downloading protobuf-7.36.2-cp310-abi3-manylinux2014_x86_64.whl.metadata (595 bytes)
+Collecting onnxruntime-gpu>=1.19.0
+  Downloading onnxruntime_gpu-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl.metadata (6.2 kB)
+Collecting insightface>=0.7.3
+  Downloading insightface-2.1-py3-none-any.whl.metadata (14 kB)
+Collecting rtmlib>=0.0.12
+  Downloading rtmlib-0.0.16-py3-none-any.whl.metadata (31 kB)
+Collecting opencv-python-headless
+  Downloading opencv_python_headless-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl.metadata (20 kB)
+Collecting pytz
+  Downloading pytz-2026.6-py2.py3-none-any.whl.metadata (22 kB)
+Collecting kornia-rs>=0.1.0 (from kornia<0.8,>=0.7.3)
+  Downloading kornia_rs-0.2.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (19 kB)
+Requirement already satisfied: packaging in /usr/local/lib/python3.11/dist-packages (from kornia<0.8,>=0.7.3) (24.1)
+Requirement already satisfied: torch>=1.9.1 in /usr/local/lib/python3.11/dist-packages (from kornia<0.8,>=0.7.3) (2.6.0+cu124)
+Requirement already satisfied: MarkupSafe>=2.0 in /usr/local/lib/python3.11/dist-packages (from jinja2>=3.1.6) (2.1.5)
+Requirement already satisfied: numpy>=1.17 in /usr/local/lib/python3.11/dist-packages (from bitsandbytes>=0.46.1) (1.26.3)
+Requirement already satisfied: importlib_metadata in /usr/lib/python3/dist-packages (from diffusers>=0.43.0) (4.6.4)
+Requirement already satisfied: filelock in /usr/local/lib/python3.11/dist-packages (from diffusers>=0.43.0) (3.13.1)
+Collecting regex!=2019.12.17 (from diffusers>=0.43.0)
+  Downloading regex-2026.11.30-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (40 kB)
+Requirement already satisfied: pyyaml>=5.1 in /usr/local/lib/python3.11/dist-packages (from transformers<6,>=5.0) (6.0.2)
+Collecting tokenizers<0.24.0,>=0.23.1 (from transformers<6,>=5.0)
+  Downloading tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (9.8 kB)
+Collecting typer (from transformers<6,>=5.0)
+  Downloading typer-0.29.3-py3-none-any.whl.metadata (16 kB)
+Collecting tqdm>=4.60 (from transformers<6,>=5.0)
+  Downloading tqdm-4.70.1-py3-none-any.whl.metadata (57 kB)
+Collecting kernels<0.20,>=0.19.1 (from transformers<6,>=5.0)
+  Downloading kernels-0.19.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (3.2 kB)
+Requirement already satisfied: psutil in /usr/local/lib/python3.11/dist-packages (from accelerate>=1.2.0) (6.0.0)
+Requirement already satisfied: torchvision in /usr/local/lib/python3.11/dist-packages (from timm>=1.0.9) (0.21.0+cu124)
+Collecting numpy>=1.17 (from bitsandbytes>=0.46.1)
+  Downloading numpy-2.4.6-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (6.6 kB)
+Requirement already satisfied: charset-normalizer<4,>=2 in /usr/local/lib/python3.11/dist-packages (from requests>=2.31.0) (3.3.2)
+Requirement already satisfied: idna<4,>=2.5 in /usr/local/lib/python3.11/dist-packages (from requests>=2.31.0) (3.10)
+Requirement already satisfied: urllib3<3,>=1.21.1 in /usr/local/lib/python3.11/dist-packages (from requests>=2.31.0) (2.2.3)
+Requirement already satisfied: certifi>=2017.4.17 in /usr/local/lib/python3.11/dist-packages (from requests>=2.31.0) (2024.8.30)
+Collecting click<9.0.0,>=8.4.2 (from huggingface-hub>=1.0)
+  Downloading click-8.5.1-py3-none-any.whl.metadata (2.6 kB)
+Requirement already satisfied: fsspec>=2023.5.0 in /usr/local/lib/python3.11/dist-packages (from huggingface-hub>=1.0) (2024.2.0)
+Collecting hf-xet<2.0.0,>=1.6.0 (from huggingface-hub>=1.0)
+  Downloading hf_xet-1.8.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (4.9 kB)
+Collecting httpx2<3,>=2.0.0 (from huggingface-hub>=1.0)
+  Downloading httpx2-2.17.0-py3-none-any.whl.metadata (12 kB)
+Requirement already satisfied: typing-extensions>=4.1.0 in /usr/local/lib/python3.11/dist-packages (from huggingface-hub>=1.0) (4.16.0)
+Collecting flatbuffers (from onnxruntime-gpu>=1.19.0)
+  Downloading flatbuffers-25.12.19-py2.py3-none-any.whl.metadata (1.0 kB)
+Collecting onnx>=1.13 (from insightface>=0.7.3)
+  Downloading onnx-1.23.2-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (8.7 kB)
+Collecting onnxruntime (from insightface>=0.7.3)
+  Downloading onnxruntime-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl.metadata (5.8 kB)
+Collecting opencv-python (from insightface>=0.7.3)
+  Downloading opencv_python-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl.metadata (20 kB)
+Collecting scikit-image (from insightface>=0.7.3)
+  Downloading scikit_image-0.26.0-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl.metadata (15 kB)
+Collecting opencv-contrib-python (from rtmlib>=0.0.12)
+  Downloading opencv_contrib_python-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl.metadata (20 kB)
+Collecting anyio>=4.10 (from httpx2<3,>=2.0.0->huggingface-hub>=1.0)
+  Downloading anyio-4.16.0-py3-none-any.whl.metadata (4.7 kB)
+Collecting httpcore2==2.17.0 (from httpx2<3,>=2.0.0->huggingface-hub>=1.0)
+  Downloading httpcore2-2.17.0-py3-none-any.whl.metadata (29 kB)
+Collecting idna<4,>=2.5 (from requests>=2.31.0)
+  Downloading idna-3.20-py3-none-any.whl.metadata (7.2 kB)
+Collecting truststore>=0.10 (from httpx2<3,>=2.0.0->huggingface-hub>=1.0)
+  Downloading truststore-0.10.5-py3-none-any.whl.metadata (4.5 kB)
+Collecting h11>=0.16 (from httpcore2==2.17.0->httpx2<3,>=2.0.0->huggingface-hub>=1.0)
+  Downloading h11-0.16.0-py3-none-any.whl.metadata (8.3 kB)
+Collecting tomlkit>=0.13.3 (from kernels<0.20,>=0.19.1->transformers<6,>=5.0)
+  Downloading tomlkit-0.15.3-py3-none-any.whl.metadata (3.4 kB)
+Collecting ml_dtypes>=0.5.4 (from onnx>=1.13->insightface>=0.7.3)
+  Downloading ml_dtypes-0.7.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (11 kB)
+Requirement already satisfied: networkx in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (3.2.1)
+Requirement already satisfied: nvidia-cuda-nvrtc-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: nvidia-cuda-runtime-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: nvidia-cuda-cupti-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: nvidia-cudnn-cu12==9.1.0.70 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (9.1.0.70)
+Requirement already satisfied: nvidia-cublas-cu12==12.4.5.8 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.5.8)
+Requirement already satisfied: nvidia-cufft-cu12==11.2.1.3 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (11.2.1.3)
+Requirement already satisfied: nvidia-curand-cu12==10.3.5.147 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (10.3.5.147)
+Requirement already satisfied: nvidia-cusolver-cu12==11.6.1.9 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (11.6.1.9)
+Requirement already satisfied: nvidia-cusparse-cu12==12.3.1.170 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.3.1.170)
+Requirement already satisfied: nvidia-cusparselt-cu12==0.6.2 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (0.6.2)
+Requirement already satisfied: nvidia-nccl-cu12==2.21.5 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (2.21.5)
+Requirement already satisfied: nvidia-nvtx-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: nvidia-nvjitlink-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: triton==3.2.0 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (3.2.0)
+Requirement already satisfied: sympy==1.13.1 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (1.13.1)
+Requirement already satisfied: mpmath<1.4,>=1.1.0 in /usr/local/lib/python3.11/dist-packages (from sympy==1.13.1->torch>=1.9.1->kornia<0.8,>=0.7.3) (1.3.0)
+Collecting imageio!=2.35.0,>=2.33 (from scikit-image->insightface>=0.7.3)
+  Downloading imageio-2.38.2-py3-none-any.whl.metadata (9.7 kB)
+Collecting tifffile>=2022.8.12 (from scikit-image->insightface>=0.7.3)
+  Downloading tifffile-2026.3.3-py3-none-any.whl.metadata (31 kB)
+Collecting lazy-loader>=0.4 (from scikit-image->insightface>=0.7.3)
+  Downloading lazy_loader-0.6-py3-none-any.whl.metadata (6.0 kB)
+Collecting pydantic>=2.5.3 (from typer->transformers<6,>=5.0)
+  Downloading pydantic-2.14.4-py3-none-any.whl.metadata (143 kB)
+Collecting shellingham>=1.3.0 (from typer->transformers<6,>=5.0)
+  Downloading shellingham-1.5.4-py2.py3-none-any.whl.metadata (3.5 kB)
+Collecting rich>=13.8.0 (from typer->transformers<6,>=5.0)
+  Downloading rich-15.0.0-py3-none-any.whl.metadata (18 kB)
+Collecting annotated-doc>=0.0.2 (from typer->transformers<6,>=5.0)
+  Downloading annotated_doc-0.0.7-py3-none-any.whl.metadata (6.4 kB)
+Collecting annotated-types>=0.6.0 (from pydantic>=2.5.3->typer->transformers<6,>=5.0)
+  Downloading annotated_types-0.8.0-py3-none-any.whl.metadata (15 kB)
+Collecting pydantic-core==2.50.5 (from pydantic>=2.5.3->typer->transformers<6,>=5.0)
+  Downloading pydantic_core-2.50.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (6.6 kB)
+Collecting typing-inspection>=0.4.4 (from pydantic>=2.5.3->typer->transformers<6,>=5.0)
+  Downloading typing_inspection-0.4.5-py3-none-any.whl.metadata (2.6 kB)
+Collecting markdown-it-py>=2.2.0 (from rich>=13.8.0->typer->transformers<6,>=5.0)
+  Downloading markdown_it_py-4.3.0-py3-none-any.whl.metadata (7.9 kB)
+Requirement already satisfied: pygments<3.0.0,>=2.13.0 in /usr/local/lib/python3.11/dist-packages (from rich>=13.8.0->typer->transformers<6,>=5.0) (2.18.0)
+Collecting mdurl~=0.1 (from markdown-it-py>=2.2.0->rich>=13.8.0->typer->transformers<6,>=5.0)
+  Downloading mdurl-0.1.2-py3-none-any.whl.metadata (1.6 kB)
+Downloading kornia-0.7.4-py2.py3-none-any.whl (899 kB)
+Downloading jinja2-3.1.6-py3-none-any.whl (134 kB)
+Downloading bitsandbytes-0.50.2-py3-none-manylinux_2_24_x86_64.whl (43.1 MB)
+Downloading diffusers-0.43.0-py3-none-any.whl (6.5 MB)
+Downloading transformers-5.25.0-py3-none-any.whl (13.8 MB)
+Downloading accelerate-1.16.0-py3-none-any.whl (389 kB)
+Downloading peft-0.22.0-py3-none-any.whl (886 kB)
+Downloading safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (516 kB)
+Downloading einops-0.8.2-py3-none-any.whl (65 kB)
+Downloading timm-1.0.31-py3-none-any.whl (2.8 MB)
+[bootstrap] pip (deps) still running... 20s (bytes=12540, idle=0s)
+Downloading scipy-1.17.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (35.3 MB)
+Downloading huggingface_hub-2.5.0-py3-none-any.whl (863 kB)
+Downloading hf_transfer-0.1.9-cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (3.6 MB)
+Downloading sentencepiece-0.2.3-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (1.7 MB)
+Downloading protobuf-7.36.2-cp310-abi3-manylinux2014_x86_64.whl (343 kB)
+Downloading onnxruntime_gpu-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl (251.4 MB)
+Downloading insightface-2.1-py3-none-any.whl (1.2 MB)
+Downloading rtmlib-0.0.16-py3-none-any.whl (69 kB)
+Downloading opencv_python_headless-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl (63.7 MB)
+Downloading pytz-2026.6-py2.py3-none-any.whl (506 kB)
+Downloading click-8.5.1-py3-none-any.whl (126 kB)
+Downloading hf_xet-1.8.0-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (4.3 MB)
+Downloading httpx2-2.17.0-py3-none-any.whl (100 kB)
+Downloading httpcore2-2.17.0-py3-none-any.whl (86 kB)
+Downloading idna-3.20-py3-none-any.whl (69 kB)
+Downloading kernels-0.19.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (2.7 MB)
+Downloading kornia_rs-0.2.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (5.3 MB)
+Downloading numpy-2.4.6-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (16.9 MB)
+Downloading onnx-1.23.2-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (8.9 MB)
+Downloading regex-2026.11.30-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (813 kB)
+Downloading tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (3.4 MB)
+Downloading tqdm-4.70.1-py3-none-any.whl (80 kB)
+Downloading flatbuffers-25.12.19-py2.py3-none-any.whl (26 kB)
+Downloading onnxruntime-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl (27.8 MB)
+Downloading opencv_contrib_python-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl (89.0 MB)
+Downloading opencv_python-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl (79.2 MB)
+Downloading scikit_image-0.26.0-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl (13.7 MB)
+Downloading typer-0.29.3-py3-none-any.whl (121 kB)
+Downloading annotated_doc-0.0.7-py3-none-any.whl (5.3 kB)
+Downloading anyio-4.16.0-py3-none-any.whl (134 kB)
+Downloading imageio-2.38.2-py3-none-any.whl (328 kB)
+Downloading lazy_loader-0.6-py3-none-any.whl (8.8 kB)
+Downloading ml_dtypes-0.7.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (467 kB)
+Downloading pydantic-2.14.4-py3-none-any.whl (494 kB)
+Downloading pydantic_core-2.50.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (2.3 MB)
+Downloading rich-15.0.0-py3-none-any.whl (310 kB)
+Downloading shellingham-1.5.4-py2.py3-none-any.whl (9.8 kB)
+Downloading tifffile-2026.3.3-py3-none-any.whl (243 kB)
+Downloading tomlkit-0.15.3-py3-none-any.whl (55 kB)
+Downloading truststore-0.10.5-py3-none-any.whl (19 kB)
+Downloading annotated_types-0.8.0-py3-none-any.whl (13 kB)
+Downloading h11-0.16.0-py3-none-any.whl (37 kB)
+Downloading markdown_it_py-4.3.0-py3-none-any.whl (96 kB)
+Downloading typing_inspection-0.4.5-py3-none-any.whl (14 kB)
+Downloading mdurl-0.1.2-py3-none-any.whl (10.0 kB)
+Installing collected packages: pytz, flatbuffers, typing-inspection, truststore, tqdm, tomlkit, shellingham, sentencepiece, safetensors, regex, pydantic-core, protobuf, numpy, mdurl, lazy-loader, kornia-rs, jinja2, idna, hf-xet, hf_transfer, h11, einops, click, annotated-types, annotated-doc, tifffile, scipy, pydantic, opencv-python-headless, opencv-python, opencv-contrib-python, onnxruntime-gpu, onnxruntime, ml_dtypes, markdown-it-py, imageio, httpcore2, anyio, scikit-image, rtmlib, rich, onnx, httpx2, typer, kornia, insightface, huggingface-hub, bitsandbytes, tokenizers, timm, kernels, diffusers, accelerate, transformers, peft
+  Attempting uninstall: numpy
+    Found existing installation: numpy 1.26.3
+    Uninstalling numpy-1.26.3:
+      Successfully uninstalled numpy-1.26.3
+  Attempting uninstall: jinja2
+    Found existing installation: Jinja2 3.1.3
+    Uninstalling Jinja2-3.1.3:
+      Successfully uninstalled Jinja2-3.1.3
+  Attempting uninstall: idna
+    Found existing installation: idna 3.10
+    Uninstalling idna-3.10:
+      Successfully uninstalled idna-3.10
+  Attempting uninstall: h11
+    Found existing installation: h11 0.14.0
+    Uninstalling h11-0.14.0:
+      Successfully uninstalled h11-0.14.0
+[bootstrap] pip (deps) still running... 40s (bytes=16941, idle=0s)
+  Attempting uninstall: anyio
+    Found existing installation: anyio 4.6.0
+    Uninstalling anyio-4.6.0:
+      Successfully uninstalled anyio-4.6.0
+ERROR: pip's dependency resolver does not currently take into account all the packages that are installed. This behaviour is the source of the following dependency conflicts.
+httpcore 1.0.5 requires h11<0.15,>=0.13, but you have h11 0.16.0 which is incompatible.
+Successfully installed accelerate-1.16.0 annotated-doc-0.0.7 annotated-types-0.8.0 anyio-4.16.0 bitsandbytes-0.50.2 click-8.5.1 diffusers-0.43.0 einops-0.8.2 flatbuffers-25.12.19 h11-0.16.0 hf-xet-1.8.0 hf_transfer-0.1.9 httpcore2-2.17.0 httpx2-2.17.0 huggingface-hub-2.5.0 idna-3.20 imageio-2.38.2 insightface-2.1 jinja2-3.1.6 kernels-0.19.1 kornia-0.7.4 kornia-rs-0.2.0 lazy-loader-0.6 markdown-it-py-4.3.0 mdurl-0.1.2 ml_dtypes-0.7.0 numpy-2.4.6 onnx-1.23.2 onnxruntime-1.32.0 onnxruntime-gpu-1.32.0 opencv-contrib-python-5.1.0.95 opencv-python-5.1.0.95 opencv-python-headless-5.1.0.95 peft-0.22.0 protobuf-7.36.2 pydantic-2.14.4 pydantic-core-2.50.5 pytz-2026.6 regex-2026.11.30 rich-15.0.0 rtmlib-0.0.16 safetensors-0.8.0 scikit-image-0.26.0 scipy-1.17.1 sentencepiece-0.2.3 shellingham-1.5.4 tifffile-2026.3.3 timm-1.0.31 tokenizers-0.23.3 tomlkit-0.15.3 tqdm-4.70.1 transformers-5.25.0 truststore-0.10.5 typer-0.29.3 typing-inspection-0.4.5
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: python3 -m pip install --upgrade pip
+[bootstrap] pip (deps) still running... 60s (bytes=18783, idle=0s)
+[bootstrap] pip (deps) completed OK in 60s
+[bootstrap] verifying runtime imports and CUDA
+[bootstrap] import OK: torch=2.6.0+cu124
+/usr/local/lib/python3.11/dist-packages/huggingface_hub/constants.py:302: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+  warnings.warn(
+[bootstrap] import OK: diffusers=0.43.0
+[bootstrap] import OK: transformers=5.25.0
+[bootstrap] import OK: accelerate=1.16.0
+[bootstrap] import OK: bitsandbytes=0.50.2
+[bootstrap] import OK: peft=0.22.0
+[bootstrap] import OK: timm=1.0.31
+[bootstrap] import OK: einops=0.8.2
+[bootstrap] import OK: kornia=0.7.4
+[bootstrap] import OK: scipy=1.17.1
+[bootstrap] import OK: onnxruntime=1.32.0
+[bootstrap] import OK: insightface=2.1
+[bootstrap] import OK: rtmlib=ok
+[bootstrap] import OK: cv2=5.1.0
+[bootstrap] import OK: requests=2.32.3
+[bootstrap] H9 OVERRIDE MODE: diffusers=0.43.0 transformers=5.25.0
+[bootstrap] QwenImageEditPlusPipeline OK
+[bootstrap] QwenImageEditPlusPipeline.__call__ signature: (self, image: PIL.Image.Image | numpy.ndarray | torch.Tensor | list[PIL.Image.Image] | list[numpy.ndarray] | list[torch.Tensor] | None = None, prompt: str | list[str] = None, negative_prompt: str | list[str] = None, true_cfg_scale: float = 4.0, height: int | None = None, width: int | None = None, num_inference_steps: int = 50, sigmas: list[float] | None = None, guidance_scale: float | None = None, num_images_per_prompt: int = 1, generator: torch._C.Generator | list[torch._C.Generator] | None = None, latents: torch.Tensor | None = None, prompt_embeds: torch.Tensor | None = None, prompt_embeds_mask: torch.Tensor | None = None, negative_prompt_embeds: torch.Tensor | None = None, negative_prompt_embeds_mask: torch.Tensor | None = None, output_type: str | None = 'pil', return_dict: bool = True, attention_kwargs: dict[str, typing.Any] | None = None, callback_on_step_end: Optional[Callable[[int, int], NoneType]] = None, callback_on_step_end_tensor_inputs: list[str] = ['latents'], max_sequence_length: int = 512) -> diffusers.pipelines.qwenimage.pipeline_output.QwenImagePipelineOutput | tuple
+[bootstrap] CUDA OK: NVIDIA GeForce RTX 4090 (25.3 GB)
+[bootstrap] pre-fetching pose checkpoints via aria2c (multi-connection)
+-rw-rw-rw- 1 root root 228708578 Nov 22  2023 end2end.onnx
+-rw-rw-rw- 1 root root     45024 Nov 22  2023 output_onnxruntime.jpg
+[bootstrap] checkpoint pre-fetch done
+[bootstrap] fetching bundle: https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v30.zip
+[bootstrap] bundle content-verified
+[bootstrap] starting worker (render job claims from Supabase queue)
+[2026-12-02 16:39:54 UTC] [a2-worker] BUNDLE v30 worker ready (active_pollidle_poll=10.0s, vram_cap=21.5GB, synthetic=False).
+[2026-12-02 16:39:55 UTC] [a2-worker] Processing job=cadfa000-0000-4000-8000-0000000030a1 type=outfit_render engine=track1_qwen
+/usr/local/lib/python3.11/dist-packages/huggingface_hub/constants.py:302: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+  warnings.warn(
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+[transformers] A new version of the following files was downloaded from https://huggingface.co/ZhengPeng7/BiRefNet:
+- BiRefNet_config.py
+. Make sure to double-check they do not contain any added malicious code. To avoid downloading new versions of the code file, you can pin a revision.
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+[transformers] A new version of the following files was downloaded from https://huggingface.co/ZhengPeng7/BiRefNet:
+- birefnet.py
+. Make sure to double-check they do not contain any added malicious code. To avoid downloading new versions of the code file, you can pin a revision.
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/ZhengPeng7/BiRefNet/resolve/e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/model.safetensors "HTTP/1.1 302 Found"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/ZhengPeng7/BiRefNet/xet-read-token/e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Loading weights:   0%|          | 0/754 [00:00<?, ?it/s]Loading weights: 100%|██████████| 754/754 [00:00<00:00, 14387.91it/s]
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/mattmdjaga/segformer_b2_clothes "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/mattmdjaga/segformer_b2_clothes/resolve/584abc1e1d260e23c0fc627c5217a09b2b461046/processor_config.json "HTTP/1.1 404 Not Found"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/mattmdjaga/segformer_b2_clothes/resolve/584abc1e1d260e23c0fc627c5217a09b2b461046/preprocessor_config.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/mattmdjaga/segformer_b2_clothes/584abc1e1d260e23c0fc627c5217a09b2b461046/preprocessor_config.json?%2Fmattmdjaga%2Fsegformer_b2_clothes%2Fresolve%2F584abc1e1d260e23c0fc627c5217a09b2b461046%2Fpreprocessor_config.json=&etag=%22d230721d08201d422c6e3d11994083b55e7e66ca%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/mattmdjaga/segformer_b2_clothes/584abc1e1d260e23c0fc627c5217a09b2b461046/preprocessor_config.json?%2Fmattmdjaga%2Fsegformer_b2_clothes%2Fresolve%2F584abc1e1d260e23c0fc627c5217a09b2b461046%2Fpreprocessor_config.json=&etag=%22d230721d08201d422c6e3d11994083b55e7e66ca%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/mattmdjaga/segformer_b2_clothes/revision/main "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/mattmdjaga/segformer_b2_clothes/resolve/584abc1e1d260e23c0fc627c5217a09b2b461046/adapter_config.json "HTTP/1.1 404 Not Found"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/mattmdjaga/segformer_b2_clothes/resolve/584abc1e1d260e23c0fc627c5217a09b2b461046/config.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/mattmdjaga/segformer_b2_clothes/584abc1e1d260e23c0fc627c5217a09b2b461046/config.json?%2Fmattmdjaga%2Fsegformer_b2_clothes%2Fresolve%2F584abc1e1d260e23c0fc627c5217a09b2b461046%2Fconfig.json=&etag=%227bf506a3672235c681b35e124ef9333ca6f5e8b2%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/mattmdjaga/segformer_b2_clothes/584abc1e1d260e23c0fc627c5217a09b2b461046/config.json?%2Fmattmdjaga%2Fsegformer_b2_clothes%2Fresolve%2F584abc1e1d260e23c0fc627c5217a09b2b461046%2Fconfig.json=&etag=%227bf506a3672235c681b35e124ef9333ca6f5e8b2%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/mattmdjaga/segformer_b2_clothes/resolve/584abc1e1d260e23c0fc627c5217a09b2b461046/model.safetensors "HTTP/1.1 302 Found"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/mattmdjaga/segformer_b2_clothes/xet-read-token/584abc1e1d260e23c0fc627c5217a09b2b461046 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Loading weights:   0%|          | 0/380 [00:00<?, ?it/s]Loading weights: 100%|██████████| 380/380 [00:00<00:00, 17434.78it/s]
+/usr/local/lib/python3.11/dist-packages/onnxruntime/capi/onnxruntime_inference_collection.py:197: UserWarning: Specified provider 'CUDAExecutionProvider' is not in available provider names.Available providers: 'AzureExecutionProvider, CPUExecutionProvider'
+  warnings.warn(
+load /workspace/a2-cache/torch/hub/checkpoints/yolox_m_8xb8-300e_humanart-c2c7a14a.onnx with onnxruntime backend
+[0;93m2026-12-02 16:40:12.160032925 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1701'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-02 16:40:12.160055998 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1706'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-02 16:40:12.160065305 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1709'. It is not used by any node and should be removed from the model.[m
+load /workspace/a2-cache/torch/hub/checkpoints/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx with onnxruntime backend
+/usr/local/lib/python3.11/dist-packages/insightface/utils/face_align.py:23: FutureWarning: `estimate` is deprecated since version 0.26 and will be removed in version 2.2. Please use `SimilarityTransform.from_estimate` class constructor instead.
+  tform.estimate(lmk, dst)
+[track1A] FIT_MODE=keyed derived 3 layer delta(s): g5_jeans=Fitted(1.6cm) ; g4_graphic_tee=Fitted(1.0cm) ; g6_open_jacket=Relaxed(12.0cm)
+[track1A] PROMPT: Photorealistic full-body studio photograph of the exact same person from image 1, preserving face, hair, hands, body proportions, pose, and studio background verbatim. Wearing bottom from reference image 2 (size 32x30) (Fitted, +1.6 cm ease) [bottom waist 81.3cm vs body 79.7cm (+1.6cm ease), inseam 76.2cm vs leg 66.0cm — close fitted waist and thigh silhouette matching natural leg width, not oversized]. Wearing inner top from reference image 3 (size M) (Fitted, +1.0 cm ease) [tee/top shoulder-width 46.0cm vs body 45.5cm (+0.5cm ease), chest 102.0cm vs 101.0cm (+1.0cm ease) — close-fitting cut hugging torso contours, garment sits close], worn untucked naturally over the trouser waistband, preserving exact graphic prints and fabric texture. Wearing outerwear from reference image 4 (size M) (Relaxed, +12.0 cm ease) [jacket/outerwear shoulder-width 48.0cm vs body 45.9cm (+2.1cm ease), chest 114.0cm vs 102.0cm (+12.0cm ease) — relaxed fit through chest and shoulders over inner tee without bulky oversizing], worn completely open down the front revealing the center 36% of the inner top and waistband with realistic lapel cast shadows, with full-length sleeves reaching the wrist bone. Keep garments accurately scaled to the person's true shoulder, torso, and leg dimensions without oversizing garments or shrinking underlying body limbs. Consistent soft studio lighting, realistic inter-garment contact shadows, crisp seams, zero anatomical distortion.
+[track1A] TASK B: garment refs calibrated to avatar keypoints (ease=0.08, clamp=[0.85,1.15])
+[track1A] REF_SCALE=calibrated slot=bottom garm_lb_px=307.5 body_anchor_px=170.3 ease=0.08 raw_ratio=0.598 cal_factor=0.850
+[track1A] REF_SCALE=calibrated slot=inner_top garm_lb_px=677.6 body_anchor_px=218.1 ease=0.08 raw_ratio=0.348 cal_factor=0.850
+[track1A] REF_SCALE=calibrated slot=outerwear garm_lb_px=624.4 body_anchor_px=218.1 ease=0.08 raw_ratio=0.377 cal_factor=0.850
+[track1A] GPU bf16-capable: True -> weight dtype torch.bfloat16
+/usr/local/lib/python3.11/dist-packages/diffusers/utils/deprecation_utils.py:23: FutureWarning: `torch_dtype` is deprecated and will be removed in version 1.0.0. Please use `dtype` instead.
+  deprecate("torch_dtype", "1.0.0", _TORCH_DTYPE_DEPRECATION_MESSAGE)
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/Qwen/Qwen-Image-Edit-2511 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/Qwen/Qwen-Image-Edit-2511/revision/main "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/model_index.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/model_index.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fmodel_index.json=&etag=%22a2e083f28f4f6c958c08f3882c89038b8f6da872%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/model_index.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fmodel_index.json=&etag=%22a2e083f28f4f6c958c08f3882c89038b8f6da872%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/Qwen/Qwen-Image-Edit-2511/tree/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9?recursive=true&expand=false "HTTP/1.1 200 OK"
+Fetching 32 files:   0%|          | 0/32 [00:00<?, ?it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor/preprocessor_config.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fpreprocessor_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fpreprocessor_config.json=&etag=%229a24c5165e5de348ba27d0d00dd52b27c6044ab2%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor/added_tokens.json "HTTP/1.1 307 Temporary Redirect"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fadded_tokens.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fadded_tokens.json=&etag=%22482ced4679301bf287ebb310bdd1790eb4514232%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor/merges.txt "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor/chat_template.jinja "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor/special_tokens_map.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor/video_preprocessor_config.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fmerges.txt?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fmerges.txt=&etag=%2231349551d90c7606f325fe0f11bbb8bd5fa0d7c7%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fchat_template.jinja?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fchat_template.jinja=&etag=%226c226632394ae7474b0d4b13e15793eac2e21ee9%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fspecial_tokens_map.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fspecial_tokens_map.json=&etag=%22ac23c0aaa2434523c494330aeb79c58395378103%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Ftokenizer_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Ftokenizer_config.json=&etag=%22203eb2267a9b927c93a97b67990818164bf3c692%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fvideo_preprocessor_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fvideo_preprocessor_config.json=&etag=%22ef8f979d86a2255c8fc115327eefce152e5a7cf3%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fpreprocessor_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fpreprocessor_config.json=&etag=%229a24c5165e5de348ba27d0d00dd52b27c6044ab2%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fadded_tokens.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fadded_tokens.json=&etag=%22482ced4679301bf287ebb310bdd1790eb4514232%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/Qwen/Qwen-Image-Edit-2511/xet-read-token/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fmerges.txt?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fmerges.txt=&etag=%2231349551d90c7606f325fe0f11bbb8bd5fa0d7c7%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Ftokenizer_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Ftokenizer_config.json=&etag=%22203eb2267a9b927c93a97b67990818164bf3c692%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fchat_template.jinja?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fchat_template.jinja=&etag=%226c226632394ae7474b0d4b13e15793eac2e21ee9%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fspecial_tokens_map.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fspecial_tokens_map.json=&etag=%22ac23c0aaa2434523c494330aeb79c58395378103%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fvideo_preprocessor_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fvideo_preprocessor_config.json=&etag=%22ef8f979d86a2255c8fc115327eefce152e5a7cf3%22 "HTTP/1.1 200 OK"
+Fetching 32 files:   6%|▋         | 2/32 [00:00<00:05,  5.64it/s]Fetching 32 files:  12%|█▎        | 4/32 [00:00<00:02,  9.36it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor/vocab.json "HTTP/1.1 307 Temporary Redirect"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fvocab.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fvocab.json=&etag=%224783fe10ac3adce15ac8f358ef5462739852c569%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/scheduler/scheduler_config.json "HTTP/1.1 307 Temporary Redirect"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/scheduler%2Fscheduler_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fscheduler%2Fscheduler_config.json=&etag=%22f400c338630cdaa261c6575648f374eba547b9c6%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/processor%2Fvocab.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fprocessor%2Fvocab.json=&etag=%224783fe10ac3adce15ac8f358ef5462739852c569%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/scheduler%2Fscheduler_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fscheduler%2Fscheduler_config.json=&etag=%22f400c338630cdaa261c6575648f374eba547b9c6%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/text_encoder/config.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/text_encoder%2Fconfig.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftext_encoder%2Fconfig.json=&etag=%2252b1556c2927e08c13529f2a107b08c87c7a4e65%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  28%|██▊       | 9/32 [00:00<00:01, 15.68it/s]INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/text_encoder%2Fconfig.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftext_encoder%2Fconfig.json=&etag=%2252b1556c2927e08c13529f2a107b08c87c7a4e65%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/text_encoder/model.safetensors.index.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/text_encoder%2Fmodel.safetensors.index.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftext_encoder%2Fmodel.safetensors.index.json=&etag=%2292b467639266f4aa72a9b5ab73dbdf5a1f936ee4%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer/added_tokens.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer%2Fadded_tokens.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftokenizer%2Fadded_tokens.json=&etag=%22482ced4679301bf287ebb310bdd1790eb4514232%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/text_encoder%2Fmodel.safetensors.index.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftext_encoder%2Fmodel.safetensors.index.json=&etag=%2292b467639266f4aa72a9b5ab73dbdf5a1f936ee4%22 "HTTP/1.1 200 OK"
+Fetching 32 files:  38%|███▊      | 12/32 [00:00<00:01, 15.05it/s]INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer/chat_template.jinja "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer%2Fchat_template.jinja?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftokenizer%2Fchat_template.jinja=&etag=%2228028c056af412405debd878cdda0171e35fa5d1%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer%2Fchat_template.jinja?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftokenizer%2Fchat_template.jinja=&etag=%2228028c056af412405debd878cdda0171e35fa5d1%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer/merges.txt "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer%2Fmerges.txt?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftokenizer%2Fmerges.txt=&etag=%2231349551d90c7606f325fe0f11bbb8bd5fa0d7c7%22 "HTTP/1.1 200 OK"
+Fetching 32 files:  44%|████▍     | 14/32 [00:01<00:01, 14.22it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer/special_tokens_map.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer%2Fspecial_tokens_map.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftokenizer%2Fspecial_tokens_map.json=&etag=%22ac23c0aaa2434523c494330aeb79c58395378103%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  50%|█████     | 16/32 [00:01<00:01, 14.70it/s]INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer%2Ftokenizer_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftokenizer%2Ftokenizer_config.json=&etag=%22eaed590d62aaf0ba31e284b66ddcb18222f066c2%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer/vocab.json "HTTP/1.1 307 Temporary Redirect"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer%2Fvocab.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftokenizer%2Fvocab.json=&etag=%226bce3a0a3866c4791a74d83d78f6824c3af64ec3%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer%2Ftokenizer_config.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftokenizer%2Ftokenizer_config.json=&etag=%22eaed590d62aaf0ba31e284b66ddcb18222f066c2%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/tokenizer%2Fvocab.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftokenizer%2Fvocab.json=&etag=%226bce3a0a3866c4791a74d83d78f6824c3af64ec3%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/transformer/config.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/transformer%2Fconfig.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftransformer%2Fconfig.json=&etag=%22199398df180d275eee9da066489f9bb6e2b97609%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/transformer%2Fconfig.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftransformer%2Fconfig.json=&etag=%22199398df180d275eee9da066489f9bb6e2b97609%22 "HTTP/1.1 200 OK"
+Fetching 32 files:  56%|█████▋    | 18/32 [00:01<00:01, 12.15it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  62%|██████▎   | 20/32 [00:01<00:01,  8.55it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  69%|██████▉   | 22/32 [00:14<00:19,  1.94s/it]INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/transformer/diffusion_pytorch_model.safetensors.index.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/transformer%2Fdiffusion_pytorch_model.safetensors.index.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftransformer%2Fdiffusion_pytorch_model.safetensors.index.json=&etag=%222fdb0449e2b2299b77e056c95b1a7caec5a3f438%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/transformer%2Fdiffusion_pytorch_model.safetensors.index.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Ftransformer%2Fdiffusion_pytorch_model.safetensors.index.json=&etag=%222fdb0449e2b2299b77e056c95b1a7caec5a3f438%22 "HTTP/1.1 200 OK"
+Fetching 32 files:  72%|███████▏  | 23/32 [00:15<00:15,  1.73s/it]INFO:httpx2:HTTP Request: HEAD https://huggingface.co/Qwen/Qwen-Image-Edit-2511/resolve/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/vae/config.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/vae%2Fconfig.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fvae%2Fconfig.json=&etag=%22ebc479e2fe5a2265f4bcaf1e1073df64a2d4e33e%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/models/Qwen/Qwen-Image-Edit-2511/6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9/vae%2Fconfig.json?%2FQwen%2FQwen-Image-Edit-2511%2Fresolve%2F6f3ccc0b56e431dc6a0c2b2039706d7d26f22cb9%2Fvae%2Fconfig.json=&etag=%22ebc479e2fe5a2265f4bcaf1e1073df64a2d4e33e%22 "HTTP/1.1 200 OK"
+Fetching 32 files:  75%|███████▌  | 24/32 [00:15<00:12,  1.50s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  78%|███████▊  | 25/32 [00:18<00:12,  1.76s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  81%|████████▏ | 26/32 [00:24<00:16,  2.70s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  84%|████████▍ | 27/32 [00:27<00:14,  2.88s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  88%|████████▊ | 28/32 [00:33<00:14,  3.67s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  91%|█████████ | 29/32 [00:37<00:11,  3.67s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  94%|█████████▍| 30/32 [00:40<00:07,  3.54s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  97%|█████████▋| 31/32 [00:40<00:02,  2.55s/it]Fetching 32 files: 100%|██████████| 32/32 [00:40<00:00,  1.27s/it]
+Loading pipeline components...:   0%|          | 0/6 [00:00<?, ?it/s]Loading pipeline components...:  17%|█▋        | 1/6 [00:00<00:01,  3.04it/s][transformers] Qwen2_5_VLConfig got `key=rope_scaling` in kwargs but hasn't set it as attribute. For RoPE standardization you need to set `self.rope_parameters` in model's config. 
+[transformers] Unrecognized keys in `rope_parameters` for 'rope_type'='default': {'mrope_section'}
+
+Loading weights:   0%|          | 0/729 [00:00<?, ?it/s][A
+Loading weights:   0%|          | 1/729 [00:01<16:48,  1.39s/it][A
+Loading weights:   0%|          | 2/729 [00:02<17:01,  1.41s/it][A
+Loading weights:   1%|          | 4/729 [00:03<07:13,  1.67it/s][A
+Loading weights:   1%|          | 5/729 [00:03<05:27,  2.21it/s][A
+Loading weights:   1%|          | 6/729 [00:03<04:34,  2.64it/s][A
+Loading weights:   2%|▏         | 16/729 [00:03<01:00, 11.75it/s][A
+Loading weights:   3%|▎         | 19/729 [00:03<01:09, 10.24it/s][A
+Loading weights:   4%|▍         | 28/729 [00:04<00:42, 16.62it/s][A
+Loading weights:   4%|▍         | 31/729 [00:04<00:55, 12.53it/s][A
+Loading weights:   5%|▌         | 40/729 [00:04<00:39, 17.57it/s][A
+Loading weights:   6%|▌         | 43/729 [00:05<00:45, 15.13it/s][A
+Loading weights:   7%|▋         | 52/729 [00:05<00:32, 20.56it/s][A
+Loading weights:   8%|▊         | 55/729 [00:05<00:43, 15.67it/s][A
+Loading weights:   9%|▉         | 64/729 [00:06<00:49, 13.32it/s][A
+Loading weights:   9%|▉         | 66/729 [00:07<01:03, 10.43it/s][A
+Loading weights:  10%|█         | 76/729 [00:07<00:42, 15.48it/s][A
+Loading weights:  11%|█         | 78/729 [00:08<00:56, 11.46it/s][A
+Loading weights:  12%|█▏        | 84/729 [00:08<00:41, 15.53it/s][A
+Loading weights:  12%|█▏        | 88/729 [00:08<00:43, 14.86it/s][A
+Loading weights:  12%|█▏        | 91/729 [00:09<00:59, 10.70it/s][A
+Loading weights:  13%|█▎        | 98/729 [00:09<00:38, 16.23it/s][A
+Loading weights:  14%|█▍        | 102/729 [00:09<00:58, 10.68it/s][A
+Loading weights:  15%|█▌        | 110/729 [00:09<00:37, 16.67it/s][A
+Loading weights:  16%|█▌        | 115/729 [00:10<00:54, 11.31it/s][A
+Loading weights:  17%|█▋        | 122/729 [00:10<00:38, 15.95it/s][A
+Loading weights:  17%|█▋        | 127/729 [00:11<00:53, 11.33it/s][A
+Loading weights:  18%|█▊        | 132/729 [00:11<00:41, 14.34it/s][A
+Loading weights:  19%|█▊        | 136/729 [00:12<00:43, 13.58it/s][A
+Loading weights:  19%|█▉        | 139/729 [00:12<00:55, 10.54it/s][A
+Loading weights:  20%|█▉        | 144/729 [00:12<00:41, 14.16it/s][A
+Loading weights:  20%|██        | 148/729 [00:13<00:41, 13.96it/s][A
+Loading weights:  21%|██        | 151/729 [00:13<00:58,  9.86it/s][A
+Loading weights:  21%|██        | 154/729 [00:13<00:49, 11.69it/s][A
+Loading weights:  22%|██▏       | 160/729 [00:14<00:41, 13.62it/s][A
+Loading weights:  22%|██▏       | 163/729 [00:14<00:57,  9.83it/s][A
+Loading weights:  23%|██▎       | 168/729 [00:14<00:42, 13.27it/s][A
+Loading weights:  24%|██▎       | 172/729 [00:15<00:41, 13.52it/s][A
+Loading weights:  24%|██▍       | 174/729 [00:15<00:59,  9.37it/s][A
+Loading weights:  25%|██▍       | 180/729 [00:15<00:38, 14.39it/s][A
+Loading weights:  25%|██▌       | 184/729 [00:16<00:38, 14.26it/s][A
+Loading weights:  26%|██▌       | 187/729 [00:16<00:54,  9.89it/s][A
+Loading weights:  26%|██▋       | 192/729 [00:16<00:39, 13.56it/s][A
+Loading weights:  27%|██▋       | 196/729 [00:17<00:39, 13.47it/s][A
+Loading weights:  27%|██▋       | 199/729 [00:17<00:54,  9.76it/s][A
+Loading weights:  28%|██▊       | 204/729 [00:17<00:40, 13.07it/s][A
+Loading weights:  29%|██▊       | 208/729 [00:18<00:38, 13.60it/s][A
+Loading weights:  29%|██▉       | 210/729 [00:18<00:55,  9.27it/s][A
+Loading weights:  30%|██▉       | 218/729 [00:18<00:30, 16.49it/s][A
+Loading weights:  30%|███       | 222/729 [00:19<00:49, 10.29it/s][A
+Loading weights:  31%|███▏      | 228/729 [00:19<00:35, 14.28it/s][A
+Loading weights:  32%|███▏      | 232/729 [00:19<00:34, 14.46it/s][A
+Loading weights:  32%|███▏      | 235/729 [00:20<00:48, 10.27it/s][A
+Loading weights:  33%|███▎      | 238/729 [00:20<00:40, 12.07it/s][A
+Loading weights:  33%|███▎      | 244/729 [00:21<00:35, 13.78it/s][A
+Loading weights:  34%|███▍      | 247/729 [00:21<00:47, 10.19it/s][A
+Loading weights:  35%|███▍      | 252/729 [00:21<00:34, 13.94it/s][A
+Loading weights:  35%|███▌      | 256/729 [00:21<00:33, 14.12it/s][A
+Loading weights:  36%|███▌      | 259/729 [00:22<00:46, 10.03it/s][A
+Loading weights:  36%|███▌      | 264/729 [00:22<00:34, 13.46it/s][A
+Loading weights:  37%|███▋      | 268/729 [00:23<00:34, 13.26it/s][A
+Loading weights:  37%|███▋      | 270/729 [00:23<00:52,  8.79it/s][A
+Loading weights:  38%|███▊      | 276/729 [00:23<00:33, 13.34it/s][A
+Loading weights:  38%|███▊      | 280/729 [00:23<00:31, 14.09it/s][A
+Loading weights:  39%|███▉      | 283/729 [00:24<00:44, 10.05it/s][A
+Loading weights:  40%|███▉      | 288/729 [00:24<00:31, 13.83it/s][A
+Loading weights:  40%|████      | 292/729 [00:24<00:31, 13.70it/s][A
+Loading weights:  40%|████      | 295/729 [00:25<00:43,  9.99it/s][A
+Loading weights:  42%|████▏     | 304/729 [00:25<00:29, 14.26it/s][A
+Loading weights:  42%|████▏     | 306/729 [00:26<00:40, 10.50it/s][A
+Loading weights:  43%|████▎     | 312/729 [00:26<00:28, 14.53it/s][A
+Loading weights:  43%|████▎     | 316/729 [00:26<00:26, 15.72it/s][A
+Loading weights:  44%|████▍     | 319/729 [00:27<00:32, 12.72it/s][A
+Loading weights:  45%|████▍     | 328/729 [00:27<00:24, 16.12it/s][A
+Loading weights:  45%|████▌     | 330/729 [00:27<00:30, 13.08it/s][A
+Loading weights:  48%|████▊     | 347/729 [00:28<00:12, 30.10it/s][A
+Loading weights:  50%|█████     | 367/729 [00:28<00:07, 49.51it/s][A
+Loading weights:  53%|█████▎    | 383/729 [00:28<00:05, 66.29it/s][A
+Loading weights:  55%|█████▌    | 401/729 [00:28<00:03, 86.53it/s][A
+Loading weights:  59%|█████▉    | 433/729 [00:28<00:02, 132.93it/s][A
+Loading weights:  63%|██████▎   | 457/729 [00:28<00:01, 155.71it/s][A
+Loading weights:  66%|██████▌   | 479/729 [00:28<00:01, 153.59it/s][A
+Loading weights:  69%|██████▉   | 503/729 [00:28<00:01, 173.73it/s][A
+Loading weights:  74%|███████▎  | 537/729 [00:28<00:00, 213.91it/s][A
+Loading weights:  77%|███████▋  | 561/729 [00:29<00:00, 211.95it/s][A
+Loading weights:  80%|████████  | 584/729 [00:29<00:00, 191.29it/s][A
+Loading weights:  84%|████████▍ | 611/729 [00:29<00:00, 163.02it/s][A
+Loading weights:  89%|████████▉ | 649/729 [00:29<00:00, 170.92it/s][A
+Loading weights:  95%|█████████▌| 693/729 [00:29<00:00, 198.57it/s][A
+Loading weights:  99%|█████████▉| 721/729 [00:29<00:00, 214.35it/s][ALoading weights: 100%|██████████| 729/729 [00:30<00:00, 24.25it/s] 
+Loading pipeline components...:  33%|███▎      | 2/6 [00:31<01:13, 18.33s/it]Loading pipeline components...:  50%|█████     | 3/6 [00:31<00:30, 10.28s/it]
+Loading checkpoint shards:   0%|          | 0/5 [00:00<?, ?it/s][A
+Loading checkpoint shards:  20%|██        | 1/5 [00:11<00:45, 11.30s/it][A
+Loading checkpoint shards:  40%|████      | 2/5 [00:21<00:32, 10.82s/it][A
+Loading checkpoint shards:  60%|██████    | 3/5 [00:35<00:24, 12.33s/it][A
+Loading checkpoint shards:  80%|████████  | 4/5 [00:49<00:12, 12.94s/it][A
+Loading checkpoint shards: 100%|██████████| 5/5 [00:51<00:00,  8.78s/it][ALoading checkpoint shards: 100%|██████████| 5/5 [00:51<00:00, 10.24s/it]
+Loading pipeline components...:  83%|████████▎ | 5/6 [01:23<00:19, 19.08s/it]You are loading your model in 8bit or 4bit but no linear modules were found in your model. Please double check your model architecture, or submit an issue on github if you think this is a bug.
+Loading pipeline components...: 100%|██████████| 6/6 [01:24<00:00, 13.82s/it]Loading pipeline components...: 100%|██████████| 6/6 [01:24<00:00, 14.07s/it]
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/lightx2v/Qwen-Image-Edit-2511-Lightning/tree/main?recursive=true&expand=false "HTTP/1.1 200 OK"
+[track1A] LoRA repo lightx2v/Qwen-Image-Edit-2511-Lightning files: ['.gitattributes', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-fp32.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-fp32.safetensors', 'README.md', 'qwen_image_edit_2511_fp8_e4m3fn_scaled.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_8steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_comfyui_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_1.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_10.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_11.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_12.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_13.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_14.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_15.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_16.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_17.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_18.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_19.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_2.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_20.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_21.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_22.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_23.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_24.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_25.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_26.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_27.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_28.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_29.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_3.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_30.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_31.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_32.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_33.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_34.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_35.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_36.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_37.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_38.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_39.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_4.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_40.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_41.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_42.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_43.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_44.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_45.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_46.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_47.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_48.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_49.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_5.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_50.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_51.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_52.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_53.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_54.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_55.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_56.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_57.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_58.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_59.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_6.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_7.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_8.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_9.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/diffusion_pytorch_model.safetensors.index.json', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/non_block.safetensors']
+[track1A] LoRA resolved weight_name=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning/resolve/main/Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors "HTTP/1.1 302 Found"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/lightx2v/Qwen-Image-Edit-2511-Lightning/xet-read-token/107d238d68b8387e32843d0b4a2e24ceb0d3ad86 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x71a884674c20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+[track1A] Lightning LoRA status: loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+[track1A] render params: steps=8 cfg=1.0 lora=loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors imgs=4 ref_mode=indices lightning_sched=False res=768x1024 seed=44
+[track1A] REF_MODE=indices: vlm_cond_imgs=4 vae_target_imgs=1 prompt_embeds=(1, 1138, 3584)
+[track1A] PIPE CALL: cfg=1.0 steps=8 imgs=1(vlm=4) res=768x1024
+  0%|          | 0/8 [00:00<?, ?it/s] 12%|█▎        | 1/8 [00:02<00:17,  2.57s/it] 25%|██▌       | 2/8 [00:04<00:11,  1.99s/it] 38%|███▊      | 3/8 [00:05<00:09,  1.81s/it] 50%|█████     | 4/8 [00:07<00:06,  1.72s/it] 62%|██████▎   | 5/8 [00:08<00:05,  1.68s/it] 75%|███████▌  | 6/8 [00:10<00:03,  1.65s/it] 88%|████████▊ | 7/8 [00:12<00:01,  1.63s/it]100%|██████████| 8/8 [00:13<00:00,  1.62s/it]100%|██████████| 8/8 [00:13<00:00,  1.71s/it]
+[track1A] RENDER OUT: sha1=fb5a238cbc8b shape=(1024, 768, 3)
+[a2-worker] debug frame uploaded: debug_avatar.png
+[a2-worker] debug frame uploaded: debug_input_g5_jeans.png
+[a2-worker] debug frame uploaded: debug_input_g4_graphic_tee.png
+[a2-worker] debug frame uploaded: debug_input_g6_open_jacket.png
+[a2-worker] debug frame uploaded: debug_ref_prep_g5_jeans.png
+[a2-worker] debug frame uploaded: debug_ref_prep_g4_graphic_tee.png
+[a2-worker] debug frame uploaded: debug_ref_prep_g6_open_jacket.png
+[a2-worker] debug frame uploaded: debug_cand_raw.png
+[2026-12-02 16:43:08 UTC] [a2-worker] Completed job=cadfa000-0000-4000-8000-0000000030a1 vram={'peak_limit_gb': 21.5, 'current_gb': 1.9, 'peak_observed_gb': 1.9, 'resident_gpu': ['perception'], 'pinned_cpu': [], 'evictions': 2}
+[2026-12-02 16:43:09 UTC] [a2-worker] Processing job=cadfa000-0000-4000-8000-0000000030b2 type=outfit_render engine=track1_qwen
+[track1A] FIT_MODE=legacy fit_deltas_count=0
+[track1A] PROMPT: Photorealistic full-body studio photograph of the exact same person from image 1, preserving face, hair, hands, body proportions, pose, and studio background verbatim. Wearing bottom from reference image 2 (size 32x30) (Tailored). Wearing inner top from reference image 3 (size M) (Tailored), worn untucked naturally over the trouser waistband, preserving exact graphic prints and fabric texture. Wearing outerwear from reference image 4 (size M) (Tailored), worn completely open down the front revealing the center 36% of the inner top and waistband with realistic lapel cast shadows, with full-length sleeves reaching the wrist bone. Consistent soft studio lighting, realistic inter-garment contact shadows, crisp seams, zero anatomical distortion.
+[track1A] H8: garment refs letterboxed at native aspect (native-aspect reference prep)
+[track1A] GPU bf16-capable: True -> weight dtype torch.bfloat16
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/Qwen/Qwen-Image-Edit-2511 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/Qwen/Qwen-Image-Edit-2511/revision/main "HTTP/1.1 200 OK"
+Loading pipeline components...:   0%|          | 0/6 [00:00<?, ?it/s]Loading pipeline components...:  17%|█▋        | 1/6 [00:00<00:01,  4.05it/s][transformers] Qwen2_5_VLConfig got `key=rope_scaling` in kwargs but hasn't set it as attribute. For RoPE standardization you need to set `self.rope_parameters` in model's config. 
+[transformers] Unrecognized keys in `rope_parameters` for 'rope_type'='default': {'mrope_section'}
+
+Loading weights:   0%|          | 0/729 [00:00<?, ?it/s][A
+Loading weights:   0%|          | 1/729 [00:01<19:46,  1.63s/it][A
+Loading weights:   0%|          | 2/729 [00:03<19:51,  1.64s/it][A
+Loading weights:   1%|          | 4/729 [00:03<08:15,  1.46it/s][A
+Loading weights:   1%|          | 5/729 [00:03<06:20,  1.90it/s][A
+Loading weights:   1%|          | 6/729 [00:03<05:00,  2.41it/s][A
+Loading weights:   2%|▏         | 16/729 [00:04<01:08, 10.40it/s][A
+Loading weights:   2%|▏         | 18/729 [00:04<01:27,  8.15it/s][A
+Loading weights:   4%|▍         | 28/729 [00:04<00:44, 15.65it/s][A
+Loading weights:   4%|▍         | 31/729 [00:05<00:58, 11.89it/s][A
+Loading weights:   5%|▌         | 40/729 [00:05<00:39, 17.30it/s][A
+Loading weights:   6%|▌         | 43/729 [00:05<00:47, 14.58it/s][A
+Loading weights:   7%|▋         | 52/729 [00:06<00:34, 19.89it/s][A
+Loading weights:   8%|▊         | 55/729 [00:06<00:41, 16.06it/s][A
+Loading weights:   9%|▉         | 64/729 [00:06<00:37, 17.66it/s][A
+Loading weights:   9%|▉         | 67/729 [00:07<00:50, 13.02it/s][A
+Loading weights:  10%|█         | 76/729 [00:07<00:36, 17.70it/s][A
+Loading weights:  11%|█         | 79/729 [00:08<00:50, 12.79it/s][A
+Loading weights:  12%|█▏        | 84/729 [00:08<00:41, 15.68it/s][A
+Loading weights:  12%|█▏        | 88/729 [00:08<00:45, 14.19it/s][A
+Loading weights:  12%|█▏        | 90/729 [00:09<01:09,  9.22it/s][A
+Loading weights:  13%|█▎        | 98/729 [00:09<00:40, 15.52it/s][A
+Loading weights:  14%|█▍        | 102/729 [00:10<00:59, 10.61it/s][A
+Loading weights:  15%|█▌        | 112/729 [00:10<00:42, 14.59it/s][A
+Loading weights:  16%|█▌        | 115/729 [00:11<00:54, 11.34it/s][A
+Loading weights:  17%|█▋        | 122/729 [00:11<00:37, 16.16it/s][A
+Loading weights:  17%|█▋        | 126/729 [00:12<00:58, 10.29it/s][A
+Loading weights:  18%|█▊        | 132/729 [00:12<00:42, 14.05it/s][A
+Loading weights:  19%|█▊        | 136/729 [00:12<00:44, 13.29it/s][A
+Loading weights:  19%|█▉        | 139/729 [00:13<00:59,  9.86it/s][A
+Loading weights:  20%|█▉        | 144/729 [00:13<00:44, 13.27it/s][A
+Loading weights:  20%|██        | 148/729 [00:13<00:46, 12.56it/s][A
+Loading weights:  21%|██        | 151/729 [00:14<01:05,  8.76it/s][A
+Loading weights:  21%|██▏       | 156/729 [00:14<00:48, 11.84it/s][A
+Loading weights:  22%|██▏       | 160/729 [00:14<00:46, 12.11it/s][A
+Loading weights:  22%|██▏       | 162/729 [00:15<01:12,  7.85it/s][A
+Loading weights:  23%|██▎       | 166/729 [00:15<00:53, 10.48it/s][A
+Loading weights:  23%|██▎       | 170/729 [00:15<00:41, 13.49it/s][A
+Loading weights:  24%|██▎       | 173/729 [00:16<00:56,  9.78it/s][A
+Loading weights:  24%|██▍       | 175/729 [00:16<01:02,  8.82it/s][A
+Loading weights:  25%|██▍       | 180/729 [00:16<00:42, 12.84it/s][A
+Loading weights:  25%|██▌       | 184/729 [00:17<00:41, 13.12it/s][A
+Loading weights:  26%|██▌       | 186/729 [00:17<01:04,  8.36it/s][A
+Loading weights:  26%|██▋       | 192/729 [00:17<00:41, 13.04it/s][A
+Loading weights:  27%|██▋       | 196/729 [00:18<00:43, 12.34it/s][A
+Loading weights:  27%|██▋       | 198/729 [00:18<01:06,  8.04it/s][A
+Loading weights:  28%|██▊       | 204/729 [00:18<00:42, 12.32it/s][A
+Loading weights:  29%|██▊       | 208/729 [00:19<00:40, 12.73it/s][A
+Loading weights:  29%|██▉       | 211/729 [00:19<00:55,  9.29it/s][A
+Loading weights:  30%|███       | 220/729 [00:20<00:37, 13.40it/s][A
+Loading weights:  30%|███       | 222/729 [00:20<00:54,  9.25it/s][A
+Loading weights:  31%|███▏      | 228/729 [00:21<00:39, 12.68it/s][A
+Loading weights:  32%|███▏      | 232/729 [00:21<00:38, 12.96it/s][A
+Loading weights:  32%|███▏      | 234/729 [00:22<01:00,  8.21it/s][A
+Loading weights:  33%|███▎      | 240/729 [00:22<00:41, 11.86it/s][A
+Loading weights:  33%|███▎      | 244/729 [00:22<00:40, 12.06it/s][A
+Loading weights:  34%|███▎      | 246/729 [00:23<00:58,  8.30it/s][A
+Loading weights:  35%|███▍      | 252/729 [00:23<00:37, 12.82it/s][A
+Loading weights:  35%|███▌      | 256/729 [00:23<00:37, 12.70it/s][A
+Loading weights:  36%|███▌      | 259/729 [00:24<00:55,  8.54it/s][A
+Loading weights:  36%|███▌      | 262/729 [00:24<00:45, 10.36it/s][A
+Loading weights:  36%|███▋      | 266/729 [00:24<00:34, 13.53it/s][A
+Loading weights:  37%|███▋      | 269/729 [00:25<00:51,  8.89it/s][A
+Loading weights:  37%|███▋      | 271/729 [00:25<00:57,  7.99it/s][A
+Loading weights:  38%|███▊      | 276/729 [00:25<00:38, 11.70it/s][A
+Loading weights:  38%|███▊      | 280/729 [00:25<00:35, 12.71it/s][A
+Loading weights:  39%|███▊      | 282/729 [00:26<00:54,  8.13it/s][A
+Loading weights:  40%|███▉      | 288/729 [00:26<00:34, 12.91it/s][A
+Loading weights:  40%|████      | 292/729 [00:27<00:33, 12.97it/s][A
+Loading weights:  40%|████      | 295/729 [00:27<00:47,  9.16it/s][A
+Loading weights:  41%|████      | 300/729 [00:27<00:33, 13.00it/s][A
+Loading weights:  42%|████▏     | 304/729 [00:28<00:35, 12.06it/s][A
+Loading weights:  42%|████▏     | 307/729 [00:28<00:45,  9.27it/s][A
+Loading weights:  43%|████▎     | 312/729 [00:28<00:33, 12.39it/s][A
+Loading weights:  43%|████▎     | 316/729 [00:29<00:31, 13.23it/s][A
+Loading weights:  44%|████▎     | 318/729 [00:29<00:43,  9.43it/s][A
+Loading weights:  45%|████▍     | 328/729 [00:29<00:26, 15.21it/s][A
+Loading weights:  45%|████▌     | 330/729 [00:30<00:33, 11.94it/s][A
+Loading weights:  48%|████▊     | 347/729 [00:30<00:13, 28.05it/s][A
+Loading weights:  50%|█████     | 365/729 [00:30<00:07, 46.61it/s][A
+Loading weights:  51%|█████▏    | 374/729 [00:30<00:07, 47.54it/s][A
+Loading weights:  54%|█████▎    | 391/729 [00:30<00:05, 64.30it/s][A
+Loading weights:  56%|█████▌    | 407/729 [00:31<00:03, 81.37it/s][A
+Loading weights:  61%|██████    | 445/729 [00:31<00:02, 136.80it/s][A
+Loading weights:  66%|██████▌   | 479/729 [00:31<00:01, 161.94it/s][A
+Loading weights:  74%|███████▍  | 539/729 [00:31<00:00, 204.35it/s][A
+Loading weights:  80%|███████▉  | 581/729 [00:31<00:00, 212.68it/s][A
+Loading weights:  84%|████████▍ | 611/729 [00:32<00:00, 164.33it/s][A
+Loading weights:  89%|████████▉ | 649/729 [00:32<00:00, 159.00it/s][A
+Loading weights:  95%|█████████▌| 693/729 [00:32<00:00, 188.51it/s][A
+Loading weights:  98%|█████████▊| 714/729 [00:32<00:00, 190.40it/s][ALoading weights: 100%|██████████| 729/729 [00:32<00:00, 22.26it/s] 
+Loading pipeline components...:  33%|███▎      | 2/6 [00:34<01:21, 20.42s/it]Loading pipeline components...:  50%|█████     | 3/6 [00:35<00:33, 11.31s/it]
+Loading checkpoint shards:   0%|          | 0/5 [00:00<?, ?it/s][A
+Loading checkpoint shards:  20%|██        | 1/5 [00:14<00:58, 14.60s/it][A
+Loading checkpoint shards:  40%|████      | 2/5 [00:29<00:44, 14.91s/it][A
+Loading checkpoint shards:  60%|██████    | 3/5 [00:44<00:29, 14.79s/it][A
+Loading checkpoint shards:  80%|████████  | 4/5 [00:59<00:15, 15.02s/it][A
+Loading checkpoint shards: 100%|██████████| 5/5 [01:01<00:00, 10.14s/it][ALoading checkpoint shards: 100%|██████████| 5/5 [01:01<00:00, 12.25s/it]
+Loading pipeline components...:  83%|████████▎ | 5/6 [01:37<00:22, 22.44s/it]You are loading your model in 8bit or 4bit but no linear modules were found in your model. Please double check your model architecture, or submit an issue on github if you think this is a bug.
+Loading pipeline components...: 100%|██████████| 6/6 [01:37<00:00, 16.17s/it]Loading pipeline components...: 100%|██████████| 6/6 [01:37<00:00, 16.31s/it]
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/lightx2v/Qwen-Image-Edit-2511-Lightning/tree/main?recursive=true&expand=false "HTTP/1.1 200 OK"
+[track1A] LoRA repo lightx2v/Qwen-Image-Edit-2511-Lightning files: ['.gitattributes', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-fp32.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-fp32.safetensors', 'README.md', 'qwen_image_edit_2511_fp8_e4m3fn_scaled.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_8steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_comfyui_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_1.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_10.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_11.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_12.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_13.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_14.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_15.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_16.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_17.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_18.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_19.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_2.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_20.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_21.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_22.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_23.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_24.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_25.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_26.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_27.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_28.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_29.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_3.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_30.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_31.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_32.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_33.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_34.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_35.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_36.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_37.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_38.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_39.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_4.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_40.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_41.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_42.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_43.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_44.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_45.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_46.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_47.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_48.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_49.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_5.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_50.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_51.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_52.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_53.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_54.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_55.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_56.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_57.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_58.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_59.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_6.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_7.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_8.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_9.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/diffusion_pytorch_model.safetensors.index.json', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/non_block.safetensors']
+[track1A] LoRA resolved weight_name=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning/resolve/main/Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors "HTTP/1.1 302 Found"
+[track1A] Lightning LoRA status: loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+[track1A] render params: steps=8 cfg=1.0 lora=loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors imgs=4 ref_mode=indices lightning_sched=False res=768x1024 seed=44
+[track1A] REF_MODE=indices: vlm_cond_imgs=4 vae_target_imgs=1 prompt_embeds=(1, 904, 3584)
+[track1A] PIPE CALL: cfg=1.0 steps=8 imgs=1(vlm=4) res=768x1024
+  0%|          | 0/8 [00:00<?, ?it/s] 12%|█▎        | 1/8 [00:02<00:17,  2.53s/it] 25%|██▌       | 2/8 [00:04<00:11,  1.94s/it] 38%|███▊      | 3/8 [00:05<00:08,  1.75s/it] 50%|█████     | 4/8 [00:07<00:06,  1.66s/it] 62%|██████▎   | 5/8 [00:08<00:04,  1.62s/it] 75%|███████▌  | 6/8 [00:10<00:03,  1.59s/it] 88%|████████▊ | 7/8 [00:11<00:01,  1.57s/it]100%|██████████| 8/8 [00:13<00:00,  1.56s/it]100%|██████████| 8/8 [00:13<00:00,  1.66s/it]
+[track1A] RENDER OUT: sha1=76f04658c6b4 shape=(1024, 768, 3)
+[a2-worker] debug frame uploaded: debug_avatar.png
+[a2-worker] debug frame uploaded: debug_input_g5_jeans.png
+[a2-worker] debug frame uploaded: debug_input_g4_graphic_tee.png
+[a2-worker] debug frame uploaded: debug_input_g6_open_jacket.png
+[a2-worker] debug frame uploaded: debug_ref_prep_g5_jeans.png
+[a2-worker] debug frame uploaded: debug_ref_prep_g4_graphic_tee.png
+[a2-worker] debug frame uploaded: debug_ref_prep_g6_open_jacket.png
+[a2-worker] debug frame uploaded: debug_cand_raw.png
+[2026-12-02 16:45:43 UTC] [a2-worker] Completed job=cadfa000-0000-4000-8000-0000000030b2 vram={'peak_limit_gb': 21.5, 'current_gb': 1.94, 'peak_observed_gb': 1.94, 'resident_gpu': ['perception'], 'pinned_cpu': [], 'evictions': 4}

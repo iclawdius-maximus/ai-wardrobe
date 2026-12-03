@@ -1,0 +1,201 @@
+import React, { useCallback, useEffect, useRef } from 'react';
+import {
+  ActivityIndicator,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { StageDots } from './components/StageDots';
+import { AvatarBuildStage } from './screens/AvatarBuildStage';
+import { BodyCaptureStage } from './screens/BodyCaptureStage';
+import { ClosetStage } from './screens/ClosetStage';
+import { DigitizeStage } from './screens/DigitizeStage';
+import { GarmentSnapStage } from './screens/GarmentSnapStage';
+import { RevealStage } from './screens/RevealStage';
+import { useWardrobe } from './state/wardrobeStore';
+import { STUDIO } from './theme';
+import type { OnboardingStageIndex } from './types';
+
+/**
+ * Staged First-Run Controller (Plan v1):
+ * - First run: Horizontal paginated slider across 5 onboarding stages
+ *   (S1 Body Capture -> S2 Avatar Build -> S3 Garment Snap -> S4 Digitize -> S5 Reveal)
+ *   with top-center stage dots (`●○○○○`).
+ * - After graduation (or returning session with cached avatar + garments):
+ *   Stage 6 (`ClosetStage`) replaces the slider with tab navigation (`Garments` / `Saved outfits`),
+ *   using S5 as the compose view and S3->S4->S5 as the add-garment loop.
+ */
+export function StagedFlowScreen() {
+  const { width } = useWindowDimensions();
+  const scrollRef = useRef<ScrollView | null>(null);
+  const {
+    hydrated,
+    graduated,
+    postGradView,
+    stageIndex,
+    maxUnlockedStage,
+    setStageIndex,
+    startAddAnotherGarment,
+    openComposeReveal,
+    returnToCloset,
+  } = useWardrobe();
+
+  const goToStage = useCallback(
+    (next: OnboardingStageIndex) => {
+      setStageIndex(next);
+      scrollRef.current?.scrollTo({ x: next * width, animated: true });
+    },
+    [setStageIndex, width],
+  );
+
+  // Keep horizontal pager synced with programmatic stage changes
+  useEffect(() => {
+    if (!graduated && hydrated) {
+      scrollRef.current?.scrollTo({ x: stageIndex * width, animated: true });
+    }
+  }, [stageIndex, width, graduated, hydrated]);
+
+  const handleMomentumScrollEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const rawIdx = Math.round(e.nativeEvent.contentOffset.x / Math.max(width, 1));
+    const clamped = Math.max(0, Math.min(maxUnlockedStage, rawIdx)) as OnboardingStageIndex;
+    if (clamped !== rawIdx) {
+      scrollRef.current?.scrollTo({ x: clamped * width, animated: true });
+    }
+    if (clamped !== stageIndex) {
+      setStageIndex(clamped);
+    }
+  };
+
+  if (!hydrated) {
+    return (
+      <View style={styles.boot}>
+        <ActivityIndicator size="large" color={STUDIO.ink} />
+      </View>
+    );
+  }
+
+  // Graduated experience: Stage 6 Closet replaces the onboarding slider
+  if (graduated) {
+    if (postGradView === 'add_garment') {
+      if (stageIndex === 3) {
+        return (
+          <DigitizeStage
+            isActive
+            onDigitized={() => openComposeReveal(undefined, null)}
+            onCancelToSnap={() => setStageIndex(2)}
+          />
+        );
+      }
+      return (
+        <GarmentSnapStage
+          isActive
+          onGarmentConfirmed={() => setStageIndex(3)}
+          onBackToCloset={returnToCloset}
+        />
+      );
+    }
+
+    if (postGradView === 'reveal') {
+      return (
+        <RevealStage
+          isActive
+          onAddAnotherGarment={startAddAnotherGarment}
+          onBackToCloset={returnToCloset}
+        />
+      );
+    }
+
+    return <ClosetStage />;
+  }
+
+  // First-run horizontal paginated slider (S1..S5)
+  const overCamera = stageIndex === 0 || stageIndex === 2;
+
+  return (
+    <View style={styles.root}>
+      <ScrollView
+        ref={scrollRef}
+        horizontal
+        pagingEnabled
+        showsHorizontalScrollIndicator={false}
+        bounces={false}
+        scrollEventThrottle={16}
+        onMomentumScrollEnd={handleMomentumScrollEnd}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={[styles.page, { width }]}>
+          <BodyCaptureStage
+            isActive={stageIndex === 0}
+            onCaptureReady={() => goToStage(1)}
+          />
+        </View>
+
+        <View style={[styles.page, { width }]}>
+          <AvatarBuildStage
+            isActive={stageIndex === 1}
+            onApproved={() => goToStage(2)}
+            onCancelToCapture={() => goToStage(0)}
+          />
+        </View>
+
+        <View style={[styles.page, { width }]}>
+          <GarmentSnapStage
+            isActive={stageIndex === 2}
+            onGarmentConfirmed={() => goToStage(3)}
+          />
+        </View>
+
+        <View style={[styles.page, { width }]}>
+          <DigitizeStage
+            isActive={stageIndex === 3}
+            onDigitized={() => goToStage(4)}
+            onCancelToSnap={() => goToStage(2)}
+          />
+        </View>
+
+        <View style={[styles.page, { width }]}>
+          <RevealStage
+            isActive={stageIndex === 4}
+            onAddAnotherGarment={() => goToStage(2)}
+          />
+        </View>
+      </ScrollView>
+
+      {/* Top-center stage dots `●○○○○` */}
+      <View style={styles.dotsOverlay} pointerEvents="box-none">
+        <StageDots
+          currentStage={stageIndex}
+          maxUnlockedStage={maxUnlockedStage}
+          onSelectStage={goToStage}
+          overCamera={overCamera}
+        />
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: STUDIO.bg,
+  },
+  boot: {
+    flex: 1,
+    backgroundColor: STUDIO.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  page: {
+    flex: 1,
+  },
+  dotsOverlay: {
+    position: 'absolute',
+    top: 18,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+  },
+});

@@ -1,0 +1,316 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import type {
+  AvatarProfile,
+  BodyCaptureDraft,
+  DigitizedGarment,
+  GarmentCaptureDraft,
+  OnboardingStageIndex,
+  SavedOutfit,
+} from '../types';
+
+const STORAGE_KEY = '@ai_wardrobe_staged_v1';
+
+interface PersistedState {
+  subjectId: string;
+  avatar: AvatarProfile | null;
+  garments: DigitizedGarment[];
+  activeLayerIds: string[];
+  savedOutfits: SavedOutfit[];
+  graduated: boolean;
+}
+
+function generateSubjectId(): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `subj_${Date.now().toString(36)}_${rand}`;
+}
+
+export interface WardrobeContextValue {
+  hydrated: boolean;
+  subjectId: string;
+  avatar: AvatarProfile | null;
+  garments: DigitizedGarment[];
+  activeLayerIds: string[];
+  savedOutfits: SavedOutfit[];
+  graduated: boolean;
+  /** Active view when graduated: 'closet' (S6), 'reveal' (S5 compose), or 'add_garment' (S3->S4->S5 loop). */
+  postGradView: 'closet' | 'reveal' | 'add_garment';
+  /** Current stage index (0..4) while in the onboarding slider. */
+  stageIndex: OnboardingStageIndex;
+  /** Highest unlocked stage index (0..4) for swipe gating. */
+  maxUnlockedStage: OnboardingStageIndex;
+  bodyDraft: BodyCaptureDraft | null;
+  garmentDraft: GarmentCaptureDraft | null;
+  activeRenderUri: string | null;
+  activeOutfitId: string | null;
+  renderTriggerKey: number;
+  setStageIndex: (idx: OnboardingStageIndex) => void;
+  setBodyDraft: (draft: BodyCaptureDraft | null) => void;
+  setAvatar: (avatar: AvatarProfile) => void;
+  setGarmentDraft: (draft: GarmentCaptureDraft | null) => void;
+  addDigitizedGarment: (garment: DigitizedGarment) => void;
+  toggleActiveLayer: (garmentId: string) => void;
+  setActiveRender: (outfitId: string, renderUri: string) => void;
+  saveCurrentOutfit: (outfit: SavedOutfit) => void;
+  startAddAnotherGarment: () => void;
+  openComposeReveal: (layerIds?: string[], presetRenderUri?: string | null) => void;
+  returnToCloset: () => void;
+  retakeBody: () => void;
+}
+
+const WardrobeContext = createContext<WardrobeContextValue | undefined>(undefined);
+
+export function WardrobeProvider({ children }: { children: ReactNode }) {
+  const [hydrated, setHydrated] = useState(false);
+  const [subjectId, setSubjectId] = useState<string>(() => generateSubjectId());
+  const [avatar, setAvatarState] = useState<AvatarProfile | null>(null);
+  const [garments, setGarments] = useState<DigitizedGarment[]>([]);
+  const [activeLayerIds, setActiveLayerIds] = useState<string[]>([]);
+  const [savedOutfits, setSavedOutfits] = useState<SavedOutfit[]>([]);
+  const [graduated, setGraduated] = useState(false);
+  const [postGradView, setPostGradView] = useState<'closet' | 'reveal' | 'add_garment'>('closet');
+
+  const [stageIndex, setStageIndexState] = useState<OnboardingStageIndex>(0);
+  const [bodyDraft, setBodyDraft] = useState<BodyCaptureDraft | null>(null);
+  const [garmentDraft, setGarmentDraft] = useState<GarmentCaptureDraft | null>(null);
+  const [activeRenderUri, setActiveRenderUri] = useState<string | null>(null);
+  const [activeOutfitId, setActiveOutfitId] = useState<string | null>(null);
+  const [renderTriggerKey, setRenderTriggerKey] = useState(0);
+
+  // Hydrate cached avatar/garments/outfits from AsyncStorage (Plan v1 skip rules)
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(STORAGE_KEY);
+        if (!mounted) return;
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<PersistedState>;
+          if (parsed.subjectId) setSubjectId(parsed.subjectId);
+          const loadedAvatar = parsed.avatar ?? null;
+          const loadedGarments = Array.isArray(parsed.garments) ? parsed.garments : [];
+          const loadedOutfits = Array.isArray(parsed.savedOutfits) ? parsed.savedOutfits : [];
+          const loadedLayers = Array.isArray(parsed.activeLayerIds)
+            ? parsed.activeLayerIds
+            : loadedGarments.slice(-1).map((g) => g.garmentId);
+
+          setAvatarState(loadedAvatar);
+          setGarments(loadedGarments);
+          setSavedOutfits(loadedOutfits);
+          setActiveLayerIds(loadedLayers);
+
+          // Skip rule (Note #9): cached avatar + garments jump directly into S6 Closet
+          if (parsed.graduated || (loadedAvatar && loadedGarments.length > 0)) {
+            setGraduated(true);
+            setPostGradView('closet');
+          } else if (loadedAvatar) {
+            setStageIndexState(2); // Skip S1/S2 directly to S3 Garment Snap
+          }
+        }
+      } catch {
+        // Fresh state fallback
+      } finally {
+        if (mounted) setHydrated(true);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Persist changes to AsyncStorage
+  useEffect(() => {
+    if (!hydrated) return;
+    const payload: PersistedState = {
+      subjectId,
+      avatar,
+      garments,
+      activeLayerIds,
+      savedOutfits,
+      graduated,
+    };
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(payload)).catch(() => {});
+  }, [hydrated, subjectId, avatar, garments, activeLayerIds, savedOutfits, graduated]);
+
+  const maxUnlockedStage: OnboardingStageIndex = useMemo(() => {
+    if (avatar && garments.length > 0) return 4;
+    if (avatar && garmentDraft) return 3;
+    if (avatar) return 2;
+    if (bodyDraft) return 1;
+    return 0;
+  }, [avatar, bodyDraft, garmentDraft, garments.length]);
+
+  const setStageIndex = useCallback((idx: OnboardingStageIndex) => {
+    setStageIndexState(idx);
+  }, []);
+
+  const setAvatar = useCallback((next: AvatarProfile) => {
+    setAvatarState(next);
+  }, []);
+
+  const addDigitizedGarment = useCallback((garment: DigitizedGarment) => {
+    setGarments((prev) => {
+      const exists = prev.some((g) => g.garmentId === garment.garmentId);
+      return exists ? prev : [garment, ...prev];
+    });
+    // Replace any active layer in the same slot (e.g. new Top replaces prior Top) so layering stays clean
+    setActiveLayerIds((prev) => {
+      const kept = prev.filter((id) => {
+        const match = garments.find((g) => g.garmentId === id);
+        return !match || match.slot !== garment.slot;
+      });
+      return [...kept, garment.garmentId];
+    });
+    setActiveRenderUri(null);
+    setRenderTriggerKey((k) => k + 1);
+  }, [garments]);
+
+  const toggleActiveLayer = useCallback((garmentId: string) => {
+    setActiveLayerIds((prev) => {
+      if (prev.includes(garmentId)) {
+        return prev.filter((id) => id !== garmentId);
+      }
+      const picked = garments.find((g) => g.garmentId === garmentId);
+      const filtered = picked
+        ? prev.filter((id) => {
+            const existing = garments.find((g) => g.garmentId === id);
+            return !existing || existing.slot !== picked.slot;
+          })
+        : prev;
+      return [...filtered, garmentId];
+    });
+  }, [garments]);
+
+  const setActiveRender = useCallback((outfitId: string, renderUri: string) => {
+    setActiveOutfitId(outfitId);
+    setActiveRenderUri(renderUri);
+  }, []);
+
+  const saveCurrentOutfit = useCallback((outfit: SavedOutfit) => {
+    setSavedOutfits((prev) => {
+      const withoutDup = prev.filter((o) => o.renderUri !== outfit.renderUri);
+      return [outfit, ...withoutDup];
+    });
+    // Plan v1 Note #1: after S5 win, app graduates to Stage 6 (Closet replaces slider)
+    setGraduated(true);
+    setPostGradView('closet');
+  }, []);
+
+  const startAddAnotherGarment = useCallback(() => {
+    setGarmentDraft(null);
+    if (graduated) {
+      setPostGradView('add_garment');
+      setStageIndexState(2);
+    } else {
+      setStageIndexState(2);
+    }
+  }, [graduated]);
+
+  const openComposeReveal = useCallback(
+    (layerIds?: string[], presetRenderUri?: string | null) => {
+      if (layerIds && layerIds.length > 0) {
+        setActiveLayerIds(layerIds);
+      }
+      if (presetRenderUri) {
+        setActiveRenderUri(presetRenderUri);
+      } else {
+        setActiveRenderUri(null);
+        setRenderTriggerKey((k) => k + 1);
+      }
+      if (graduated) {
+        setPostGradView('reveal');
+      } else {
+        setStageIndexState(4);
+      }
+    },
+    [graduated],
+  );
+
+  const returnToCloset = useCallback(() => {
+    setGraduated(true);
+    setPostGradView('closet');
+  }, []);
+
+  const retakeBody = useCallback(() => {
+    setBodyDraft(null);
+    setGraduated(false);
+    setStageIndexState(0);
+  }, []);
+
+  const value = useMemo<WardrobeContextValue>(
+    () => ({
+      hydrated,
+      subjectId,
+      avatar,
+      garments,
+      activeLayerIds,
+      savedOutfits,
+      graduated,
+      postGradView,
+      stageIndex,
+      maxUnlockedStage,
+      bodyDraft,
+      garmentDraft,
+      activeRenderUri,
+      activeOutfitId,
+      renderTriggerKey,
+      setStageIndex,
+      setBodyDraft,
+      setAvatar,
+      setGarmentDraft,
+      addDigitizedGarment,
+      toggleActiveLayer,
+      setActiveRender,
+      saveCurrentOutfit,
+      startAddAnotherGarment,
+      openComposeReveal,
+      returnToCloset,
+      retakeBody,
+    }),
+    [
+      hydrated,
+      subjectId,
+      avatar,
+      garments,
+      activeLayerIds,
+      savedOutfits,
+      graduated,
+      postGradView,
+      stageIndex,
+      maxUnlockedStage,
+      bodyDraft,
+      garmentDraft,
+      activeRenderUri,
+      activeOutfitId,
+      renderTriggerKey,
+      setStageIndex,
+      setAvatar,
+      addDigitizedGarment,
+      toggleActiveLayer,
+      setActiveRender,
+      saveCurrentOutfit,
+      startAddAnotherGarment,
+      openComposeReveal,
+      returnToCloset,
+      retakeBody,
+    ],
+  );
+
+  return <WardrobeContext.Provider value={value}>{children}</WardrobeContext.Provider>;
+}
+
+export function useWardrobe(): WardrobeContextValue {
+  const ctx = useContext(WardrobeContext);
+  if (!ctx) {
+    throw new Error('useWardrobe must be used inside a WardrobeProvider');
+  }
+  return ctx;
+}

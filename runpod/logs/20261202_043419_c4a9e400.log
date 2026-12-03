@@ -1,0 +1,113 @@
+[bootstrap] start 2026-12-02T04:34:24Z run_id=20261202_043419_c4a9e400
+NVIDIA A100 80GB PCIe, 81920 MiB, 595.112.07
+Filesystem                    Size  Used Avail Use% Mounted on
+overlay                        40G   16M   40G   1% /
+mfs#ca-mtl-3.runpod.net:9421  755T  472T  284T  63% /workspace
+Python 3.11.10
+[bootstrap] installing python deps
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: python3 -m pip install --upgrade pip
+[bootstrap] verifying runtime imports and CUDA
+[bootstrap] import OK: torch=2.6.0+cu124
+[bootstrap] import OK: diffusers=0.36.0
+[bootstrap] import OK: transformers=4.57.1
+[bootstrap] import OK: accelerate=1.11.0
+[bootstrap] import OK: bitsandbytes=0.50.2
+[bootstrap] import OK: peft=0.18.1
+[bootstrap] import OK: timm=1.0.31
+[bootstrap] import OK: einops=0.8.2
+[bootstrap] import OK: kornia=0.7.4
+[bootstrap] import OK: scipy=1.17.1
+[bootstrap] import OK: onnxruntime=1.32.0
+[bootstrap] import OK: insightface=2.1
+[bootstrap] import OK: rtmlib=ok
+[bootstrap] import OK: cv2=5.1.0
+[bootstrap] import OK: requests=2.32.3
+[bootstrap] H1 PINNED OK: diffusers=0.36.0 transformers=4.57.1
+[bootstrap] QwenImageEditPlusPipeline OK
+[bootstrap] CUDA OK: NVIDIA A100 80GB PCIe (85.1 GB)
+[bootstrap] pre-fetching pose checkpoints via aria2c (multi-connection)
+-rw-rw-rw- 1 root root 228708578 Nov 22  2023 end2end.onnx
+-rw-rw-rw- 1 root root     45024 Nov 22  2023 output_onnxruntime.jpg
+[bootstrap] checkpoint pre-fetch done
+[bootstrap] fetching bundle: https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v25.zip
+[bootstrap] bundle content-verified
+[bootstrap] starting worker (render job claims from Supabase queue)
+[2026-12-02 04:36:55 UTC] [a2-worker] Recovered 1 stale running job(s) back to pending.
+[2026-12-02 04:36:55 UTC] [a2-worker] BUNDLE v25 worker ready (active_pollidle_poll=10.0s, vram_cap=75.0GB, synthetic=False).
+[2026-12-02 04:36:55 UTC] [a2-worker] Processing job=c3a8e300-0000-4000-8000-0000000023a1 type=outfit_render engine=track1_qwen
+A new version of the following files was downloaded from https://huggingface.co/ZhengPeng7/BiRefNet:
+- BiRefNet_config.py
+. Make sure to double-check they do not contain any added malicious code. To avoid downloading new versions of the code file, you can pin a revision.
+A new version of the following files was downloaded from https://huggingface.co/ZhengPeng7/BiRefNet:
+- birefnet.py
+. Make sure to double-check they do not contain any added malicious code. To avoid downloading new versions of the code file, you can pin a revision.
+Using a slow image processor as `use_fast` is unset and a slow processor was saved with this model. `use_fast=True` will be the default behavior in v4.52, even if the model was saved with a slow processor. This will result in minor differences in outputs. You'll still be able to use a slow processor with `use_fast=False`.
+/usr/local/lib/python3.11/dist-packages/transformers/image_processing_base.py:417: UserWarning: The following named arguments are not valid for `SegformerImageProcessor.__init__` and were ignored: 'reduce_labels'
+  image_processor = cls(**image_processor_dict)
+/usr/local/lib/python3.11/dist-packages/onnxruntime/capi/onnxruntime_inference_collection.py:197: UserWarning: Specified provider 'CUDAExecutionProvider' is not in available provider names.Available providers: 'AzureExecutionProvider, CPUExecutionProvider'
+  warnings.warn(
+load /workspace/a2-cache/torch/hub/checkpoints/yolox_m_8xb8-300e_humanart-c2c7a14a.onnx with onnxruntime backend
+[0;93m2026-12-02 04:37:42.910077715 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1701'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-02 04:37:42.910129111 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1706'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-02 04:37:42.910153236 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1709'. It is not used by any node and should be removed from the model.[m
+load /workspace/a2-cache/torch/hub/checkpoints/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx with onnxruntime backend
+download_path: /root/.insightface/models/buffalo_l
+Downloading /root/.insightface/models/buffalo_l.zip from https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip...
+  0%|          | 0/281857 [00:00<?, ?KB/s]  3%|▎         | 9297/281857 [00:00<00:02, 92951.92KB/s]  7%|▋         | 18925/281857 [00:00<00:02, 94906.58KB/s] 10%|█         | 28569/281857 [00:00<00:02, 95604.79KB/s] 14%|█▎        | 38130/281857 [00:00<00:02, 95406.10KB/s] 17%|█▋        | 47671/281857 [00:00<00:02, 95316.04KB/s] 20%|██        | 57243/281857 [00:00<00:02, 95451.51KB/s] 24%|██▎       | 66829/281857 [00:00<00:02, 95579.81KB/s] 27%|██▋       | 76388/281857 [00:00<00:02, 95365.23KB/s] 30%|███       | 85925/281857 [00:00<00:02, 92687.56KB/s] 34%|███▍      | 95463/281857 [00:01<00:01, 93500.05KB/s] 37%|███▋      | 105039/281857 [00:01<00:01, 94179.75KB/s] 41%|████      | 114657/281857 [00:01<00:01, 94775.63KB/s] 44%|████▍     | 124289/281857 [00:01<00:01, 95230.15KB/s] 47%|████▋     | 133868/281857 [00:01<00:01, 95396.29KB/s] 51%|█████     | 143497/281857 [00:01<00:01, 95659.60KB/s] 54%|█████▍    | 153075/281857 [00:01<00:01, 95694.41KB/s] 58%|█████▊    | 162647/281857 [00:01<00:01, 92401.59KB/s] 61%|██████    | 172008/281857 [00:01<00:01, 92753.55KB/s] 64%|██████▍   | 181325/281857 [00:01<00:01, 92872.15KB/s] 68%|██████▊   | 190626/281857 [00:02<00:00, 92051.99KB/s] 71%|███████   | 199842/281857 [00:02<00:00, 91804.49KB/s] 74%|███████▍  | 209057/281857 [00:02<00:00, 91905.70KB/s] 77%|███████▋  | 218317/281857 [00:02<00:00, 92107.93KB/s] 81%|████████  | 227532/281857 [00:02<00:00, 90974.20KB/s] 84%|████████▍ | 236697/281857 [00:02<00:00, 91173.54KB/s] 87%|████████▋ | 246046/281857 [00:02<00:00, 91860.28KB/s] 91%|█████████ | 255524/281857 [00:02<00:00, 92728.90KB/s] 94%|█████████▍| 264800/281857 [00:02<00:00, 89110.54KB/s] 97%|█████████▋| 274081/281857 [00:02<00:00, 90167.72KB/s]100%|██████████| 281857/281857 [00:03<00:00, 93068.85KB/s]
+/usr/local/lib/python3.11/dist-packages/insightface/utils/face_align.py:23: FutureWarning: `estimate` is deprecated since version 0.26 and will be removed in version 2.2. Please use `SimilarityTransform.from_estimate` class constructor instead.
+  tform.estimate(lmk, dst)
+[track1A] GPU bf16-capable: True -> weight dtype torch.bfloat16
+Loading pipeline components...:   0%|          | 0/6 [00:00<?, ?it/s]Loading pipeline components...:  17%|█▋        | 1/6 [00:00<00:01,  3.70it/s]The config attributes {'zero_cond_t': True} were passed to QwenImageTransformer2DModel, but are not expected and will be ignored. Please verify your config.json configuration file.
+
+Loading checkpoint shards:   0%|          | 0/5 [00:00<?, ?it/s][A
+Loading checkpoint shards:  20%|██        | 1/5 [00:02<00:09,  2.30s/it][A
+Loading checkpoint shards:  40%|████      | 2/5 [00:04<00:06,  2.26s/it][A
+Loading checkpoint shards:  60%|██████    | 3/5 [00:07<00:04,  2.46s/it][A
+Loading checkpoint shards:  80%|████████  | 4/5 [00:09<00:02,  2.40s/it][A
+Loading checkpoint shards: 100%|██████████| 5/5 [00:09<00:00,  1.67s/it][ALoading checkpoint shards: 100%|██████████| 5/5 [00:09<00:00,  1.98s/it]
+Loading pipeline components...:  33%|███▎      | 2/6 [00:12<00:28,  7.23s/it]Loading pipeline components...:  50%|█████     | 3/6 [00:13<00:13,  4.34s/it]You are loading your model in 8bit or 4bit but no linear modules were found in your model. Please double check your model architecture, or submit an issue on github if you think this is a bug.
+Loading pipeline components...:  67%|██████▋   | 4/6 [00:13<00:05,  2.68s/it]`torch_dtype` is deprecated! Use `dtype` instead!
+
+Loading checkpoint shards:   0%|          | 0/4 [00:00<?, ?it/s][A
+Loading checkpoint shards:  25%|██▌       | 1/4 [00:03<00:11,  3.67s/it][A
+Loading checkpoint shards:  50%|█████     | 2/4 [00:09<00:09,  4.80s/it][A
+Loading checkpoint shards:  75%|███████▌  | 3/4 [00:14<00:05,  5.14s/it][A
+Loading checkpoint shards: 100%|██████████| 4/4 [00:15<00:00,  3.48s/it][ALoading checkpoint shards: 100%|██████████| 4/4 [00:15<00:00,  3.93s/it]
+Loading pipeline components...:  83%|████████▎ | 5/6 [00:29<00:07,  7.67s/it]Loading pipeline components...: 100%|██████████| 6/6 [00:29<00:00,  4.99s/it]
+[track1A] LoRA repo lightx2v/Qwen-Image-Edit-2511-Lightning files: ['.gitattributes', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-fp32.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-fp32.safetensors', 'README.md', 'qwen_image_edit_2511_fp8_e4m3fn_scaled.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_8steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_comfyui_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_1.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_10.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_11.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_12.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_13.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_14.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_15.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_16.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_17.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_18.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_19.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_2.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_20.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_21.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_22.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_23.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_24.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_25.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_26.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_27.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_28.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_29.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_3.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_30.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_31.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_32.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_33.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_34.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_35.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_36.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_37.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_38.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_39.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_4.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_40.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_41.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_42.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_43.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_44.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_45.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_46.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_47.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_48.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_49.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_5.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_50.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_51.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_52.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_53.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_54.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_55.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_56.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_57.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_58.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_59.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_6.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_7.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_8.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_9.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/diffusion_pytorch_model.safetensors.index.json', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/non_block.safetensors']
+[track1A] LoRA resolved weight_name=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+[track1A] Lightning LoRA status: loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+[track1A] render params: steps=8 cfg=1.0 lora=loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors imgs=4 res=768x1024 seed=44
+[track1A] PIPE CALL: cfg=1.0 steps=8 imgs=4 res=768x1024
+  0%|          | 0/8 [00:00<?, ?it/s] 12%|█▎        | 1/8 [00:08<01:01,  8.76s/it] 25%|██▌       | 2/8 [00:12<00:35,  5.90s/it] 38%|███▊      | 3/8 [00:16<00:24,  4.99s/it] 50%|█████     | 4/8 [00:20<00:18,  4.56s/it] 62%|██████▎   | 5/8 [00:24<00:12,  4.32s/it] 75%|███████▌  | 6/8 [00:28<00:08,  4.18s/it] 88%|████████▊ | 7/8 [00:32<00:04,  4.09s/it]100%|██████████| 8/8 [00:36<00:00,  4.04s/it]100%|██████████| 8/8 [00:36<00:00,  4.51s/it]
+[track1A] RENDER OUT: sha1=3f29a521a371 shape=(1024, 768, 3)
+[a2-worker] debug frame uploaded: debug_avatar.png
+[a2-worker] debug frame uploaded: debug_input_g5_jeans.png
+[a2-worker] debug frame uploaded: debug_input_g4_graphic_tee.png
+[a2-worker] debug frame uploaded: debug_input_g6_open_jacket.png
+[2026-12-02 04:45:15 UTC] [a2-worker] Completed job=c3a8e300-0000-4000-8000-0000000023a1 vram={'peak_limit_gb': 75.0, 'current_gb': 1.92, 'peak_observed_gb': 1.92, 'resident_gpu': ['perception', 'track1_qwen'], 'pinned_cpu': [], 'evictions': 0}
+[2026-12-02 04:45:15 UTC] [a2-worker] Processing job=c4a9e400-0000-4000-8000-0000000024a1 type=outfit_render engine=track1_qwen
+[track1A] render params: steps=8 cfg=1.0 lora=loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors imgs=4 res=768x1024 seed=44
+[track1A] PIPE CALL: cfg=1.0 steps=8 imgs=4 res=768x1024
+  0%|          | 0/8 [00:00<?, ?it/s] 12%|█▎        | 1/8 [00:08<01:01,  8.86s/it] 25%|██▌       | 2/8 [00:12<00:35,  5.95s/it] 38%|███▊      | 3/8 [00:16<00:25,  5.02s/it] 50%|█████     | 4/8 [00:20<00:18,  4.59s/it] 62%|██████▎   | 5/8 [00:24<00:13,  4.35s/it] 75%|███████▌  | 6/8 [00:28<00:08,  4.21s/it] 88%|████████▊ | 7/8 [00:32<00:04,  4.11s/it]100%|██████████| 8/8 [00:36<00:00,  4.06s/it]100%|██████████| 8/8 [00:36<00:00,  4.54s/it]
+[track1A] RENDER OUT: sha1=3f29a521a371 shape=(1024, 768, 3)
+[a2-worker] debug frame uploaded: debug_avatar.png
+[a2-worker] debug frame uploaded: debug_input_g5_jeans.png
+[a2-worker] debug frame uploaded: debug_input_g4_graphic_tee.png
+[a2-worker] debug frame uploaded: debug_input_g6_open_jacket.png
+[2026-12-02 04:46:12 UTC] [a2-worker] Completed job=c4a9e400-0000-4000-8000-0000000024a1 vram={'peak_limit_gb': 75.0, 'current_gb': 1.92, 'peak_observed_gb': 1.92, 'resident_gpu': ['perception', 'track1_qwen'], 'pinned_cpu': [], 'evictions': 0}
+[2026-12-02 04:46:12 UTC] [a2-worker] Processing job=c4a9e400-0000-4000-8000-0000000024b2 type=outfit_render engine=track1_qwen
+[track1A] H3 CONTROL: LoRA disabled, steps=40, true_cfg_scale=4.0
+[track1A] render params: steps=40 cfg=4.0 lora=loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors imgs=4 res=768x1024 seed=44
+[track1A] PIPE CALL: cfg=4.0 steps=40 imgs=4 res=768x1024
+  0%|          | 0/40 [00:00<?, ?it/s]  2%|▎         | 1/40 [00:13<08:27, 13.00s/it]  5%|▌         | 2/40 [00:20<06:18,  9.95s/it]  8%|▊         | 3/40 [00:28<05:32,  8.98s/it] 10%|█         | 4/40 [00:36<05:07,  8.53s/it] 12%|█▎        | 5/40 [00:44<04:50,  8.29s/it] 15%|█▌        | 6/40 [00:52<04:37,  8.15s/it] 18%|█▊        | 7/40 [01:00<04:25,  8.06s/it] 20%|██        | 8/40 [01:07<04:16,  8.00s/it] 22%|██▎       | 9/40 [01:15<04:07,  7.97s/it] 25%|██▌       | 10/40 [01:23<03:58,  7.94s/it] 28%|██▊       | 11/40 [01:31<03:49,  7.93s/it] 30%|███       | 12/40 [01:39<03:41,  7.92s/it] 32%|███▎      | 13/40 [01:47<03:33,  7.91s/it] 35%|███▌      | 14/40 [01:55<03:25,  7.90s/it] 38%|███▊      | 15/40 [02:03<03:17,  7.90s/it] 40%|████      | 16/40 [02:11<03:09,  7.90s/it] 42%|████▎     | 17/40 [02:19<03:01,  7.90s/it] 45%|████▌     | 18/40 [02:26<02:53,  7.90s/it] 48%|████▊     | 19/40 [02:34<02:45,  7.89s/it] 50%|█████     | 20/40 [02:42<02:37,  7.90s/it] 52%|█████▎    | 21/40 [02:50<02:29,  7.89s/it] 55%|█████▌    | 22/40 [02:58<02:22,  7.89s/it] 57%|█████▊    | 23/40 [03:06<02:14,  7.89s/it] 60%|██████    | 24/40 [03:14<02:06,  7.89s/it] 62%|██████▎   | 25/40 [03:22<01:58,  7.89s/it] 65%|██████▌   | 26/40 [03:29<01:50,  7.89s/it] 68%|██████▊   | 27/40 [03:37<01:42,  7.88s/it] 70%|███████   | 28/40 [03:45<01:34,  7.88s/it] 72%|███████▎  | 29/40 [03:53<01:26,  7.88s/it] 75%|███████▌  | 30/40 [04:01<01:18,  7.88s/it] 78%|███████▊  | 31/40 [04:09<01:10,  7.88s/it] 80%|████████  | 32/40 [04:17<01:03,  7.88s/it] 82%|████████▎ | 33/40 [04:25<00:55,  7.88s/it] 85%|████████▌ | 34/40 [04:33<00:47,  7.88s/it] 88%|████████▊ | 35/40 [04:40<00:39,  7.88s/it] 90%|█████████ | 36/40 [04:48<00:31,  7.88s/it] 92%|█████████▎| 37/40 [04:56<00:23,  7.88s/it] 95%|█████████▌| 38/40 [05:04<00:15,  7.87s/it] 98%|█████████▊| 39/40 [05:12<00:07,  7.87s/it]100%|██████████| 40/40 [05:20<00:00,  7.88s/it]100%|██████████| 40/40 [05:20<00:00,  8.01s/it]
+[track1A] RENDER OUT: sha1=67223182feba shape=(1024, 768, 3)
+[a2-worker] debug frame uploaded: debug_avatar.png
+[a2-worker] debug frame uploaded: debug_input_g5_jeans.png
+[a2-worker] debug frame uploaded: debug_input_g4_graphic_tee.png
+[a2-worker] debug frame uploaded: debug_input_g6_open_jacket.png
+[2026-12-02 04:51:54 UTC] [a2-worker] Completed job=c4a9e400-0000-4000-8000-0000000024b2 vram={'peak_limit_gb': 75.0, 'current_gb': 1.92, 'peak_observed_gb': 1.92, 'resident_gpu': ['perception', 'track1_qwen'], 'pinned_cpu': [], 'evictions': 0}

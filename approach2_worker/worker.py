@@ -1,0 +1,542 @@
+"""Headless Colab L4 GPU Worker Daemon for Approach 2 V2 (`approach2_jobs`).
+
+Mirrors `spike/worker.py` operational pattern with V2 upgrades:
+  - Google Drive weight cache at `/content/drive/MyDrive/ai-wardrobe-a2-cache/`
+  - Adaptive Supabase polling: 2s active burst while jobs are hot, backing off to 10s idle
+  - VRAM residency & eviction manager enforcing <= 21.5 GB peak on 24 GB L4
+  - Per-job engine track selection:
+      * `track1_qwen` (Qwen-Image-Edit-2511 NF4 + Lightning 8-step)
+      * `track1_flux2_klein` (FLUX.2 klein 4B)
+      * `track2_dag` / `track2_dag_fitdit` / `track2_dag_catvton` / `track2_dag_fashn15`
+      * `auto` (defaults to `track1_qwen`)
+
+Usage (on Colab L4):
+    python -u -m approach2_worker.worker --active-poll 2 --idle-poll 10
+
+Dry-run plumbing check (zero GPU weights):
+    python -u -m approach2_worker.worker --once --synthetic
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import os
+import signal
+import time
+import traceback
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+from PIL import Image
+
+from .config import (
+    ACTIVE_POLL_SECONDS,
+    IDLE_POLL_SECONDS,
+    WORKER_BUNDLE_VERSION,
+    WorkerConfig,
+    configure_torch_alloc_env,
+    load_worker_config,
+)
+
+# Allocator env MUST be set before torch initializes CUDA anywhere in imports.
+configure_torch_alloc_env()
+# Prevent transformers 5.x from fetching untrusted remote hub kernels (rate-limit/trust crashes).
+os.environ.setdefault("USE_HUB_KERNELS", "0")
+from .perception import PerceptionSuite
+from .supabase_client import Approach2SupabaseClient
+from .track1_synth import Track1Flux2KleinEngine, Track1QwenEngine
+from .track2_dag import Track2OcclusionDAG
+from .vlm_fallback import LocalQwenVLMFallback
+from .vram_manager import VRAMResidencyManager
+
+_STOP_REQUESTED = False
+
+
+def _handle_signal(signum: int, _frame: Any) -> None:
+    global _STOP_REQUESTED
+    log(f"Received signal {signum}; shutting down after current job...")
+    _STOP_REQUESTED = True
+
+
+def log(msg: str) -> None:
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    print(f"[{ts}] [a2-worker] {msg}", flush=True)
+
+
+def _placeholder_rgb(width: int = 768, height: int = 1024, color: tuple = (220, 224, 230)) -> np.ndarray:
+    return np.full((height, width, 3), color, dtype=np.uint8)
+
+
+def _load_image_rgb(
+    uri: Optional[str],
+    supa: Optional[Approach2SupabaseClient],
+    *,
+    fallback_color: tuple = (220, 224, 230),
+) -> np.ndarray:
+    if not uri:
+        return _placeholder_rgb(color=fallback_color)
+    if uri.startswith(("http://", "https://")) and supa is not None:
+        raw = supa.download_bytes(uri)
+        img = Image.open(io.BytesIO(raw))
+        # PRESERVE RGBA: garment cutouts carry alpha that _flatten_rgba_on_white
+        # composites onto white. Converting to RGB here silently discards the
+        # mask and the compositing becomes a no-op (the mosaic root cause).
+        if img.mode == "RGBA":
+            return np.array(img, dtype=np.uint8)
+        return np.array(img.convert("RGB"), dtype=np.uint8)
+    p = Path(uri)
+    if p.exists():
+        img = Image.open(p)
+        if img.mode == "RGBA":
+            return np.array(img, dtype=np.uint8)
+        return np.array(img.convert("RGB"), dtype=np.uint8)
+    return _placeholder_rgb(color=fallback_color)
+
+
+class Approach2Worker:
+    """Routes `approach2_jobs` rows across Perception, Track 1, Track 2 DAG, and VLM Fallback."""
+
+    def __init__(
+        self,
+        config: WorkerConfig,
+        supa: Optional[Approach2SupabaseClient] = None,
+    ) -> None:
+        self.config = config
+        self.supa = supa
+        self.bundle_version = WORKER_BUNDLE_VERSION
+        self.vram = VRAMResidencyManager(peak_limit_gb=config.peak_vram_limit_gb)
+        self.perception = PerceptionSuite(self.vram, synthetic_mode=config.synthetic_mode)
+        self.track1_qwen = Track1QwenEngine(
+            self.vram, self.perception, synthetic_mode=config.synthetic_mode
+        )
+        self.track1_flux2 = Track1Flux2KleinEngine(
+            self.vram, self.perception, synthetic_mode=config.synthetic_mode
+        )
+        self.vlm_fallback = LocalQwenVLMFallback(self.vram, synthetic_mode=config.synthetic_mode)
+
+    def _save_and_upload_png(self, rgb: np.ndarray, job_id: str, filename: str) -> str:
+        run_dir = self.config.cache_dir / "runs" / job_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        local_path = run_dir / filename
+        Image.fromarray(rgb).save(local_path, format="PNG")
+        if self.supa is not None:
+            return self.supa.upload_file(local_path, f"jobs/{job_id}/{filename}")
+        return str(local_path)
+
+    def _select_track2_backend(self, engine_name: str, vton_provider: Optional[str] = None) -> str:
+        prov = str(vton_provider or "").strip().lower()
+        if prov in ("fashn", "fashn15", "fashn-vton-1.5"):
+            return "fashn15"
+        if prov == "catvton":
+            return "catvton"
+        if prov == "fitdit":
+            return "fitdit"
+        if engine_name in ("track2_dag_fashn15", "track2_vton", "track2_vton_fashn"):
+            return "fashn15"
+        if engine_name in ("track2_dag_catvton", "track2_vton_catvton"):
+            return "catvton"
+        return "fitdit"
+
+    def process_job(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        """Dispatch a single `approach2_jobs` record and return result payload."""
+        job_id = str(job.get("id", "local_job"))
+        job_type = str(job.get("job_type", "outfit_render"))
+        payload = job.get("payload") or {}
+        engine = str(payload.get("engine") or job.get("engine") or "track1_qwen")
+        # Per-job precision steering for Track 1 A/B diagnosis.
+        _prec = str(payload.get("precision") or "").strip().lower()
+        if _prec:
+            os.environ["APPROACH2_QWEN_PRECISION"] = _prec
+
+        # Per-job H3/H4/H5 debug steering (v24) — lora_off_40step control run,
+        # clean-prompt A/B, and raw-frame debug uploads.
+        _dbg_flags = {
+            "lora_off_40step": bool(payload.get("lora_off_40step")),
+            "clean_prompt": bool(payload.get("clean_prompt")),
+            "upload_debug_images": bool(payload.get("upload_debug_images")),
+            "letterbox_refs": payload.get("letterbox_refs", True),
+            "render_size": payload.get("render_size"),
+            "ref_mode": payload.get("ref_mode"),
+            "ref_scale": payload.get("ref_scale"),
+            "fit_mode": payload.get("fit_mode"),
+            "drape_mode": payload.get("drape_mode"),
+            "quant_mode": payload.get("quant_mode"),
+            "aspect_fix": bool(payload.get("aspect_fix")),
+            "vertical_qa": payload.get("vertical_qa", True),
+            "lightning_scheduler": bool(payload.get("lightning_scheduler")),
+            "apply_lock_control": bool(
+                payload.get("apply_lock_control") or payload.get("appply_lock_control")
+            ),
+        }
+        for _eng in (getattr(self, "track1_qwen", None), getattr(self, "track1_flux2", None)):
+            if _eng is not None:
+                _eng.debug_flags = dict(_dbg_flags)
+
+        log(f"Processing job={job_id} type={job_type} engine={engine}")
+
+        if job_type == "measure":
+            images = payload.get("images") or []
+            front_url = next((i.get("url") for i in images if i.get("slot") == "front"), None)
+            rgb = _load_image_rgb(front_url, self.supa)
+            perc = self.perception.analyze_person(rgb)
+            vlm_qa = self.vlm_fallback.audit_capture(Image.fromarray(rgb))
+            return {
+                "stage": "complete",
+                "result": {
+                    "body_height_px": perc.body_height_px,
+                    "silhouette_widths_px": perc.silhouette_widths_px,
+                    "keypoints": {k: [round(v[0], 1), round(v[1], 1)] for k, v in perc.keypoints.items()},
+                    "vlm_audit": vlm_qa,
+                    "vram": self.vram.telemetry(),
+                },
+            }
+
+        if job_type == "avatar":
+            front_url = payload.get("front_image_url")
+            mode = str(payload.get("mode", "mode3a"))
+            rgb = _load_image_rgb(front_url, self.supa)
+            if mode == "mode3b":
+                norm_rgb = self.track1_qwen.normalize_avatar_mode3b(rgb)
+                avatar_rgb, perc = self.perception.compose_mode3a_studio_twin(norm_rgb)
+                method = "mode3b-qwen-edit-2511"
+            else:
+                avatar_rgb, perc = self.perception.compose_mode3a_studio_twin(rgb)
+                method = "mode3a-real-matte"
+            preview_uri = self._save_and_upload_png(avatar_rgb, job_id, "avatar_twin.png")
+            return {
+                "stage": "complete",
+                "render_uri": preview_uri,
+                "result": {
+                    "avatar_id": payload.get("avatar_id"),
+                    "preview_uri": preview_uri,
+                    "method": method,
+                    "body_height_px": perc.body_height_px,
+                    "vram": self.vram.telemetry(),
+                },
+            }
+
+        if job_type == "garment_digitize":
+            garment_url = payload.get("image_url")
+            slot = str(payload.get("slot", "inner_top"))
+            normalize_flatlay = bool(payload.get("normalize_flatlay", False))
+            rgb = _load_image_rgb(garment_url, self.supa)
+            try:
+                rgba, classes_note = self.perception.cutout_garment(rgb, slot=slot)
+            except Exception as cutout_exc:
+                log(
+                    f"WARN garment-class cutout failed ({cutout_exc}); "
+                    "falling back to salient matte"
+                )
+                matte = self.perception.cutout_foreground(rgb)
+                rgba = np.dstack(
+                    [rgb, np.clip(np.round(matte * 255), 0, 255).astype(np.uint8)]
+                )
+                classes_note = "salient_fallback"
+            cutout_uri = self._save_and_upload_png(rgba, job_id, "garment_cutout.png")
+            norm_uri = None
+            if normalize_flatlay:
+                norm_rgb = self.track1_qwen.normalize_garment_flatlay(rgb, slot)
+                norm_uri = self._save_and_upload_png(norm_rgb, job_id, "garment_flatlay.png")
+            tag_info = self.vlm_fallback.parse_garment_tag_or_chart(Image.fromarray(rgb))
+            return {
+                "stage": "complete",
+                "render_uri": norm_uri or cutout_uri,
+                "result": {
+                    "cutout_uri": cutout_uri,
+                    "cutout_method": classes_note,
+                    "normalized_flatlay_uri": norm_uri,
+                    "vlm_parse": tag_info,
+                    "vram": self.vram.telemetry(),
+                },
+            }
+
+        if job_type == "vlm_audit":
+            img_url = payload.get("image_url")
+            task = str(payload.get("task", "capture_qa"))
+            rgb = _load_image_rgb(img_url, self.supa)
+            pil = Image.fromarray(rgb)
+            parsed = (
+                self.vlm_fallback.parse_garment_tag_or_chart(pil)
+                if task == "garment_parse"
+                else self.vlm_fallback.audit_capture(pil)
+            )
+            return {"stage": "complete", "result": {"vlm": parsed, "vram": self.vram.telemetry()}}
+
+        # Default: `outfit_render` (Multi-Garment Outfit-First Core)
+        avatar_rgb = _load_image_rgb(payload.get("avatar_uri"), self.supa)
+        layers = payload.get("layers") or []
+        styling = payload.get("styling") or {}
+        px_per_cm = float(payload.get("px_per_cm") or 4.8)
+        fit_deltas = payload.get("fit_deltas") or []
+        seed = int(payload.get("seed") or 42)
+
+        def _flatten_rgba_on_white(arr: np.ndarray) -> np.ndarray:
+            """RGBA cutouts MUST be composited before hitting the model.
+
+            Image.open(...).convert('RGB') silently DROPS alpha, leaving the
+            original photo's person/background pixels burned into the RGB
+            channels wherever the garment mask is transparent. The DiT then
+            renders that patchwork as literal fabric print (the 'mosaic'
+            artifact in renders 2-5). Compositing onto white is the fix.
+            """
+            if arr.ndim == 3 and arr.shape[2] == 4:
+                a = arr[:, :, 3:4].astype(np.float32) / 255.0
+                rgb = arr[:, :, :3].astype(np.float32)
+                white = np.full_like(rgb, 255.0)
+                return np.clip(rgb * a + white * (1.0 - a), 0, 255).astype(np.uint8)
+            return arr
+
+        garment_images: Dict[str, np.ndarray] = {}
+        palette = [(60, 90, 140), (195, 195, 200), (75, 95, 70), (50, 55, 65)]
+        for idx, layer in enumerate(layers):
+            gid = str(layer.get("garment_id", f"g_{idx}"))
+            g_uri = layer.get("image_uri") or (layer.get("garment") or {}).get("imageUri")
+            g_arr = _load_image_rgb(
+                g_uri, self.supa, fallback_color=palette[idx % len(palette)]
+            )
+            garment_images[gid] = _flatten_rgba_on_white(g_arr)
+
+        if engine in ("track1_qwen", "auto"):
+            res = self.track1_qwen.render_outfit(
+                avatar_rgb=avatar_rgb,
+                garment_images_by_id=garment_images,
+                raw_layers=layers,
+                raw_styling=styling,
+                px_per_cm=px_per_cm,
+                fit_deltas=fit_deltas,
+                seed=seed,
+            )
+            render_uri = self._save_and_upload_png(res.render_rgb, job_id, "outfit_render.png")
+            # H4 debug frame uploads (zero extra GPU cost).
+            for _fname, _rgb in getattr(res, "debug_frames", {}).items():
+                try:
+                    self._save_and_upload_png(_rgb, job_id, _fname)
+                    print(f"[a2-worker] debug frame uploaded: {_fname}")
+                except Exception as _dbg_exc:
+                    print(f"[a2-worker] WARN debug upload {_fname} failed: {_dbg_exc}")
+            out_qa = res.inter_pass_qa
+            engine_used = res.engine_used
+            extra = {
+                "stages_run": res.stages_run,
+                "latency_sec": res.latency_sec,
+                "prompt_used": res.prompt_used,
+                "pixel_lock_stats": res.pixel_lock_stats,
+            }
+
+        elif engine == "track1_flux2_klein":
+            res = self.track1_flux2.render_outfit(
+                avatar_rgb=avatar_rgb,
+                garment_images_by_id=garment_images,
+                raw_layers=layers,
+                raw_styling=styling,
+                px_per_cm=px_per_cm,
+                fit_deltas=fit_deltas,
+                seed=seed,
+            )
+            render_uri = self._save_and_upload_png(res.render_rgb, job_id, "outfit_render.png")
+            out_qa = res.inter_pass_qa
+            engine_used = res.engine_used
+            extra = {
+                "stages_run": res.stages_run,
+                "latency_sec": res.latency_sec,
+                "prompt_used": res.prompt_used,
+                "pixel_lock_stats": res.pixel_lock_stats,
+            }
+
+        elif engine.startswith("track2_dag") or engine.startswith("track2_vton"):
+            backend = self._select_track2_backend(engine, payload.get("vton_provider"))
+            dag = Track2OcclusionDAG(
+                self.vram,
+                self.perception,
+                backend=backend,
+                track1_fallback=self.track1_qwen,
+                synthetic_mode=self.config.synthetic_mode,
+            )
+
+            def _progress(stage_label: str, qa_dict: Dict[str, Any]) -> None:
+                if self.supa is not None:
+                    try:
+                        self.supa.update_job(
+                            job_id,
+                            {"stage": stage_label, "inter_pass_qa": qa_dict},
+                        )
+                    except Exception:
+                        pass
+
+            # track2_vton evaluates Track 2 directly without silently escalating to Track 1
+            allow_esc = bool(
+                payload.get("allow_track1_escalation", engine.startswith("track2_dag"))
+            )
+            dag_res = dag.render_outfit(
+                avatar_rgb=avatar_rgb,
+                garment_images_by_id=garment_images,
+                raw_layers=layers,
+                raw_styling=styling,
+                px_per_cm=px_per_cm,
+                fit_deltas=fit_deltas,
+                seed=seed,
+                aspect_fix=bool(payload.get("aspect_fix", True)),
+                allow_track1_escalation=allow_esc,
+                upload_debug_images=bool(payload.get("upload_debug_images")),
+                progress_cb=_progress,
+            )
+            render_uri = self._save_and_upload_png(dag_res.render_rgb, job_id, "outfit_render.png")
+            for _fname, _rgb in getattr(dag_res, "debug_frames", {}).items():
+                try:
+                    self._save_and_upload_png(_rgb, job_id, _fname)
+                    print(f"[a2-worker] debug frame uploaded: {_fname}")
+                except Exception as _dbg_exc:
+                    print(f"[a2-worker] WARN debug upload {_fname} failed: {_dbg_exc}")
+            out_qa = dag_res.inter_pass_qa
+            engine_used = dag_res.engine_used
+            extra = {
+                "backend": dag_res.backend,
+                "compiled_plan": dag_res.compiled_plan,
+                "retried": dag_res.retried,
+                "escalated_to_track1": dag_res.escalated_to_track1,
+                "latency_sec": dag_res.latency_sec,
+            }
+        else:
+            raise ValueError(f"Unknown engine track: {engine}")
+
+        cache_key = payload.get("cache_key")
+        outfit_id = payload.get("outfit_id")
+        if self.supa is not None and cache_key and outfit_id:
+            try:
+                self.supa.upsert_render_cache(
+                    cache_key=str(cache_key),
+                    outfit_id=str(outfit_id),
+                    engine=engine_used,
+                    render_uri=render_uri,
+                    inter_pass_qa=out_qa,
+                )
+            except Exception as exc:
+                log(f"WARN render_cache upsert failed: {exc}")
+
+        return {
+            "stage": "complete",
+            "engine": engine_used,
+            "render_uri": render_uri,
+            "inter_pass_qa": out_qa,
+            "result": {**extra, "vram": self.vram.telemetry()},
+        }
+
+    def run_loop(self, *, run_once: bool = False) -> None:
+        if self.supa is None:
+            raise RuntimeError("Supabase credentials missing; set SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY.")
+
+        recovered = self.supa.recover_stale_running_jobs(self.config.stale_job_minutes)
+        if recovered:
+            log(f"Recovered {recovered} stale running job(s) back to pending.")
+
+        last_active_ts = 0.0
+        log(
+            f"BUNDLE {self.bundle_version} worker ready (active_poll"
+            f"idle_poll={self.config.idle_poll_sec}s, "
+            f"vram_cap={self.config.peak_vram_limit_gb}GB, "
+            f"synthetic={self.config.synthetic_mode})."
+        )
+
+        while not _STOP_REQUESTED:
+            try:
+                pending = self.supa.fetch_next_pending_job()
+                if pending is None:
+                    if run_once:
+                        log("No pending jobs (--once). Exiting.")
+                        return
+                    in_burst = (time.time() - last_active_ts) < self.config.burst_window_sec
+                    sleep_s = self.config.active_poll_sec if in_burst else self.config.idle_poll_sec
+                    time.sleep(sleep_s)
+                    continue
+
+                claimed = self.supa.claim_job(str(pending["id"]))
+                if claimed is None:
+                    continue
+
+                last_active_ts = time.time()
+                job_id = str(claimed["id"])
+                try:
+                    outcome = self.process_job(claimed)
+                    # QA-aware status: a render whose gates failed catastrophically
+                    # is `failed`, soft-failed is `complete` with warnings; honest
+                    # semantics so clients can distinguish usable vs. reject.
+                    qa = outcome.get("inter_pass_qa") or {}
+                    status = "complete"
+                    if (
+                        qa
+                        and qa.get("passed") is False
+                        and not qa.get("warnings")
+                    ):
+                        status = "failed"
+                    elif qa and qa.get("passed") is False:
+                        status = "complete"  # soft-fail: warnings carried in QA
+                    self.supa.update_job(
+                        job_id,
+                        {
+                            "status": status,
+                            "stage": outcome.get("stage", "complete"),
+                            "engine": outcome.get("engine", claimed.get("engine")),
+                            "render_uri": outcome.get("render_uri"),
+                            "inter_pass_qa": outcome.get("inter_pass_qa", {}),
+                            "result": outcome.get("result", {}),
+                            "error": None,
+                        },
+                    )
+                    log(f"Completed job={job_id} vram={self.vram.telemetry()}")
+                except Exception as job_exc:
+                    tb = traceback.format_exc()
+                    log(f"ERROR job={job_id}: {job_exc}\n{tb}")
+                    self.supa.update_job(
+                        job_id,
+                        {
+                            "status": "failed",
+                            "stage": "failed",
+                            "error": f"{type(job_exc).__name__}: {job_exc}",
+                        },
+                    )
+                if run_once:
+                    return
+            except Exception as loop_exc:
+                log(f"Poll error: {loop_exc}")
+                if run_once:
+                    return
+                time.sleep(self.config.idle_poll_sec)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Approach 2 Self-Hosted Colab L4 GPU Worker")
+    parser.add_argument("--active-poll", type=float, default=ACTIVE_POLL_SECONDS)
+    parser.add_argument("--idle-poll", type=float, default=IDLE_POLL_SECONDS)
+    parser.add_argument("--cache-dir", type=str, default=None)
+    parser.add_argument("--once", action="store_true", help="Process at most one pending job and exit")
+    parser.add_argument("--synthetic", action="store_true", help="Dry-run without GPU weights")
+    args = parser.parse_args()
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    cfg = load_worker_config(
+        cache_dir=args.cache_dir,
+        active_poll_sec=args.active_poll,
+        idle_poll_sec=args.idle_poll,
+        synthetic_mode=args.synthetic,
+    )
+    if not cfg.supabase_url or not cfg.supabase_service_key:
+        raise RuntimeError(
+            "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in environment."
+        )
+
+    supa = Approach2SupabaseClient(
+        url=cfg.supabase_url,
+        service_role_key=cfg.supabase_service_key,
+        bucket=cfg.storage_bucket,
+    )
+    worker = Approach2Worker(cfg, supa)
+    worker.run_loop(run_once=args.once)
+
+
+if __name__ == "__main__":
+    main()

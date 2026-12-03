@@ -1,0 +1,197 @@
+"""Pydantic v2 API schemas matching V2 §5A endpoints exactly."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+GarmentSlot = Literal["bottom", "inner_top", "mid_layer", "outerwear", "one_piece"]
+FabricStretch = Literal["rigid", "low", "medium", "high"]
+TuckMode = Literal["untucked", "tucked", "french_tuck"]
+OuterwearClosure = Literal["open", "zipped", "buttoned"]
+SleeveStyle = Literal["full", "rolled"]
+EngineTrack = Literal[
+    "track1_qwen",
+    "track1_flux2_klein",
+    "track2_dag",
+    "track2_dag_fitdit",
+    "track2_dag_catvton",
+    "track2_dag_fashn15",
+    "auto",
+]
+
+
+class CaptureImageInput(BaseModel):
+    slot: Literal["front", "right", "back", "left"]
+    url: str
+
+
+class CalibrationInput(BaseModel):
+    height_in: Optional[float] = None
+    waist_in: Optional[float] = None
+    chest_in: Optional[float] = None
+
+
+class MeasureRequest(BaseModel):
+    subject_id: str
+    images: List[CaptureImageInput] = Field(default_factory=list)
+    calibration: CalibrationInput = Field(default_factory=CalibrationInput)
+    silhouette_widths_px: Optional[Dict[str, float]] = None
+    side_depths_px: Optional[Dict[str, float]] = None
+    body_height_px: Optional[float] = None
+    enqueue_colab_perception: bool = False
+
+
+class BodyMeasurementProfile(BaseModel):
+    subject_id: str
+    mode: Literal["M-Blind", "M-Calibrated"]
+    measurements_cm: Dict[str, float]
+    measurements_in: Dict[str, float]
+    px_per_cm: float
+    qa_flags: List[str] = Field(default_factory=list)
+    method: str = "ramanujan-ansur2-tape"
+    job_id: Optional[str] = None
+
+
+class AvatarRequest(BaseModel):
+    subject_id: str
+    front_image_url: Optional[str] = None
+    mode: Literal["mode3a", "mode3b"] = "mode3a"
+
+
+class CanonicalPhotoTwin(BaseModel):
+    avatar_id: str
+    subject_id: str
+    mode: Literal["mode3a", "mode3b"]
+    preview_uri: Optional[str] = None
+    measurements_cm: Dict[str, float] = Field(default_factory=dict)
+    px_per_cm: Optional[float] = None
+    method: str
+    job_id: Optional[str] = None
+
+
+class GarmentSpecsCmInput(BaseModel):
+    chestCm: Optional[float] = None
+    waistCm: Optional[float] = None
+    hipCm: Optional[float] = None
+    shoulderCm: Optional[float] = None
+    sleeveCm: Optional[float] = None
+    bodyLengthCm: Optional[float] = None
+    inseamCm: Optional[float] = None
+    riseCm: Optional[float] = None
+    loftMm: Optional[float] = None
+    specTier: Optional[Literal[1, 2, 3]] = None
+    confidence: Optional[float] = None
+
+
+class GarmentDigitizeRequest(BaseModel):
+    garment_id: Optional[str] = None
+    name: str = ""
+    image_url: str
+    slot: GarmentSlot
+    size_label: str = "M"
+    category: str = ""
+    fabric_stretch: FabricStretch = "medium"
+    specs_cm: Optional[Dict[str, float]] = None
+    reference_card_px: Optional[float] = None
+    garment_flat_px: Optional[Dict[str, float]] = None
+    normalize_flatlay: bool = False
+
+
+class GarmentDigitalTwin(BaseModel):
+    garment_id: str
+    name: str
+    slot: GarmentSlot
+    size_label: str
+    category: str
+    fabric_stretch: FabricStretch
+    cutout_uri: str
+    specs_cm: Dict[str, float]
+    spec_tier: int
+    confidence: float
+    job_id: Optional[str] = None
+
+
+class OutfitStylingInput(BaseModel):
+    tuck_mode: TuckMode = "untucked"
+    outerwear_closure: OuterwearClosure = "open"
+    sleeve_style: SleeveStyle = "full"
+
+
+class OutfitLayerInput(BaseModel):
+    garment_id: str
+    slot: GarmentSlot
+    z_index: int = 20
+    size: str = "M"
+    image_uri: Optional[str] = None
+    category: Optional[str] = None
+    garment: Optional[Dict[str, Any]] = None
+
+
+class OutfitCreateRequest(BaseModel):
+    outfit_id: Optional[str] = None
+    avatar_id: str
+    styling: OutfitStylingInput = Field(default_factory=OutfitStylingInput)
+    layers: List[OutfitLayerInput]
+    body_measurements_cm: Optional[Dict[str, float]] = None
+
+
+class LayerFitDeltaResponse(BaseModel):
+    garment_id: str
+    name: str
+    slot: GarmentSlot
+    z_index: int
+    size: str
+    verdict: str
+    primary_ease_cm: Optional[float] = None
+    inner_loft_added_cm: float = 0.0
+    upper_arm_loft_added_cm: float = 0.0
+    dimension_deltas_cm: Dict[str, float] = Field(default_factory=dict)
+    notes: List[str] = Field(default_factory=list)
+
+
+class StackedFitReportResponse(BaseModel):
+    outfit_id: str
+    overall_verdict: str
+    layers: List[LayerFitDeltaResponse]
+    cross_layer_warnings: List[str] = Field(default_factory=list)
+
+
+class OutfitSpecResponse(BaseModel):
+    outfit_id: str
+    avatar_id: str
+    cache_key: str
+    styling: OutfitStylingInput
+    layers: List[OutfitLayerInput]
+    compiled_plan: Dict[str, Any]
+    fit_report: StackedFitReportResponse
+    cached_renders: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class OutfitRenderRequest(BaseModel):
+    engine: EngineTrack = "track1_qwen"
+    force_rerender: bool = False
+    seed: int = 42
+
+
+class OutfitRenderResponse(BaseModel):
+    outfit_id: str
+    cache_key: str
+    engine: str
+    cache_hit: bool
+    render_uri: Optional[str] = None
+    job_id: Optional[str] = None
+    inter_pass_qa: Optional[Dict[str, Any]] = None
+
+
+class JobStatusResponse(BaseModel):
+    job_id: str
+    job_type: str
+    status: str
+    stage: str
+    engine: Optional[str] = None
+    render_uri: Optional[str] = None
+    inter_pass_qa: Dict[str, Any] = Field(default_factory=dict)
+    result: Dict[str, Any] = Field(default_factory=dict)
+    error: Optional[str] = None

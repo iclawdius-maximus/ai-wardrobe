@@ -1,0 +1,306 @@
+#!/bin/bash
+# RunPod pod-side bootstrap: live log sync -> deps -> v18 bundle -> worker loop.
+# Runs inside a RunPod PyTorch 2.x container (CUDA preinstalled).
+set -euo pipefail
+
+mkdir -p /workspace /workspace/a2-cache
+cd /workspace
+
+LOG_FILE="/workspace/runpod_worker.log"
+: > "$LOG_FILE"
+
+export PYTHONUNBUFFERED=1
+export APPROACH2_CACHE_DIR="/workspace/a2-cache"
+export HF_HOME="/workspace/a2-cache/huggingface"
+export HUGGINGFACE_HUB_CACHE="/workspace/a2-cache/huggingface/hub"
+export TORCH_HOME="/workspace/a2-cache/torch"
+export INSIGHTFACE_HOME="/workspace/a2-cache/onnx"
+export HF_HUB_ENABLE_HF_TRANSFER=1
+export USE_HUB_KERNELS=0
+export APPROACH2_QWEN_CFG="${APPROACH2_QWEN_CFG:-1.0}"
+
+upload_log_once() {
+  if [ -n "${SUPABASE_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ] && [ -n "${RUNPOD_RUN_ID:-}" ]; then
+    python3 - <<'PY' >/dev/null 2>&1 || true
+import os, urllib.request
+url = f"{os.environ['SUPABASE_URL'].rstrip('/')}/storage/v1/object/approach2-artifacts/runpod-logs/{os.environ['RUNPOD_RUN_ID']}.log"
+key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+with open("/workspace/runpod_worker.log", "rb") as f:
+    data = f.read()
+req = urllib.request.Request(
+    url,
+    data=data,
+    method="POST",
+    headers={
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "text/plain",
+        "x-upsert": "true",
+    },
+)
+with urllib.request.urlopen(req, timeout=20):
+    pass
+PY
+  fi
+}
+
+# Stream all stdout/stderr to both container logs and LOG_FILE
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+# Background periodic log uploader to Supabase Storage
+(
+  last_size=-1
+  while true; do
+    if [ -f "$LOG_FILE" ]; then
+      cur_size=$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)
+      if [ "$cur_size" != "$last_size" ]; then
+        upload_log_once
+        last_size="$cur_size"
+      fi
+    fi
+    sleep 8
+  done
+) &
+LOG_SYNC_PID=$!
+
+cleanup() {
+  rc=$?
+  echo "[bootstrap] exiting with code=$rc at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  kill "$LOG_SYNC_PID" 2>/dev/null || true
+  sleep 1
+  upload_log_once
+}
+trap cleanup EXIT
+
+echo "[bootstrap] start $(date -u +%Y-%m-%dT%H:%M:%SZ) run_id=${RUNPOD_RUN_ID:-none}"
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader || true
+df -h / /workspace || true
+python3 --version
+
+# Ensure OpenCV/insightface shared libs exist
+if ! ldconfig -p 2>/dev/null | grep -q libGL.so.1; then
+  echo "[bootstrap] installing libgl1 + libglib2.0-0"
+  apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 || true
+fi
+
+BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v34b.zip}"
+
+export PIP_CACHE_DIR="/workspace/a2-cache/pip"
+mkdir -p "$PIP_CACHE_DIR"
+
+run_pip_with_watchdog() {
+  local label="$1"
+  shift
+  local attempt=1
+  local max_attempts=2
+  local stall_limit=360
+  local heartbeat_sec=20
+
+  while [ "$attempt" -le "$max_attempts" ]; do
+    local pip_log="/tmp/pip_${label}_attempt${attempt}.log"
+    : > "$pip_log"
+    local extra_args=()
+    if [ "$attempt" -eq 2 ]; then
+      extra_args=(--no-cache-dir)
+      echo "[bootstrap] pip ($label) retry #$attempt with --no-cache-dir"
+    else
+      extra_args=(--cache-dir "$PIP_CACHE_DIR")
+      echo "[bootstrap] pip ($label) starting attempt #$attempt"
+    fi
+
+    python3 -m pip install --no-input --progress-bar off --retries 5 --timeout 60 --prefer-binary \
+      "${extra_args[@]}" "$@" >"$pip_log" 2>&1 &
+    local pip_pid=$!
+
+    local start_ts last_out_ts last_size cur_size now elapsed idle stalled
+    start_ts=$(date +%s)
+    last_out_ts="$start_ts"
+    last_size=0
+    stalled=0
+
+    while kill -0 "$pip_pid" 2>/dev/null; do
+      sleep "$heartbeat_sec"
+      now=$(date +%s)
+      elapsed=$((now - start_ts))
+      cur_size=$(wc -c < "$pip_log" 2>/dev/null || echo 0)
+      if [ "$cur_size" -gt "$last_size" ]; then
+        tail -c +"$((last_size + 1))" "$pip_log" 2>/dev/null || true
+        last_size="$cur_size"
+        last_out_ts="$now"
+      fi
+      idle=$((now - last_out_ts))
+      echo "[bootstrap] pip ($label) still running... ${elapsed}s (bytes=${cur_size}, idle=${idle}s)"
+      if [ "$idle" -ge "$stall_limit" ]; then
+        echo "[bootstrap] WARN pip ($label) stalled for ${idle}s (>= ${stall_limit}s) — killing pid=${pip_pid}"
+        kill -TERM "$pip_pid" 2>/dev/null || true
+        sleep 3
+        kill -KILL "$pip_pid" 2>/dev/null || true
+        stalled=1
+        break
+      fi
+    done
+
+    local rc=0
+    wait "$pip_pid" || rc=$?
+    cur_size=$(wc -c < "$pip_log" 2>/dev/null || echo 0)
+    if [ "$cur_size" -gt "$last_size" ]; then
+      tail -c +"$((last_size + 1))" "$pip_log" 2>/dev/null || true
+    fi
+
+    if [ "$stalled" -eq 0 ] && [ "$rc" -eq 0 ]; then
+      echo "[bootstrap] pip ($label) completed OK in $(($(date +%s) - start_ts))s"
+      return 0
+    fi
+
+    echo "[bootstrap] WARN pip ($label) attempt #$attempt failed (stalled=$stalled rc=$rc)"
+    attempt=$((attempt + 1))
+  done
+
+  echo "[bootstrap] FATAL pip ($label) failed after $max_attempts attempts"
+  return 1
+}
+
+echo "[bootstrap] installing python deps"
+# H6 (torch-stack coherence), resolved empirically 2026-12-02: pip's newest torch
+# (2.15.0) is compiled for CUDA 13.2 but RunPod's 4090 fleet ships driver 12080
+# (CUDA 12.8) - torch 2.15 can NEVER init CUDA on these nodes, so there is no
+# point attempting it. Always install the cu124 torch stack. The worker never
+# imports torchaudio - remove stale copy.
+python3 -m pip uninstall -y -q torchaudio >/dev/null 2>&1 || true
+run_pip_with_watchdog "torch" \
+  "torch==2.6.0" "torchvision==0.21.0" \
+  --index-url https://download.pytorch.org/whl/cu124
+
+if [ -n "${APPROACH2_DEP_PIN_RELAX:-}" ]; then
+  # shellcheck disable=SC2206
+  DEP_ACCEL_PEFT=(${APPROACH2_DEP_PIN_RELAX})
+else
+  DEP_ACCEL_PEFT=("accelerate>=1.2.0,<1.12" "peft>=0.14.0,<0.19")
+fi
+
+run_pip_with_watchdog "deps" \
+  "kornia>=0.7.3,<0.8" "jinja2>=3.1.6" \
+  "bitsandbytes>=0.46.1" \
+  "diffusers${APPROACH2_DIFFUSERS_SPEC:-==0.36.0}" \
+  "transformers${APPROACH2_TRANSFORMERS_SPEC:-==4.57.1}" \
+  "${DEP_ACCEL_PEFT[@]}" \
+  "safetensors>=0.4.5" \
+  "einops>=0.8.0" \
+  "timm>=1.0.9" \
+  "scipy>=1.11.0" \
+  "pillow>=10.0.0" \
+  "requests>=2.31.0" \
+  "huggingface-hub${APPROACH2_HUB_SPEC:->=0.27.0,<1.0}" \
+  "hf_transfer" \
+  "sentencepiece" \
+  "protobuf" \
+  "onnxruntime-gpu>=1.19.0" \
+  "insightface>=0.7.3" \
+  "rtmlib>=0.0.12" \
+  "opencv-python-headless" \
+  "matplotlib>=3.5.0" \
+  "pytz"
+
+# Track 2 FASHN VTON v1.5 (Apache-2.0, installed --no-deps so pinned torch/diffusers/cv2 stay untouched)
+run_pip_with_watchdog "fashn_vton" --no-deps \
+  "fashn-human-parser>=0.1.1" \
+  "https://github.com/fashn-AI/fashn-vton-1.5/archive/refs/heads/main.zip"
+
+echo "[bootstrap] verifying runtime imports and CUDA"
+python3 - <<'PY'
+import importlib, inspect, torch
+for mod in ("torch", "diffusers", "transformers", "accelerate", "bitsandbytes", "peft", "timm", "einops", "kornia", "scipy", "onnxruntime", "insightface", "rtmlib", "cv2", "requests", "fashn_human_parser", "fashn_vton"):
+    m = importlib.import_module(mod)
+    print(f"[bootstrap] import OK: {mod}={getattr(m, '__version__', 'ok')}")
+from diffusers import QwenImageEditPlusPipeline
+import diffusers as _df, transformers as _tf
+if "${APPROACH2_DIFFUSERS_SPEC:-}" == "":
+    assert _df.__version__ == "0.36.0", f"H1 drift: diffusers {_df.__version__} != 0.36.0"
+    assert _tf.__version__.startswith("4.57."), f"H1 drift: transformers {_tf.__version__} != 4.57.x"
+    print(f"[bootstrap] H1 PINNED OK: diffusers={_df.__version__} transformers={_tf.__version__}")
+else:
+    print(f"[bootstrap] H9 OVERRIDE MODE: diffusers={_df.__version__} transformers={_tf.__version__}")
+print("[bootstrap] QwenImageEditPlusPipeline OK")
+print(f"[bootstrap] QwenImageEditPlusPipeline.__call__ signature: {inspect.signature(QwenImageEditPlusPipeline.__call__)}")
+# cu124 torch matches the node driver; if CUDA is still unavailable after
+# retries the node is bad - fail loudly, no reinstall loop needed anymore.
+# torch 2.6.0: diffusers 0.36.0 Qwen attention path requires enable_gqa (torch
+# >= 2.5); 2.4.1 fails with "unexpected keyword argument 'enable_gqa'".
+import sys as _sys, time as _time
+_cuda_ok = False
+for _attempt in range(1, 4):
+    try:
+        if torch.cuda.is_available():
+            _cuda_ok = True
+            break
+    except Exception as _e:
+        print(f"[bootstrap] CUDA check raised (attempt {_attempt}/3): {_e}")
+    print(f"[bootstrap] CUDA not ready (attempt {_attempt}/3) - waiting 10s")
+    _time.sleep(10)
+if not _cuda_ok:
+    print("[bootstrap] FATAL: CUDA unavailable with torch 2.4.1+cu124 after retries - bad node")
+    _sys.exit(4)
+props = torch.cuda.get_device_properties(0)
+print(f"[bootstrap] CUDA OK: {props.name} ({props.total_memory / 1e9:.1f} GB)")
+PY
+
+echo "[bootstrap] pre-fetching pose checkpoints via aria2c (multi-connection)"
+mkdir -p /workspace/a2-cache/torch/hub/checkpoints
+apt-get update -qq >/dev/null 2>&1 || true
+apt-get install -y -qq aria2 unzip >/dev/null 2>&1 || true
+CKPT=/workspace/a2-cache/torch/hub/checkpoints
+YOLOX_ZIP="$CKPT/yolox_m_8xb8-300e_humanart-c2c7a14a.zip"
+RTMW_ZIP="$CKPT/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.zip"
+if [ ! -f "$CKPT/yolox_m_8xb8-300e_humanart-c2c7a14a.onnx" ]; then
+  aria2c -q -x 16 -s 16 -c -d "$CKPT" -o "yolox_m_8xb8-300e_humanart-c2c7a14a.zip" \
+    "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/yolox_m_8xb8-300e_humanart-c2c7a14a.zip" || true
+  (cd "$CKPT" && unzip -o -q yolox_m_8xb8-300e_humanart-c2c7a14a.zip || true)
+fi
+if [ ! -f "$CKPT/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx" ]; then
+  aria2c -q -x 16 -s 16 -c -d "$CKPT" -o "rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.zip" \
+    "https://download.openmmlab.com/mmpose/v1/projects/rtmw/onnx_sdk/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.zip" || true
+  (cd "$CKPT" && unzip -o -q rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.zip || true)
+fi
+ls -la "$CKPT" | grep -E "onnx" || echo "[bootstrap] WARN checkpoints not found after prefetch"
+# Pre-fetch insightface buffalo_l so PerceptionSuite never stalls fresh pods
+# (attempt 25 killed by watchdog: github.com download at 100KB/s mid-render).
+if [ ! -f /root/.insightface/models/buffalo_l.zip ]; then
+  mkdir -p /root/.insightface/models
+  aria2c -q -x 8 -s 8 -c -d /root/.insightface/models -o buffalo_l.zip \
+    "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip" || \
+    echo "[bootstrap] WARN buffalo_l prefetch failed (perception will download lazily)"
+fi
+if [ -f /root/.insightface/models/buffalo_l.zip ] && [ ! -d /root/.insightface/models/buffalo_l ]; then
+  unzip -o -q /root/.insightface/models/buffalo_l.zip -d /root/.insightface/models/buffalo_l || true
+fi
+echo "[bootstrap] checkpoint pre-fetch done"
+echo "[bootstrap] fetching bundle: $BUNDLE_URL"
+curl -fsSL -o /workspace/bundle.zip "$BUNDLE_URL"
+python3 - <<'PY'
+import zipfile
+z = zipfile.ZipFile('/workspace/bundle.zip')
+synth = z.read('approach2_worker/track1_synth.py').decode()
+wrkr = z.read('approach2_worker/worker.py').decode()
+cfg = z.read('approach2_worker/config.py').decode()
+assert '\nimport os\n' in synth, 'os import missing'
+assert 'PIPE CALL' in synth and 'RENDER OUT' in synth and '_flatten_rgba_on_white' in wrkr
+assert 'v34b' in cfg, 'unexpected bundle version'
+print('[bootstrap] bundle content-verified')
+PY
+
+mkdir -p /workspace/ai-wardrobe-a2
+rm -rf /workspace/ai-wardrobe-a2/*
+python3 - <<'PY'
+import zipfile, tempfile, shutil
+from pathlib import Path
+td = tempfile.mkdtemp()
+with zipfile.ZipFile('/workspace/bundle.zip') as z:
+    z.extractall(td)
+root = next(p.parent.parent for p in Path(td).rglob('worker.py') if p.parent.name == 'approach2_worker')
+shutil.copytree(root, '/workspace/ai-wardrobe-a2', dirs_exist_ok=True)
+shutil.rmtree(td)
+PY
+
+echo "[bootstrap] starting worker (render job claims from Supabase queue)"
+cd /workspace/ai-wardrobe-a2
+python3 -u -m approach2_worker.worker --active-poll 2 --idle-poll 10

@@ -1,5 +1,24 @@
 # M-R1 Realism Milestone — Studio Lookdev & Deterministic PBR Renderer (2026-11-30)
 
+---
+
+# ⚡ APPROACH-2 PIVOT (2026-11-30 ~19:30–19:50 EST) — NEW PIPELINE + GEMINI HANDOFF
+
+**Trigger:** J declared the 4-day 3D mesh MVP unsatisfactory (photorealism + proportion accuracy). Ordered a **secondary dev entry point** in the Expo app + brainstorm handoff to **Gemini 4 Neon High via anti-gravity CLI (`~/.local/bin/agy`)**.
+
+**Delivered so far (all working-tree, NO commits/pushes):**
+- `docs/APPROACH-2-BRIEF.md` — brief with §7 ADDENDUM (J hard constraints 19:42 EST): (1) MULTI-GARMENT IS THE CORE (outfit-first; single-garment APIs rejected as backbone); (2) BUILD IT OURSELVES (open weights on own Colab L4; fal.ai/marketplaces NOT primary runtime; closed APIs only for non-synthetic QA/parsing w/ named open fallback).
+- `index.dev2.ts` + `app/dev/ApproachTwoLabScreen.tsx` + `lib/approach2/{types,pipeline}.ts` — secondary dev entry, `EXPO_PUBLIC_DEV_ENTRY=approach2`, scripts `start:approach2` / `ios:approach2` / `android:approach2`. Stub `Approach2Pipeline` seam. `tsc --noEmit` = 0 errors.
+- `docs/APPROACH-2-RECOMMENDATION.md` (V1) — Neon High output: Fit-Anchored Photo-Twin VTON. Measurement oracle (BiRefNet+pose photogrammetry, Ramanujan+ANSUR II+tape anchor, 1.0–1.8cm MAE calibrated), Mode 3A real-photo avatar, FASHN/Gemini Image synthesis. **Superseded by V2.**
+- `docs/APPROACH-2-RECOMMENDATION-V2.md` (369 lines) — **Outfit-First, self-hosted open-weight stack on Colab L4:** Track 1 Primary = `Qwen-Image-Edit-2511` (NF4, Apache-2.0) + `FLUX.2 [klein] 4B` native multi-ref joint composition (2–3 garments 1 pass, 4-garment 2-stage); Track 2 Backup = deterministic occlusion-aware multi-pass DAG (`FitDiT`/`CatVTON` PoC, `FASHN VTON v1.5` open-weights Apache-2.0 for prod) with Z-index compiler (tuck-aware pass inversion, split-lapel hollow-center open-jacket masks) + IP-1/2/3 inter-pass QA gates; `OutfitSpec` persisted entity w/ deterministic cache keys; stacked multi-garment Fit Engine (layer bulk math); 7 engine endpoints (`/v2/outfits`, `/v2/outfits/{id}/render`, etc.); gates A2-1..A2-5 w/ O1–O6 outfit corpus (occlusion ≥90%, layer-boundary ≥85%, ΔE00 ≤8, photoreal ≥4.0/5.0); PoC cost ~$0.15–$0.75 total; Phase 2 LoRA plan on `FLUX.2-klein-4B` (trainable on our L4, ~1-2hr runs, $0).
+- **agy CLI lessons:** `--print` greedily consumes the next arg as prompt — use `--print="$PROMPT"` attached; `--mode auto` unavailable on this account (harmless warning, default mode works); model id `gemini-4-neon-high`, `--effort high` works.
+- Antigravity conversation DBs: `~/.gemini/antigravity-cli/conversations/*.db` (SQLite; copy to /tmp before sqlite3 — OpenClaw blocks state-dir access).
+
+**PENDING J SIGN-OFF:** Track 1+Track 2 selection → then engine server endpoints (engine repo per architecture rule) + Drive weight cache + harness extensions (O1–O6 picker, previews, fit cards).
+
+---
+
+
 ## Resolved M-R Design Decisions (J Approved 2026-11-30 17:16 EST)
 1. **Studio Backdrop:** Editorial Light Studio default (`#E8EAEF` cyclorama + soft contact shadow) with in-viewer Dark Studio toggle (`#181B22`).
 2. **Head Style (M-R4/M-R5 render-side):** Option A — photo-skin-toned sculptural fashion mannequin (mask out Anny interior mouth/eyeball sub-meshes `parts 1–3`, 370 verts, from render meshes; 4-pass Taubin smoothing `λ=0.5, μ=-0.53` on `head_face` only; matte skin shader; optional scalp hair-cap tone). *M-R1 makes zero geometry edits; control mesh stays bit-identical.*

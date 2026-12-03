@@ -45,3 +45,5 @@ __pycache__/
 # Feasibility spike ephemeral checkpoints & local weight cache (keep spike/exports/)
 spike/runs/
 spike/.cache/
+runpod/runpod.env
+runpod/env.private

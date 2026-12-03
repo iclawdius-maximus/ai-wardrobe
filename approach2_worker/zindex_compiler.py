@@ -1,0 +1,418 @@
+"""Z-Index Topological Pass Compiler for Multi-Garment Outfits (V2 §3A & §3B).
+
+Compiles an OutfitSpec (1–4 garments + styling flags) into:
+  1. Ordered Track 2 sequential DAG passes (`CompiledPass`), automatically
+     inverting bottom/inner_top pass order when `tuck_mode` is `tucked` or
+     `french_tuck` so the trouser waistband deterministically occludes the
+     tucked shirt hem via waistband-override pixel-lock.
+  2. Split-lapel hollow-center occlusion mask directives when `outerwear_closure`
+     is `open` (freezing the central ~36% chest/waistband corridor with a
+     16–20 px soft inner-lapel feather) vs. dilated closed outerwear masks
+     when `zipped`/`buttoned`.
+  3. Track 1 joint multi-reference stage grouping:
+     - 1–3 garments -> 1 single joint pass (all garments in joint attention)
+     - 4 garments   -> 2 joint stages (`[bottom, inner_top]` -> Inter-Pass QA -> `[mid_layer, outerwear]`).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Literal, Optional
+
+GarmentSlot = Literal["bottom", "inner_top", "mid_layer", "outerwear", "one_piece"]
+TuckMode = Literal["untucked", "tucked", "french_tuck"]
+OuterwearClosure = Literal["open", "zipped", "buttoned"]
+SleeveStyle = Literal["full", "rolled"]
+
+MaskStrategy = Literal[
+    "full_bottom",
+    "waistband_override",
+    "full_torso",
+    "one_piece_full",
+    "mid_layer_open",
+    "mid_layer_closed",
+    "split_lapel_hollow_center",
+    "closed_outerwear_dilated",
+]
+
+DEFAULT_SLOT_Z: Dict[str, int] = {
+    "bottom": 10,
+    "one_piece": 15,
+    "inner_top": 20,
+    "mid_layer": 25,
+    "outerwear": 30,
+}
+
+
+@dataclass(frozen=True)
+class LayerInput:
+    garment_id: str
+    slot: GarmentSlot
+    size: str
+    z_index: int
+    image_uri: str = ""
+    category: str = ""
+    specs_cm: Dict[str, float] = field(default_factory=dict)
+    fabric_stretch: str = "medium"
+
+
+@dataclass(frozen=True)
+class StylingFlags:
+    tuck_mode: TuckMode = "untucked"
+    outerwear_closure: OuterwearClosure = "open"
+    sleeve_style: SleeveStyle = "full"
+
+
+@dataclass(frozen=True)
+class CompiledPass:
+    pass_index: int
+    garment_id: str
+    slot: GarmentSlot
+    z_index: int
+    size: str
+    mask_strategy: MaskStrategy
+    feather_px: int
+    freeze_rules: List[str]
+    dilation_cm: float = 0.0
+    central_corridor_freeze_ratio: float = 0.0
+    tuck_transition_band_px: int = 0
+    requires_inter_pass_qa: bool = True
+    layer: Optional[LayerInput] = None
+
+
+@dataclass(frozen=True)
+class Track1StagePlan:
+    stage_index: int
+    garment_ids: List[str]
+    slots: List[GarmentSlot]
+    preserve_inner_center_chest: bool = False
+
+
+@dataclass(frozen=True)
+class CompiledOutfitPlan:
+    outfit_id: str
+    styling: StylingFlags
+    tuck_order_inverted: bool
+    passes: List[CompiledPass]
+    track1_stages: List[Track1StagePlan]
+
+    def to_summary_dict(self) -> Dict[str, Any]:
+        return {
+            "outfit_id": self.outfit_id,
+            "tuck_mode": self.styling.tuck_mode,
+            "outerwear_closure": self.styling.outerwear_closure,
+            "sleeve_style": self.styling.sleeve_style,
+            "tuck_order_inverted": self.tuck_order_inverted,
+            "track2_passes": [
+                {
+                    "pass_index": p.pass_index,
+                    "garment_id": p.garment_id,
+                    "slot": p.slot,
+                    "z_index": p.z_index,
+                    "mask_strategy": p.mask_strategy,
+                    "feather_px": p.feather_px,
+                    "freeze_rules": list(p.freeze_rules),
+                    "central_corridor_freeze_ratio": p.central_corridor_freeze_ratio,
+                    "tuck_transition_band_px": p.tuck_transition_band_px,
+                    "dilation_cm": p.dilation_cm,
+                }
+                for p in self.passes
+            ],
+            "track1_stages": [
+                {
+                    "stage_index": s.stage_index,
+                    "garment_ids": list(s.garment_ids),
+                    "slots": list(s.slots),
+                    "preserve_inner_center_chest": s.preserve_inner_center_chest,
+                }
+                for s in self.track1_stages
+            ],
+        }
+
+
+def _normalize_styling(raw: Dict[str, Any]) -> StylingFlags:
+    tuck = raw.get("tuck_mode") or raw.get("tuckMode") or "untucked"
+    closure = raw.get("outerwear_closure") or raw.get("outerwearClosure") or "open"
+    sleeve = raw.get("sleeve_style") or raw.get("sleeveStyle") or "full"
+    if tuck not in ("untucked", "tucked", "french_tuck"):
+        tuck = "untucked"
+    if closure not in ("open", "zipped", "buttoned"):
+        closure = "open"
+    if sleeve not in ("full", "rolled"):
+        sleeve = "full"
+    return StylingFlags(
+        tuck_mode=tuck,
+        outerwear_closure=closure,
+        sleeve_style=sleeve,
+    )
+
+
+def _normalize_layers(raw_layers: List[Dict[str, Any]]) -> List[LayerInput]:
+    out: List[LayerInput] = []
+    for idx, item in enumerate(raw_layers):
+        slot = str(item.get("slot", "inner_top"))
+        if slot not in DEFAULT_SLOT_Z:
+            slot = "inner_top"
+        z_index = int(item.get("z_index", DEFAULT_SLOT_Z[slot] + idx))
+        garment = item.get("garment") or {}
+        specs = garment.get("specsCm") or garment.get("specs_cm") or item.get("specs_cm") or {}
+        out.append(
+            LayerInput(
+                garment_id=str(item.get("garment_id") or garment.get("id") or f"g_{idx}"),
+                slot=slot,  # type: ignore[arg-type]
+                size=str(item.get("size") or garment.get("sizeLabel") or "M"),
+                z_index=z_index,
+                image_uri=str(item.get("image_uri") or garment.get("imageUri") or ""),
+                category=str(item.get("category") or garment.get("category") or ""),
+                specs_cm={str(k): float(v) for k, v in specs.items() if isinstance(v, (int, float))},
+                fabric_stretch=str(
+                    item.get("fabric_stretch") or garment.get("fabricStretch") or "medium"
+                ),
+            )
+        )
+    return out
+
+
+def compile_outfit_plan(
+    outfit_id: str,
+    raw_layers: List[Dict[str, Any]],
+    raw_styling: Optional[Dict[str, Any]] = None,
+) -> CompiledOutfitPlan:
+    """Compile OutfitSpec into deterministic Track 2 DAG passes and Track 1 stages."""
+    styling = _normalize_styling(raw_styling or {})
+    layers = _normalize_layers(raw_layers)
+    if not layers:
+        return CompiledOutfitPlan(
+            outfit_id=outfit_id,
+            styling=styling,
+            tuck_order_inverted=False,
+            passes=[],
+            track1_stages=[],
+        )
+
+    by_slot: Dict[str, List[LayerInput]] = {
+        "bottom": [],
+        "one_piece": [],
+        "inner_top": [],
+        "mid_layer": [],
+        "outerwear": [],
+    }
+    for layer in sorted(layers, key=lambda l: (l.z_index, l.garment_id)):
+        by_slot[layer.slot].append(layer)
+
+    has_bottom = len(by_slot["bottom"]) > 0
+    has_inner_top = len(by_slot["inner_top"]) > 0
+    has_mid = len(by_slot["mid_layer"]) > 0
+    is_tucked = styling.tuck_mode in ("tucked", "french_tuck")
+    tuck_inverted = is_tucked and has_bottom and has_inner_top
+
+    ordered: List[LayerInput] = []
+    if tuck_inverted:
+        # Case 2 (V2 §3B): Tucked -> inner_top FIRST, then bottom with waistband-override!
+        ordered.extend(by_slot["inner_top"])
+        ordered.extend(by_slot["bottom"])
+    else:
+        # Case 1 (V2 §3B): Untucked -> bottom FIRST, then inner_top overlapping waistband
+        ordered.extend(by_slot["bottom"])
+        ordered.extend(by_slot["one_piece"])
+        ordered.extend(by_slot["inner_top"])
+
+    ordered.extend(by_slot["mid_layer"])
+    ordered.extend(by_slot["outerwear"])
+
+    compiled_passes: List[CompiledPass] = []
+    for idx, layer in enumerate(ordered, start=1):
+        if layer.slot == "bottom":
+            if tuck_inverted:
+                # Waistband-override pixel-lock: freeze everything above waist_row - 12px
+                band = 12 if styling.tuck_mode == "tucked" else 18
+                compiled_passes.append(
+                    CompiledPass(
+                        pass_index=idx,
+                        garment_id=layer.garment_id,
+                        slot=layer.slot,
+                        z_index=layer.z_index,
+                        size=layer.size,
+                        mask_strategy="waistband_override",
+                        feather_px=10,
+                        freeze_rules=[
+                            "pixel_lock_above_waist_row_minus_12px",
+                            "waistband_occludes_tucked_shirt_hem",
+                        ],
+                        tuck_transition_band_px=band,
+                        layer=layer,
+                    )
+                )
+            else:
+                compiled_passes.append(
+                    CompiledPass(
+                        pass_index=idx,
+                        garment_id=layer.garment_id,
+                        slot=layer.slot,
+                        z_index=layer.z_index,
+                        size=layer.size,
+                        mask_strategy="full_bottom",
+                        feather_px=8,
+                        freeze_rules=["pixel_lock_face_hair_hands_bg"],
+                        layer=layer,
+                    )
+                )
+
+        elif layer.slot == "inner_top":
+            freeze = ["pixel_lock_face_hair_hands_bg"]
+            if has_bottom and not tuck_inverted:
+                freeze.append("pixel_lock_bottom_below_top_hem_plus_12px")
+            compiled_passes.append(
+                CompiledPass(
+                    pass_index=idx,
+                    garment_id=layer.garment_id,
+                    slot=layer.slot,
+                    z_index=layer.z_index,
+                    size=layer.size,
+                    mask_strategy="full_torso",
+                    feather_px=8,
+                    freeze_rules=freeze,
+                    layer=layer,
+                )
+            )
+
+        elif layer.slot == "one_piece":
+            compiled_passes.append(
+                CompiledPass(
+                    pass_index=idx,
+                    garment_id=layer.garment_id,
+                    slot=layer.slot,
+                    z_index=layer.z_index,
+                    size=layer.size,
+                    mask_strategy="one_piece_full",
+                    feather_px=8,
+                    freeze_rules=["pixel_lock_face_hair_hands_bg"],
+                    layer=layer,
+                )
+            )
+
+        elif layer.slot == "mid_layer":
+            is_open_mid = layer.category.lower() in ("cardigan", "vest", "open_hoodie")
+            if is_open_mid:
+                compiled_passes.append(
+                    CompiledPass(
+                        pass_index=idx,
+                        garment_id=layer.garment_id,
+                        slot=layer.slot,
+                        z_index=layer.z_index,
+                        size=layer.size,
+                        mask_strategy="mid_layer_open",
+                        feather_px=16,
+                        freeze_rules=[
+                            "freeze_central_chest_corridor_32pct",
+                            "pixel_lock_lower_legs_below_hem",
+                        ],
+                        dilation_cm=2.0,
+                        central_corridor_freeze_ratio=0.32,
+                        layer=layer,
+                    )
+                )
+            else:
+                compiled_passes.append(
+                    CompiledPass(
+                        pass_index=idx,
+                        garment_id=layer.garment_id,
+                        slot=layer.slot,
+                        z_index=layer.z_index,
+                        size=layer.size,
+                        mask_strategy="mid_layer_closed",
+                        feather_px=10,
+                        freeze_rules=[
+                            "freeze_inner_collar_peek",
+                            "pixel_lock_lower_legs_below_hem",
+                        ],
+                        dilation_cm=2.5,
+                        layer=layer,
+                    )
+                )
+
+        elif layer.slot == "outerwear":
+            if styling.outerwear_closure == "open":
+                # V2 §3B: Split-lapel hollow-center occlusion mask
+                # Outer ~32% each side, central ~36% corridor frozen (wider 40% if 4-layer stack)
+                corridor_ratio = 0.40 if has_mid else 0.36
+                compiled_passes.append(
+                    CompiledPass(
+                        pass_index=idx,
+                        garment_id=layer.garment_id,
+                        slot=layer.slot,
+                        z_index=layer.z_index,
+                        size=layer.size,
+                        mask_strategy="split_lapel_hollow_center",
+                        feather_px=18,
+                        freeze_rules=[
+                            f"freeze_central_corridor_{int(corridor_ratio * 100)}pct",
+                            "soft_feather_inner_lapel_16_20px",
+                            "pixel_lock_lower_legs_below_coat_hem",
+                        ],
+                        dilation_cm=4.0 if has_mid else 2.5,
+                        central_corridor_freeze_ratio=corridor_ratio,
+                        layer=layer,
+                    )
+                )
+            else:
+                # V2 §3B: Zipped / buttoned full closed torso/coat mask dilated by stacked ease (+3-5 cm)
+                compiled_passes.append(
+                    CompiledPass(
+                        pass_index=idx,
+                        garment_id=layer.garment_id,
+                        slot=layer.slot,
+                        z_index=layer.z_index,
+                        size=layer.size,
+                        mask_strategy="closed_outerwear_dilated",
+                        feather_px=10,
+                        freeze_rules=[
+                            "freeze_inner_collar_peek",
+                            "pixel_lock_lower_legs_below_coat_hem",
+                        ],
+                        dilation_cm=5.0 if has_mid else 3.5,
+                        layer=layer,
+                    )
+                )
+
+    # Track 1 Stage Plan (V2 §3A):
+    # 1–3 garments -> 1 single joint pass; 4+ garments -> 2 joint stages
+    if len(ordered) <= 3:
+        track1_stages = [
+            Track1StagePlan(
+                stage_index=1,
+                garment_ids=[l.garment_id for l in ordered],
+                slots=[l.slot for l in ordered],
+                preserve_inner_center_chest=False,
+            )
+        ]
+    else:
+        stage_a = [l for l in ordered if l.slot in ("bottom", "inner_top", "one_piece")]
+        stage_b = [l for l in ordered if l.slot in ("mid_layer", "outerwear")]
+        track1_stages = []
+        if stage_a:
+            track1_stages.append(
+                Track1StagePlan(
+                    stage_index=1,
+                    garment_ids=[l.garment_id for l in stage_a],
+                    slots=[l.slot for l in stage_a],
+                    preserve_inner_center_chest=False,
+                )
+            )
+        if stage_b:
+            track1_stages.append(
+                Track1StagePlan(
+                    stage_index=len(track1_stages) + 1,
+                    garment_ids=[l.garment_id for l in stage_b],
+                    slots=[l.slot for l in stage_b],
+                    preserve_inner_center_chest=(styling.outerwear_closure == "open"),
+                )
+            )
+
+    return CompiledOutfitPlan(
+        outfit_id=outfit_id,
+        styling=styling,
+        tuck_order_inverted=tuck_inverted,
+        passes=compiled_passes,
+        track1_stages=track1_stages,
+    )

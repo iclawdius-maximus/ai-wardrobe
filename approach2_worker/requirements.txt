@@ -1,0 +1,20 @@
+# Approach 2 Colab L4 GPU Worker Dependencies (Phase 1 — Off-the-Shelf Open Weights)
+# Installed inside Google Colab L4 via approach2/a2_worker.ipynb Cell 1.
+# Zero training dependencies required for Phase 1.
+
+numpy>=1.26.4
+scipy>=1.11.0
+pillow>=10.0.0
+requests>=2.31.0
+huggingface-hub>=0.27.0
+accelerate>=1.2.0
+bitsandbytes>=0.45.0
+transformers>=4.49.0
+diffusers>=0.33.0
+safetensors>=0.4.5
+einops>=0.8.0
+timm>=1.0.9
+kornia>=0.7.3
+onnxruntime-gpu>=1.19.0
+insightface>=0.7.3
+rtmlib>=0.0.12

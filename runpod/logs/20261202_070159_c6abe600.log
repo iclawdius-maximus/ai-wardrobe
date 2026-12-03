@@ -1,0 +1,1689 @@
+[bootstrap] start 2026-12-02T07:02:02Z run_id=20261202_070159_c6abe600
+NVIDIA GeForce RTX 4090, 24564 MiB, 595.112.07
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          40G   16M   40G   1% /
+/dev/nvme0n1     80G  4.0K   80G   1% /workspace
+Python 3.11.10
+[bootstrap] installing python deps
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+ERROR: pip's dependency resolver does not currently take into account all the packages that are installed. This behaviour is the source of the following dependency conflicts.
+httpcore 1.0.5 requires h11<0.15,>=0.13, but you have h11 0.16.0 which is incompatible.
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: python3 -m pip install --upgrade pip
+[bootstrap] verifying runtime imports and CUDA
+[bootstrap] import OK: torch=2.6.0+cu124
+/usr/local/lib/python3.11/dist-packages/huggingface_hub/constants.py:302: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+  warnings.warn(
+[bootstrap] import OK: diffusers=0.43.0
+[bootstrap] import OK: transformers=5.25.0
+[bootstrap] import OK: accelerate=1.11.0
+[bootstrap] import OK: bitsandbytes=0.50.2
+[bootstrap] import OK: peft=0.18.1
+[bootstrap] import OK: timm=1.0.31
+[bootstrap] import OK: einops=0.8.2
+[bootstrap] import OK: kornia=0.7.4
+[bootstrap] import OK: scipy=1.17.1
+[bootstrap] import OK: onnxruntime=1.32.0
+[bootstrap] import OK: insightface=2.1
+[bootstrap] import OK: rtmlib=ok
+[bootstrap] import OK: cv2=5.1.0
+[bootstrap] import OK: requests=2.32.3
+[bootstrap] H9 OVERRIDE MODE: diffusers=0.43.0 transformers=5.25.0
+[bootstrap] QwenImageEditPlusPipeline OK
+[bootstrap] CUDA OK: NVIDIA GeForce RTX 4090 (25.3 GB)
+[bootstrap] pre-fetching pose checkpoints via aria2c (multi-connection)
+-rw-r--r-- 1 root root 228708578 Nov 22  2023 end2end.onnx
+-rw-r--r-- 1 root root     45024 Nov 22  2023 output_onnxruntime.jpg
+[bootstrap] checkpoint pre-fetch done
+[bootstrap] fetching bundle: https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v27b.zip
+[bootstrap] bundle content-verified
+[bootstrap] starting worker (render job claims from Supabase queue)
+[2026-12-02 07:06:04 UTC] [a2-worker] BUNDLE v27b worker ready (active_pollidle_poll=10.0s, vram_cap=21.5GB, synthetic=False).
+[2026-12-02 07:06:05 UTC] [a2-worker] Processing job=c6abe600-0000-4000-8000-0000000026c3 type=outfit_render engine=track1_qwen
+[track1A] H8-CONTROL: avatar-only render (no garment references)
+/usr/local/lib/python3.11/dist-packages/huggingface_hub/constants.py:302: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+  warnings.warn(
+[track1A] GPU bf16-capable: True -> weight dtype torch.bfloat16
+/usr/local/lib/python3.11/dist-packages/diffusers/utils/deprecation_utils.py:23: FutureWarning: `torch_dtype` is deprecated and will be removed in version 1.0.0. Please use `dtype` instead.
+  deprecate("torch_dtype", "1.0.0", _TORCH_DTYPE_DEPRECATION_MESSAGE)
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:   0%|          | 0/32 [00:00<?, ?it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+    Exception ignored in:  <function BaseFileLock.__del__ at 0x77f9f9c66f20> 
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    Exception ignored in:  <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+^^^^^    ^self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+^^Exception ignored in: ^<function BaseFileLock.__del__ at 0x77f9f9c66f20>    
+    if self.is_locked:
+  if self.is_locked:
+   ^  Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+ ^ ^^^^ ^^ ^  ^^^^ ^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^
+^    ^return self._context.lock_file_fd is not None
+         ^AttributeErrorself.release(force=True):  ^  
+^^^^'UnixFileLock' object has no attribute '_context'^
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+^^
+   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+      ^^^if self.is_locked:
+^  ^^^^^^ ^  ^     return self._context.lock_file_fd is not None
+   ^
+AttributeError  :  ^^'UnixFileLock' object has no attribute '_context'^^
+ ^^   ^ Fetching 32 files:   9%|▉         | 3/32 [00:00<00:01, 22.32it/s]^ ^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^Exception ignored in: ^<function BaseFileLock.__del__ at 0x77f9f9c66f20>^
+^Traceback (most recent call last):
+^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    return self._context.lock_file_fd is not None
+            self.release(force=True)self.release(force=True) 
+   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+  
+   File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+  ^^^    ^if self.is_locked:^
+^   ^ ^^ ^ ^^     ^if self.is_locked:^^^
+^AttributeError
+^ : ^^ 'UnixFileLock' object has no attribute '_context'^^
+^ ^ ^^^ 
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+  ^^^^^^^^^^^^^    ^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+return self._context.lock_file_fd is not None
+   Exception ignored in:      return self._context.lock_file_fd is not None <function BaseFileLock.__del__ at 0x77f9f9c66f20> 
+
+ Traceback (most recent call last):
+    File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+       ^^    ^ ^ ^^^^^^^    ^self.release(force=True)^^^
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+
+    AttributeErrorif self.is_locked:: 
+'UnixFileLock' object has no attribute '_context'  
+     ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  31%|███▏      | 10/32 [00:00<00:00, 41.82it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  47%|████▋     | 15/32 [00:00<00:00, 38.92it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  59%|█████▉    | 19/32 [00:00<00:00, 34.94it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  62%|██████▎   | 20/32 [00:19<00:00, 34.94it/s]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  66%|██████▌   | 21/32 [02:43<02:53, 15.73s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  69%|██████▉   | 22/32 [03:12<02:53, 17.38s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  72%|███████▏  | 23/32 [03:13<02:13, 14.89s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  75%|███████▌  | 24/32 [03:29<01:59, 14.89s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  78%|███████▊  | 25/32 [03:30<01:30, 12.96s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  81%|████████▏ | 26/32 [04:04<01:40, 16.78s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  84%|████████▍ | 27/32 [05:14<02:16, 27.35s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  88%|████████▊ | 28/32 [05:40<01:47, 27.00s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  91%|█████████ | 29/32 [06:09<01:22, 27.48s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  94%|█████████▍| 30/32 [07:14<01:14, 37.11s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files:  97%|█████████▋| 31/32 [07:23<00:29, 29.64s/it]Fetching 32 files:  97%|█████████▋| 31/32 [07:39<00:29, 29.64s/it]Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+Fetching 32 files: 100%|██████████| 32/32 [07:43<00:00, 26.95s/it]Fetching 32 files: 100%|██████████| 32/32 [07:43<00:00, 14.49s/it]
+Loading pipeline components...:   0%|          | 0/6 [00:00<?, ?it/s]You are loading your model in 8bit or 4bit but no linear modules were found in your model. Please double check your model architecture, or submit an issue on github if you think this is a bug.
+Loading pipeline components...:  17%|█▋        | 1/6 [00:00<00:03,  1.48it/s]
+Loading checkpoint shards:   0%|          | 0/5 [00:00<?, ?it/s][A
+Loading checkpoint shards:  20%|██        | 1/5 [00:04<00:16,  4.04s/it][A
+Loading checkpoint shards:  40%|████      | 2/5 [00:12<00:19,  6.60s/it][A
+Loading checkpoint shards:  60%|██████    | 3/5 [00:19<00:13,  6.61s/it][A
+Loading checkpoint shards:  80%|████████  | 4/5 [00:27<00:07,  7.35s/it][A
+Loading checkpoint shards: 100%|██████████| 5/5 [00:28<00:00,  5.07s/it][ALoading checkpoint shards: 100%|██████████| 5/5 [00:28<00:00,  5.71s/it]
+Loading pipeline components...:  33%|███▎      | 2/6 [00:29<01:09, 17.48s/it][transformers] Qwen2_5_VLConfig got `key=rope_scaling` in kwargs but hasn't set it as attribute. For RoPE standardization you need to set `self.rope_parameters` in model's config. 
+[transformers] Unrecognized keys in `rope_parameters` for 'rope_type'='default': {'mrope_section'}
+
+Loading weights:   0%|          | 0/729 [00:00<?, ?it/s][A
+Loading weights:   0%|          | 1/729 [00:01<13:09,  1.09s/it][A
+Loading weights:   0%|          | 2/729 [00:02<12:44,  1.05s/it][A
+Loading weights:   1%|          | 4/729 [00:02<05:10,  2.33it/s][A
+Loading weights:   1%|          | 5/729 [00:02<04:00,  3.01it/s][A
+Loading weights:   1%|          | 6/729 [00:02<03:11,  3.78it/s][A
+Loading weights:   2%|▏         | 16/729 [00:02<00:43, 16.22it/s][A
+Loading weights:   3%|▎         | 19/729 [00:02<00:44, 15.81it/s][A
+Loading weights:   4%|▍         | 28/729 [00:02<00:27, 25.18it/s][A
+Loading weights:   4%|▍         | 32/729 [00:03<00:30, 23.04it/s][A
+Loading weights:   5%|▌         | 40/729 [00:03<00:22, 30.07it/s][A
+Loading weights:   6%|▌         | 44/729 [00:03<00:26, 26.04it/s][A
+Loading weights:   7%|▋         | 52/729 [00:03<00:21, 32.24it/s][A
+Loading weights:   8%|▊         | 56/729 [00:03<00:24, 27.79it/s][A
+Loading weights:   9%|▉         | 64/729 [00:04<00:19, 33.85it/s][A
+Loading weights:   9%|▉         | 68/729 [00:04<00:23, 28.35it/s][A
+Loading weights:  10%|█         | 76/729 [00:04<00:18, 34.65it/s][A
+Loading weights:  11%|█         | 80/729 [00:04<00:21, 30.36it/s][A
+Loading weights:  12%|█▏        | 88/729 [00:04<00:17, 36.47it/s][A
+Loading weights:  13%|█▎        | 92/729 [00:05<00:20, 31.00it/s][A
+Loading weights:  14%|█▎        | 100/729 [00:05<00:16, 37.11it/s][A
+Loading weights:  14%|█▍        | 104/729 [00:05<00:19, 31.44it/s][A
+Loading weights:  15%|█▌        | 112/729 [00:05<00:16, 37.56it/s][A
+Loading weights:  16%|█▌        | 117/729 [00:05<00:18, 33.53it/s][A
+Loading weights:  17%|█▋        | 124/729 [00:05<00:16, 36.94it/s][A
+Loading weights:  18%|█▊        | 128/729 [00:06<00:19, 30.25it/s][A
+Loading weights:  19%|█▊        | 136/729 [00:06<00:16, 36.35it/s][A
+Loading weights:  19%|█▉        | 140/729 [00:06<00:19, 30.13it/s][A
+Loading weights:  20%|██        | 148/729 [00:06<00:16, 35.28it/s][A
+Loading weights:  21%|██        | 152/729 [00:06<00:19, 29.26it/s][A
+Loading weights:  22%|██▏       | 160/729 [00:06<00:16, 34.80it/s][A
+Loading weights:  22%|██▏       | 164/729 [00:07<00:19, 28.88it/s][A
+Loading weights:  24%|██▎       | 172/729 [00:07<00:16, 34.63it/s][A
+Loading weights:  24%|██▍       | 176/729 [00:07<00:18, 29.22it/s][A
+Loading weights:  25%|██▌       | 184/729 [00:07<00:15, 34.81it/s][A
+Loading weights:  26%|██▌       | 188/729 [00:07<00:18, 29.31it/s][A
+Loading weights:  27%|██▋       | 196/729 [00:08<00:16, 33.26it/s][A
+Loading weights:  27%|██▋       | 200/729 [00:08<00:20, 26.42it/s][A
+Loading weights:  29%|██▊       | 208/729 [00:08<00:16, 31.56it/s][A
+Loading weights:  29%|██▉       | 212/729 [00:08<00:18, 27.84it/s][A
+Loading weights:  30%|███       | 220/729 [00:08<00:15, 33.67it/s][A
+Loading weights:  31%|███       | 224/729 [00:09<00:17, 29.48it/s][A
+Loading weights:  32%|███▏      | 232/729 [00:09<00:13, 36.41it/s][A
+Loading weights:  32%|███▏      | 236/729 [00:09<00:15, 31.15it/s][A
+Loading weights:  33%|███▎      | 244/729 [00:09<00:13, 36.46it/s][A
+Loading weights:  34%|███▍      | 248/729 [00:09<00:15, 30.21it/s][A
+Loading weights:  35%|███▌      | 256/729 [00:10<00:13, 34.81it/s][A
+Loading weights:  36%|███▌      | 260/729 [00:10<00:16, 28.82it/s][A
+Loading weights:  37%|███▋      | 268/729 [00:10<00:13, 34.08it/s][A
+Loading weights:  37%|███▋      | 272/729 [00:10<00:16, 27.98it/s][A
+Loading weights:  38%|███▊      | 280/729 [00:10<00:13, 33.02it/s][A
+Loading weights:  39%|███▉      | 284/729 [00:11<00:16, 27.28it/s][A
+Loading weights:  40%|████      | 292/729 [00:11<00:13, 32.78it/s][A
+Loading weights:  41%|████      | 296/729 [00:11<00:15, 28.35it/s][A
+Loading weights:  42%|████▏     | 304/729 [00:11<00:12, 34.46it/s][A
+Loading weights:  42%|████▏     | 308/729 [00:11<00:15, 27.43it/s][A
+Loading weights:  43%|████▎     | 316/729 [00:12<00:13, 31.44it/s][A
+Loading weights:  44%|████▍     | 320/729 [00:12<00:15, 25.66it/s][A
+Loading weights:  45%|████▍     | 328/729 [00:12<00:13, 29.98it/s][A
+Loading weights:  46%|████▌     | 332/729 [00:12<00:15, 24.99it/s][A
+Loading weights:  49%|████▊     | 355/729 [00:12<00:06, 56.76it/s][A
+Loading weights:  53%|█████▎    | 385/729 [00:12<00:03, 100.18it/s][A
+Loading weights:  57%|█████▋    | 419/729 [00:13<00:02, 148.31it/s][A
+Loading weights:  62%|██████▏   | 455/729 [00:13<00:01, 195.57it/s][A
+Loading weights:  67%|██████▋   | 489/729 [00:13<00:01, 227.55it/s][A
+Loading weights:  72%|███████▏  | 523/729 [00:13<00:00, 251.36it/s][A
+Loading weights:  76%|███████▌  | 553/729 [00:13<00:00, 258.29it/s][A
+Loading weights:  81%|████████  | 589/729 [00:13<00:00, 283.75it/s][A
+Loading weights:  85%|████████▌ | 623/729 [00:13<00:00, 296.16it/s][A
+Loading weights:  90%|█████████ | 657/729 [00:13<00:00, 305.18it/s][A
+Loading weights:  95%|█████████▍| 691/729 [00:13<00:00, 314.14it/s][A
+Loading weights: 100%|█████████▉| 726/729 [00:14<00:00, 297.38it/s][ALoading weights: 100%|██████████| 729/729 [00:14<00:00, 51.85it/s] 
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/liger-kernels/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/liger-kernels/tree/2f438996e49be98739e35ed96eb6553683490ee9/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/metadata.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fmetadata.json?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fmetadata.json=&etag=%220c3eb5ca8dfe3e9c7ef2b3384afe1370eacb0b79%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fmetadata.json?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fmetadata.json=&etag=%220c3eb5ca8dfe3e9c7ef2b3384afe1370eacb0b79%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/liger-kernels/tree/2f438996e49be98739e35ed96eb6553683490ee9?recursive=true&expand=false "HTTP/1.1 200 OK"
+
+Fetching 21 files:   0%|          | 0/21 [00:00<?, ?it/s][AINFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/_ops.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2F_ops.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2F_ops.py=&etag=%22be5d3576b1bc229d9bd377e5d9165c10abed0f9f%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/dyt.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2F_ops.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2F_ops.py=&etag=%22be5d3576b1bc229d9bd377e5d9165c10abed0f9f%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/geglu.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/__init__.py "HTTP/1.1 307 Temporary Redirect"
+
+Fetching 21 files:   5%|▍         | 1/21 [00:00<00:02,  8.89it/s][AINFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/jsd.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fdyt.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fdyt.py=&etag=%223ab8606e188faa1658003ef5d2baac4f79347a4f%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fgeglu.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fgeglu.py=&etag=%22cab9d8cd803b01e4a70ac100f62a346e4c813d2b%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fjsd.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fjsd.py=&etag=%22fc8939d6ca43b5a3bd6054c4695ea174eb7e3fe3%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/group_norm.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fdyt.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fdyt.py=&etag=%223ab8606e188faa1658003ef5d2baac4f79347a4f%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fgeglu.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fgeglu.py=&etag=%22cab9d8cd803b01e4a70ac100f62a346e4c813d2b%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fjsd.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fjsd.py=&etag=%22fc8939d6ca43b5a3bd6054c4695ea174eb7e3fe3%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fgroup_norm.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fgroup_norm.py=&etag=%227b85363b941881da8a0106ed8cf7cad9828033a0%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/kl_div.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fgroup_norm.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fgroup_norm.py=&etag=%227b85363b941881da8a0106ed8cf7cad9828033a0%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/fused_linear_cross_entropy.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/layer_norm.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/metadata.json.sigstore "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/layers.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Ffused_linear_cross_entropy.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Ffused_linear_cross_entropy.py=&etag=%2210c19bd539a4fedb6582abae7c2305542e7c8696%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Flayer_norm.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Flayer_norm.py=&etag=%2290d7cbf2feb81bad3067c4b6b5805fd3ef11ed3e%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fmetadata.json.sigstore?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fmetadata.json.sigstore=&etag=%221dbecb5c55097a4a4b53bdbf97403df38e12abc3%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Ffused_linear_cross_entropy.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Ffused_linear_cross_entropy.py=&etag=%2210c19bd539a4fedb6582abae7c2305542e7c8696%22 "HTTP/1.1 200 OK"
+
+Fetching 21 files:  33%|███▎      | 7/21 [00:00<00:00, 32.01it/s][AINFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/qwen2vl_mrope.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Flayer_norm.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Flayer_norm.py=&etag=%2290d7cbf2feb81bad3067c4b6b5805fd3ef11ed3e%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fmetadata.json.sigstore?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fmetadata.json.sigstore=&etag=%221dbecb5c55097a4a4b53bdbf97403df38e12abc3%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fqwen2vl_mrope.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fqwen2vl_mrope.py=&etag=%22cdbd7255add2d891bea1249040cba7f6ab1f60e4%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fqwen2vl_mrope.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fqwen2vl_mrope.py=&etag=%22cdbd7255add2d891bea1249040cba7f6ab1f60e4%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/rms_norm.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/rope.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/swiglu.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Frms_norm.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Frms_norm.py=&etag=%220a76a5a581fb05744c8a804244455b4b9bce7a96%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2F__init__.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2F__init__.py=&etag=%222da566ad486370d9d985075cf05b858a1e7f7656%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2F__init__.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2F__init__.py=&etag=%222da566ad486370d9d985075cf05b858a1e7f7656%22 "HTTP/1.1 200 OK"
+
+Fetching 21 files:  52%|█████▏    | 11/21 [00:00<00:00, 29.86it/s][AINFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/symbols.json "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fkl_div.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fkl_div.py=&etag=%22f0c4c5e093e5f20cfeb364e0fba4961be356cdcb%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/tiled_mlp.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Ftiled_mlp.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Ftiled_mlp.py=&etag=%22ac7c127613f98aaaa3f9f0fd36b2dfdcd5dfb6c5%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Flayers.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Flayers.py=&etag=%22840d659e85049428a4138b674da628fb6edebdc5%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fkl_div.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fkl_div.py=&etag=%22f0c4c5e093e5f20cfeb364e0fba4961be356cdcb%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Flayers.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Flayers.py=&etag=%22840d659e85049428a4138b674da628fb6edebdc5%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Ftiled_mlp.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Ftiled_mlp.py=&etag=%22ac7c127613f98aaaa3f9f0fd36b2dfdcd5dfb6c5%22 "HTTP/1.1 200 OK"
+
+Fetching 21 files:  67%|██████▋   | 14/21 [00:00<00:00, 26.80it/s][AINFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/tvd.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/utils.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Ftvd.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Ftvd.py=&etag=%22e6ed753ad5a7c392f5328cc73d1702fc88cd679a%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Frope.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Frope.py=&etag=%22639ff81bc8d8ac0a5b9544da115d4c0d679277a7%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+         INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fswiglu.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fswiglu.py=&etag=%229776e44ad3126ec338ecfcef5801f371839aaf90%22 "HTTP/1.1 200 OK"
+  ^^^^^^^Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+^  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Futils.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Futils.py=&etag=%227288873e968b244caf404e53513f3d9f7aadd975%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Frms_norm.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Frms_norm.py=&etag=%220a76a5a581fb05744c8a804244455b4b9bce7a96%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Frope.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Frope.py=&etag=%22639ff81bc8d8ac0a5b9544da115d4c0d679277a7%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fswiglu.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fswiglu.py=&etag=%229776e44ad3126ec338ecfcef5801f371839aaf90%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Futils.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Futils.py=&etag=%227288873e968b244caf404e53513f3d9f7aadd975%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fsymbols.json?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fsymbols.json=&etag=%22ad1ae9576b8482bfec8e266d895175cd989a58ef%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Ftvd.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Ftvd.py=&etag=%22e6ed753ad5a7c392f5328cc73d1702fc88cd679a%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+
+    Fetching 21 files:  90%|█████████ | 19/21 [00:00<00:00, 29.06it/s]if self.is_locked:
+[A       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fsymbols.json?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fsymbols.json=&etag=%22ad1ae9576b8482bfec8e266d895175cd989a58ef%22 "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/kernels/kernels-community/liger-kernels/resolve/2f438996e49be98739e35ed96eb6553683490ee9/build/torch-cuda/cross_entropy.py "HTTP/1.1 307 Temporary Redirect"
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fcross_entropy.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fcross_entropy.py=&etag=%22f3a130567199b3696c0a59f62e5085fe41fff1a1%22 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/resolve-cache/kernels/kernels-community/liger-kernels/2f438996e49be98739e35ed96eb6553683490ee9/build%2Ftorch-cuda%2Fcross_entropy.py?%2Fkernels%2Fkernels-community%2Fliger-kernels%2Fresolve%2F2f438996e49be98739e35ed96eb6553683490ee9%2Fbuild%2Ftorch-cuda%2Fcross_entropy.py=&etag=%22f3a130567199b3696c0a59f62e5085fe41fff1a1%22 "HTTP/1.1 200 OK"
+Fetching 21 files: 100%|██████████| 21/21 [00:01<00:00, 17.71it/s]
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/rotary` (revision: version 2), layer `apply_rotary_transformers`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/5c678aa6d49045821ce21046d161f6156cc221ab/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/rotary/tree/refs%2Fheads%2Fv2/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `rotary_pos_emb` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/activation` (revision: version 1), layer `Silu`
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/organizations/kernels-community/overview "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/f033bbb9325d7a5c19f3ed4178842fffbdf73920/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/refs "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/kernels/kernels-community/activation/tree/refs%2Fheads%2Fv1/build?recursive=false&expand=false "HTTP/1.1 200 OK"
+INFO:kernels._internals.layer.layer:Kernel for layer `SiLU` on cuda could not be loaded; using the original forward.
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+INFO:root:Using function/layer from repo `kernels-community/liger-kernels` (revision: version 4), layer `LigerRMSNorm`
+Loading pipeline components...:  50%|█████     | 3/6 [01:28<01:49, 36.39s/it]Loading pipeline components...:  67%|██████▋   | 4/6 [01:29<00:44, 22.15s/it]Loading pipeline components...: 100%|██████████| 6/6 [01:29<00:00, 10.58s/it]Loading pipeline components...: 100%|██████████| 6/6 [01:29<00:00, 14.97s/it]
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/lightx2v/Qwen-Image-Edit-2511-Lightning/tree/main?recursive=true&expand=false "HTTP/1.1 200 OK"
+[track1A] LoRA repo lightx2v/Qwen-Image-Edit-2511-Lightning files: ['.gitattributes', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-fp32.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-fp32.safetensors', 'README.md', 'qwen_image_edit_2511_fp8_e4m3fn_scaled.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_8steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_comfyui_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_1.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_10.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_11.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_12.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_13.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_14.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_15.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_16.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_17.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_18.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_19.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_2.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_20.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_21.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_22.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_23.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_24.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_25.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_26.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_27.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_28.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_29.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_3.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_30.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_31.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_32.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_33.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_34.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_35.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_36.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_37.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_38.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_39.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_4.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_40.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_41.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_42.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_43.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_44.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_45.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_46.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_47.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_48.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_49.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_5.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_50.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_51.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_52.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_53.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_54.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_55.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_56.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_57.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_58.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_59.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_6.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_7.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_8.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_9.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/diffusion_pytorch_model.safetensors.index.json', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/non_block.safetensors']
+[track1A] LoRA resolved weight_name=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+INFO:httpx2:HTTP Request: HEAD https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning/resolve/main/Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors "HTTP/1.1 302 Found"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/lightx2v/Qwen-Image-Edit-2511-Lightning/xet-read-token/107d238d68b8387e32843d0b4a2e24ceb0d3ad86 "HTTP/1.1 200 OK"
+Exception ignored in: <function BaseFileLock.__del__ at 0x77f9f9c66f20>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 317, in __del__
+    self.release(force=True)
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 280, in release
+    if self.is_locked:
+       ^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/filelock/_api.py", line 190, in is_locked
+    return self._context.lock_file_fd is not None
+           ^^^^^^^^^^^^^
+AttributeError: 'UnixFileLock' object has no attribute '_context'
+[track1A] Lightning LoRA status: loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+[track1A] render params: steps=8 cfg=1.0 lora=loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors imgs=1 res=768x1024 seed=43
+[track1A] PIPE CALL: cfg=1.0 steps=8 imgs=1 res=768x1024
+/usr/local/lib/python3.11/dist-packages/bitsandbytes/backends/cuda/ops.py:957: UserWarning: inner dimension (3420) is not aligned for fast kernel with blocksize=64, falling back to slower implementation.
+  warn(
+  0%|          | 0/8 [00:00<?, ?it/s] 12%|█▎        | 1/8 [00:07<00:54,  7.83s/it] 25%|██▌       | 2/8 [00:09<00:24,  4.09s/it] 38%|███▊      | 3/8 [00:10<00:14,  2.89s/it] 50%|█████     | 4/8 [00:12<00:09,  2.33s/it] 62%|██████▎   | 5/8 [00:13<00:06,  2.02s/it] 75%|███████▌  | 6/8 [00:15<00:03,  1.83s/it] 88%|████████▊ | 7/8 [00:16<00:01,  1.71s/it]100%|██████████| 8/8 [00:18<00:00,  1.63s/it]100%|██████████| 8/8 [00:18<00:00,  2.26s/it]
+[track1A] RENDER OUT: sha1=cbad62b48d2d shape=(1024, 768, 3)
+[a2-worker] debug frame uploaded: debug_avatar.png
+[a2-worker] debug frame uploaded: debug_cand_raw.png
+[2026-12-02 07:16:32 UTC] [a2-worker] Completed job=c6abe600-0000-4000-8000-0000000026c3 vram={'peak_limit_gb': 21.5, 'current_gb': 0.07, 'peak_observed_gb': 0.07, 'resident_gpu': ['track1_qwen'], 'pinned_cpu': [], 'evictions': 0}

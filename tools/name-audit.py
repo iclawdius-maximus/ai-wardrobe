@@ -14,6 +14,7 @@ Usage: venv-python tools/name-audit.py  -> exit 1 if any issues found.
 import ast, builtins, sys, os
 
 MODULES = [
+    # Frozen spike/ M0–M3a modules (relative to spike/)
     "common.py",
     "m0_reconstruct.py",
     "render_studio.py",
@@ -28,6 +29,30 @@ MODULES = [
     "m2_drape.py",
     "m3_compose.py",
     "worker.py",
+    # Approach 2 Colab L4 Worker modules (relative to repo root)
+    "approach2_worker/__init__.py",
+    "approach2_worker/config.py",
+    "approach2_worker/vram_manager.py",
+    "approach2_worker/zindex_compiler.py",
+    "approach2_worker/metric_fit_guide.py",
+    "approach2_worker/pixel_lock.py",
+    "approach2_worker/inter_pass_qa.py",
+    "approach2_worker/perception.py",
+    "approach2_worker/track1_synth.py",
+    "approach2_worker/track2_dag.py",
+    "approach2_worker/vlm_fallback.py",
+    "approach2_worker/supabase_client.py",
+    "approach2_worker/worker.py",
+    # Approach 2 Stateless Engine Server modules (relative to repo root)
+    "approach2_engine/__init__.py",
+    "approach2_engine/config.py",
+    "approach2_engine/models.py",
+    "approach2_engine/photogrammetry.py",
+    "approach2_engine/fit_engine.py",
+    "approach2_engine/cache_key.py",
+    "approach2_engine/storage.py",
+    "approach2_engine/vlm_client.py",
+    "approach2_engine/app.py",
 ]
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -58,20 +83,28 @@ def module_defined(tree):
             names.add(node.target.id)
     return names
 
+def _iter_functions(tree):
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node.name, node
+        elif isinstance(node, ast.ClassDef):
+            for sub in node.body:
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    yield f"{node.name}.{sub.name}", sub
+
+
 def main():
     issues = 0
     for mod in MODULES:
-        path = os.path.join(REPO, "spike", mod)
+        path = os.path.join(REPO, mod) if "/" in mod else os.path.join(REPO, "spike", mod)
         src = open(path).read()
         tree = ast.parse(src)
         global_names = module_defined(tree) | SAFE
 
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef):
-                continue
+        for qualname, node in _iter_functions(tree):
             defined = set()
             a = node.args
-            for arg in [*a.args, *a.kwonlyargs]:
+            for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs]:
                 defined.add(arg.arg)
             if a.vararg: defined.add(a.vararg.arg)
             if a.kwarg: defined.add(a.kwarg.arg)
@@ -82,6 +115,12 @@ def main():
                     defined.add(sub.arg)
                 elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     defined.add(sub.name)
+                elif isinstance(sub, ast.Import):
+                    for alias in sub.names:
+                        defined.add((alias.asname or alias.name).split(".")[0])
+                elif isinstance(sub, ast.ImportFrom):
+                    for alias in sub.names:
+                        defined.add(alias.asname or alias.name)
                 elif isinstance(sub, ast.ExceptHandler) and sub.name:
                     defined.add(sub.name)
                 elif isinstance(sub, ast.comprehension):
@@ -94,11 +133,11 @@ def main():
             missing = sorted(loads - defined - global_names)
             if missing:
                 issues += 1
-                print(f"{mod} :: {node.name} (line {node.lineno}) — UNDEFINED: {missing}")
+                print(f"{mod} :: {qualname} (line {node.lineno}) — UNDEFINED: {missing}")
     if issues:
         print(f"AUDIT FAILED — {issues} function(s) with undefined names")
         sys.exit(1)
-    print("AUDIT CLEAN — 0 undefined names across all edited modules")
+    print(f"AUDIT CLEAN — 0 undefined names across all {len(MODULES)} audited modules")
 
 if __name__ == "__main__":
     main()

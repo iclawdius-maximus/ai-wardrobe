@@ -1,0 +1,483 @@
+/**
+ * Staged First-Run Pipeline Client.
+ *
+ * Reuses `lib/approach2/queue.ts` (Supabase Storage `captures/<id>/` +
+ * `approach2_jobs` fallback) and the Fly Engine Server
+ * (`https://ai-wardrobe-approach2-engine.fly.dev`).
+ *
+ * Polling contract: poll job status every 10 seconds (`POLL_INTERVAL_MS = 10_000`),
+ * honoring the <= 5 minute capture-to-reveal budget. Auto-retries transient errors
+ * up to 2x invisibly within the owning stage.
+ */
+
+import {
+  enqueueJob,
+  pollJobUntilDone,
+  uploadCaptureImage,
+  type QueuedJob,
+} from '../../../lib/approach2/queue';
+import {
+  SLOT_Z_INDEX,
+  type AvatarProfile,
+  type DigitizedGarment,
+  type GarmentPhotoSource,
+  type UiGarmentSlot,
+} from '../types';
+
+export const ENGINE_BASE_URL = (
+  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_APPROACH2_ENGINE_URL) ||
+  'https://ai-wardrobe-approach2-engine.fly.dev'
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+export const POLL_INTERVAL_MS = 10_000;
+export const STAGE_JOB_TIMEOUT_MS = 300_000; // 5 min budget per plan v1
+export const RENDER_JOB_TIMEOUT_MS = 360_000; // up to 6 min with invisible QA retry
+const MAX_TRANSIENT_RETRIES = 2;
+
+export interface StageJobCallbacks {
+  onProgress?: (stageLabel: string, elapsedSec: number) => void;
+  signal?: AbortSignal;
+}
+
+interface EngineJobStatus {
+  job_id?: string;
+  id?: string;
+  job_type?: string;
+  status: string;
+  stage?: string;
+  engine?: string | null;
+  render_uri?: string | null;
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new Error('CANCELLED');
+  }
+}
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new Error('CANCELLED');
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('CANCELLED'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function pollEngineOrSupabaseJob(
+  jobId: string,
+  timeoutMs: number,
+  callbacks: StageJobCallbacks = {},
+): Promise<EngineJobStatus> {
+  const started = Date.now();
+  const deadline = started + timeoutMs;
+
+  while (Date.now() < deadline) {
+    throwIfAborted(callbacks.signal);
+    const elapsedSec = Math.floor((Date.now() - started) / 1000);
+
+    // 1. Try Fly Engine Server GET /v2/jobs/{jobId}
+    try {
+      const res = await fetch(`${ENGINE_BASE_URL}/v2/jobs/${encodeURIComponent(jobId)}`, {
+        signal: callbacks.signal,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as EngineJobStatus;
+        callbacks.onProgress?.(data.stage ?? data.status ?? 'working', elapsedSec);
+        if (data.status === 'complete' || data.status === 'failed') {
+          return data;
+        }
+        await sleepWithAbort(POLL_INTERVAL_MS, callbacks.signal);
+        continue;
+      }
+    } catch (err) {
+      if (err instanceof Error && (err.name === 'AbortError' || err.message === 'CANCELLED')) {
+        throw new Error('CANCELLED');
+      }
+      // Fall through to Supabase job poll
+    }
+
+    // 2. Fallback: poll Supabase `approach2_jobs` directly via existing queue helper
+    try {
+      const singlePoll: QueuedJob = await pollJobUntilDone(jobId, {
+        timeoutMs: POLL_INTERVAL_MS + 1000,
+        intervalMs: POLL_INTERVAL_MS,
+        onUpdate: (j) => callbacks.onProgress?.(j.stage || j.status, elapsedSec),
+      });
+      if (singlePoll.status === 'complete' || singlePoll.status === 'failed') {
+        return {
+          job_id: singlePoll.id,
+          job_type: singlePoll.jobType,
+          status: singlePoll.status,
+          stage: singlePoll.stage,
+          render_uri: singlePoll.renderUri,
+          result: singlePoll.result,
+          error: singlePoll.error,
+        };
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'CANCELLED') throw err;
+      // Ignore single-poll timeout; outer loop enforces full timeoutMs
+    }
+
+    await sleepWithAbort(POLL_INTERVAL_MS, callbacks.signal);
+  }
+
+  throw new Error('TIMEOUT');
+}
+
+async function runWithSilentRetry<T>(
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+    throwIfAborted(signal);
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof Error && (err.message === 'CANCELLED' || err.message === 'TIMEOUT')) {
+        throw err;
+      }
+      lastErr = err;
+      if (attempt < MAX_TRANSIENT_RETRIES) {
+        await sleepWithAbort(1500, signal);
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('STAGE_FAILED');
+}
+
+/**
+ * Stage 1 -> Stage 2:
+ * Uploads front capture to storage `captures/<subjectId>/` and enqueues `avatar` job (mode3a).
+ */
+export async function runAvatarBuildStage(
+  subjectId: string,
+  localFrontUri: string,
+  callbacks: StageJobCallbacks = {},
+): Promise<AvatarProfile> {
+  return runWithSilentRetry(async () => {
+    throwIfAborted(callbacks.signal);
+    callbacks.onProgress?.('uploading', 0);
+
+    // Upload to Supabase Storage `approach2-artifacts/captures/<subjectId>/<ts>_front.jpg`
+    const frontImageUrl = await uploadCaptureImage(subjectId, 'front', localFrontUri);
+    throwIfAborted(callbacks.signal);
+
+    let avatarId = `av_${subjectId}_mode3a`;
+    let jobId: string | null = null;
+    let measurementsCm: Record<string, number> = {};
+    let pxPerCm = 4.8;
+
+    // Submit to Fly Engine POST /v2/avatar (mode3a)
+    try {
+      const res = await fetch(`${ENGINE_BASE_URL}/v2/avatar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subject_id: subjectId,
+          front_image_url: frontImageUrl,
+          mode: 'mode3a',
+        }),
+        signal: callbacks.signal,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        if (typeof data.avatar_id === 'string') avatarId = data.avatar_id;
+        if (typeof data.job_id === 'string') jobId = data.job_id;
+        if (data.measurements_cm && typeof data.measurements_cm === 'object') {
+          measurementsCm = data.measurements_cm as Record<string, number>;
+        }
+        if (typeof data.px_per_cm === 'number' && data.px_per_cm > 0) {
+          pxPerCm = data.px_per_cm;
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw new Error('CANCELLED');
+    }
+
+    // Fallback: enqueue directly into Supabase `approach2_jobs`
+    if (!jobId) {
+      jobId = await enqueueJob('avatar', {
+        avatar_id: avatarId,
+        subject_id: subjectId,
+        front_image_url: frontImageUrl,
+        mode: 'mode3a',
+      });
+    }
+
+    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS, callbacks);
+    if (done.status === 'failed') {
+      throw new Error(done.error || 'AVATAR_BUILD_FAILED');
+    }
+
+    const resObj = (done.result || {}) as Record<string, unknown>;
+    const avatarUri =
+      (typeof done.render_uri === 'string' && done.render_uri) ||
+      (typeof resObj.preview_uri === 'string' && resObj.preview_uri) ||
+      frontImageUrl;
+    const bodyHeightPx =
+      typeof resObj.body_height_px === 'number' ? resObj.body_height_px : undefined;
+
+    return {
+      avatarId,
+      subjectId,
+      frontImageUrl,
+      localFrontUri,
+      avatarUri,
+      pxPerCm,
+      bodyHeightPx,
+      measurementsCm,
+      createdAt: new Date().toISOString(),
+    };
+  }, callbacks.signal);
+}
+
+/**
+ * Stage 3 -> Stage 4:
+ * Uploads garment snap to `captures/<subjectId>/` and enqueues `garment_digitize` job.
+ */
+export async function runGarmentDigitizeStage(
+  subjectId: string,
+  draft: {
+    localUri: string;
+    slot: UiGarmentSlot;
+    size: string;
+    source: GarmentPhotoSource;
+  },
+  callbacks: StageJobCallbacks = {},
+): Promise<DigitizedGarment> {
+  return runWithSilentRetry(async () => {
+    throwIfAborted(callbacks.signal);
+    callbacks.onProgress?.('uploading', 0);
+
+    const garmentId = `g_${draft.slot}_${Date.now().toString(36)}`;
+    const garmentImageUri = await uploadCaptureImage(
+      subjectId,
+      `garment_${draft.slot}`,
+      draft.localUri,
+    );
+    throwIfAborted(callbacks.signal);
+
+    const sizeLabel = draft.size.trim() || (draft.slot === 'bottom' ? '32x30' : 'M');
+    const displayName =
+      draft.slot === 'inner_top'
+        ? `Top (${sizeLabel})`
+        : draft.slot === 'bottom'
+          ? `Bottom (${sizeLabel})`
+          : `Outerwear (${sizeLabel})`;
+
+    let jobId: string | null = null;
+    let specsCm: Record<string, number> | undefined;
+
+    // Submit to Fly Engine POST /v2/garments/digitize
+    try {
+      const res = await fetch(`${ENGINE_BASE_URL}/v2/garments/digitize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          garment_id: garmentId,
+          name: displayName,
+          image_url: garmentImageUri,
+          garment_image_uri: garmentImageUri,
+          slot: draft.slot,
+          size_label: sizeLabel,
+          size: sizeLabel,
+          source: draft.source,
+          normalize_flatlay: false,
+        }),
+        signal: callbacks.signal,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        if (typeof data.job_id === 'string') jobId = data.job_id;
+        if (data.specs_cm && typeof data.specs_cm === 'object') {
+          specsCm = data.specs_cm as Record<string, number>;
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw new Error('CANCELLED');
+    }
+
+    // Fallback: enqueue directly into Supabase `approach2_jobs`
+    if (!jobId) {
+      jobId = await enqueueJob('garment_digitize', {
+        garment_id: garmentId,
+        image_url: garmentImageUri,
+        garment_image_uri: garmentImageUri,
+        slot: draft.slot,
+        size: sizeLabel,
+        source: draft.source,
+        normalize_flatlay: false,
+      });
+    }
+
+    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS, callbacks);
+    if (done.status === 'failed') {
+      throw new Error(done.error || 'GARMENT_DIGITIZE_FAILED');
+    }
+
+    const resObj = (done.result || {}) as Record<string, unknown>;
+    const cutoutUri =
+      (typeof done.render_uri === 'string' && done.render_uri) ||
+      (typeof resObj.cutout_uri === 'string' && resObj.cutout_uri) ||
+      garmentImageUri;
+
+    return {
+      garmentId,
+      name: displayName,
+      slot: draft.slot,
+      size: sizeLabel,
+      source: draft.source,
+      originalImageUri: garmentImageUri,
+      cutoutUri,
+      specsCm,
+      createdAt: new Date().toISOString(),
+    };
+  }, callbacks.signal);
+}
+
+/**
+ * Stage 5 (The Reveal) & Stage 6 (Cached Closet Compose):
+ * Submits `outfit_render` with cached `avatar_uri`, sorted `layers[]`, and styling defaults.
+ * Checks Fly Engine render cache first (1-pass instant hit if already rendered);
+ * routes single outerwear to Track 2 FASHN v1.5 and multi-layer / inner outfits to Track 1 INT8 (v34b).
+ */
+export async function runOutfitRenderStage(
+  avatar: AvatarProfile,
+  garments: DigitizedGarment[],
+  callbacks: StageJobCallbacks = {},
+): Promise<{ outfitId: string; renderUri: string; engineUsed: string; cacheHit: boolean }> {
+  return runWithSilentRetry(async () => {
+    throwIfAborted(callbacks.signal);
+    const sorted = [...garments].sort(
+      (a, b) => (SLOT_Z_INDEX[a.slot] ?? 20) - (SLOT_Z_INDEX[b.slot] ?? 20),
+    );
+    const outfitId = `out_${avatar.subjectId}_${sorted.map((g) => g.garmentId).join('_')}`.slice(0, 64);
+
+    // Verified v34b routing: single outerwear -> Track 2 FASHN v1.5; otherwise Track 1 INT8
+    const isSingleOuterwear = sorted.length === 1 && sorted[0].slot === 'outerwear';
+    const engine = isSingleOuterwear ? 'track2_vton' : 'track1_qwen';
+
+    const styling = {
+      tuck_mode: 'untucked' as const,
+      outerwear_closure: 'open' as const,
+      sleeve_style: 'full' as const,
+    };
+
+    const layersPayload = sorted.map((g) => ({
+      garment_id: g.garmentId,
+      slot: g.slot,
+      z_index: SLOT_Z_INDEX[g.slot] ?? 20,
+      size: g.size,
+      image_uri: g.cutoutUri,
+    }));
+
+    // 1. Try Fly Engine /v2/outfits + /render for instant cache hit
+    let jobId: string | null = null;
+    try {
+      const createRes = await fetch(`${ENGINE_BASE_URL}/v2/outfits`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          outfit_id: outfitId,
+          avatar_id: avatar.avatarId,
+          styling,
+          layers: layersPayload,
+          body_measurements_cm: avatar.measurementsCm ?? {},
+        }),
+        signal: callbacks.signal,
+      });
+
+      if (createRes.ok) {
+        const created = (await createRes.json()) as Record<string, unknown>;
+        const persistedId = String(created.outfit_id ?? outfitId);
+        const renderRes = await fetch(
+          `${ENGINE_BASE_URL}/v2/outfits/${encodeURIComponent(persistedId)}/render`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              engine: isSingleOuterwear ? 'track2_dag_fashn15' : 'track1_qwen',
+              seed: 43,
+            }),
+            signal: callbacks.signal,
+          },
+        );
+        if (renderRes.ok) {
+          const rp = (await renderRes.json()) as Record<string, unknown>;
+          if (rp.cache_hit && typeof rp.render_uri === 'string') {
+            return {
+              outfitId: persistedId,
+              renderUri: rp.render_uri,
+              engineUsed: String(rp.engine ?? engine),
+              cacheHit: true,
+            };
+          }
+          if (typeof rp.job_id === 'string' && rp.job_id) {
+            jobId = rp.job_id;
+          }
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw new Error('CANCELLED');
+    }
+
+    // 2. Fallback / direct Supabase `approach2_jobs` enqueue carrying verified v34b payload flags
+    if (!jobId) {
+      const workerPayload: Record<string, unknown> = isSingleOuterwear
+        ? {
+            engine: 'track2_vton',
+            vton_provider: 'fashn',
+            aspect_fix: true,
+            fit_mode: 'keyed',
+            avatar_uri: avatar.avatarUri,
+            styling,
+            px_per_cm: avatar.pxPerCm || 4.8,
+            seed: 43,
+            layers: layersPayload,
+          }
+        : {
+            engine: 'track1_qwen',
+            quant_mode: 'nf8',
+            qwen_cfg: 1.0,
+            letterbox_refs: true,
+            ref_mode: 'indices',
+            ref_scale: 'calibrated',
+            fit_mode: 'keyed',
+            aspect_fix: true,
+            vertical_qa: true,
+            avatar_uri: avatar.avatarUri,
+            styling,
+            px_per_cm: avatar.pxPerCm || 4.8,
+            seed: 43,
+            layers: layersPayload,
+          };
+
+      jobId = await enqueueJob('outfit_render', workerPayload, outfitId);
+    }
+
+    const done = await pollEngineOrSupabaseJob(jobId, RENDER_JOB_TIMEOUT_MS, callbacks);
+    if (done.status === 'failed' || !done.render_uri) {
+      throw new Error(done.error || 'OUTFIT_RENDER_FAILED');
+    }
+
+    return {
+      outfitId,
+      renderUri: done.render_uri,
+      engineUsed: String(done.engine ?? engine),
+      cacheHit: false,
+    };
+  }, callbacks.signal);
+}

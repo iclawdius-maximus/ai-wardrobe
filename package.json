@@ -42,9 +42,13 @@
   },
   "scripts": {
     "start": "expo start",
+    "start:approach2": "EXPO_PUBLIC_DEV_ENTRY=approach2 expo start",
     "android": "expo run:android",
+    "android:approach2": "EXPO_PUBLIC_DEV_ENTRY=approach2 expo run:android",
+    "ios:approach2": "EXPO_PUBLIC_DEV_ENTRY=approach2 expo run:ios",
     "ios": "expo run:ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "approach2:worker-zip": "mkdir -p dist && rm -f dist/a2_worker_bundle.zip && zip -r dist/a2_worker_bundle.zip approach2_worker approach2/a2_worker.ipynb -x '*/__pycache__/*' '*.pyc' '*.DS_Store'"
   },
   "private": true
 }

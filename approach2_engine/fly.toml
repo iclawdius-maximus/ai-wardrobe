@@ -1,0 +1,33 @@
+# fly.toml app configuration file generated for ai-wardrobe-approach2-engine on 2026-11-30T22:55:02-05:00
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
+app = 'ai-wardrobe-approach2-engine'
+primary_region = 'iad'
+
+[build]
+  dockerfile = 'Dockerfile'
+
+[env]
+  APPROACH2_ENGINE_VERSION = 'a2-v2.0'
+  PORT = '8080'
+  VLM_PROVIDER = 'local_qwen25vl'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '10s'
+    method = 'GET'
+    path = '/health'
+
+[[vm]]
+  size = 'shared-cpu-1x'
+  memory = '512mb'

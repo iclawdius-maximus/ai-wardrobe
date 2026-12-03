@@ -1,0 +1,8 @@
+[bootstrap] start 2026-12-02T21:54:05Z run_id=20261202_215402_d1ffe100
+NVIDIA L40, 46068 MiB, 595.112.07
+Filesystem                   Size  Used Avail Use% Mounted on
+overlay                       40G   16M   40G   1% /
+mfs#us-ks-2.runpod.net:9421  873T  596T  278T  69% /workspace
+Python 3.11.10
+[bootstrap] installing python deps
+[bootstrap] pip (torch) starting attempt #1

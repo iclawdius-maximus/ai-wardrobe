@@ -1,0 +1,232 @@
+[bootstrap] start 2026-12-02T01:23:55Z run_id=20261202_012352_c1a7e100
+NVIDIA GeForce RTX 4090, 24564 MiB, 595.112.07
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          40G   16M   40G   1% /
+/dev/nvme0n1     80G  4.0K   80G   1% /workspace
+Python 3.11.10
+[bootstrap] installing python deps
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3
+[notice] To update, run: python3 -m pip install --upgrade pip
+[bootstrap] verifying runtime imports and CUDA
+[bootstrap] import OK: torch=2.4.1+cu124
+[bootstrap] import OK: diffusers=0.36.0
+[bootstrap] import OK: transformers=4.57.1
+[bootstrap] import OK: accelerate=1.11.0
+[bootstrap] import OK: bitsandbytes=0.50.2
+[bootstrap] import OK: peft=0.18.1
+[bootstrap] import OK: timm=1.0.31
+[bootstrap] import OK: einops=0.8.2
+[bootstrap] import OK: kornia=0.7.4
+[bootstrap] import OK: scipy=1.17.1
+[bootstrap] import OK: onnxruntime=1.32.0
+[bootstrap] import OK: insightface=2.1
+[bootstrap] import OK: rtmlib=ok
+[bootstrap] import OK: cv2=5.1.0
+[bootstrap] import OK: requests=2.32.3
+[bootstrap] H1 PINNED OK: diffusers=0.36.0 transformers=4.57.1
+[bootstrap] QwenImageEditPlusPipeline OK
+[bootstrap] CUDA OK: NVIDIA GeForce RTX 4090 (25.3 GB)
+[bootstrap] pre-fetching pose checkpoints via aria2c (multi-connection)
+-rw-r--r-- 1 root root 228708578 Nov 22  2023 end2end.onnx
+-rw-r--r-- 1 root root     45024 Nov 22  2023 output_onnxruntime.jpg
+[bootstrap] checkpoint pre-fetch done
+[bootstrap] fetching bundle: https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v23.zip
+[bootstrap] bundle content-verified
+[bootstrap] starting worker (render job claims from Supabase queue)
+[2026-12-02 01:30:21 UTC] [a2-worker] BUNDLE v23 worker ready (active_pollidle_poll=10.0s, vram_cap=21.5GB, synthetic=False).
+[2026-12-02 01:30:21 UTC] [a2-worker] Processing job=c1a7e100-0000-4000-8000-0000000021b2 type=outfit_render engine=track1_qwen
+A new version of the following files was downloaded from https://huggingface.co/ZhengPeng7/BiRefNet:
+- BiRefNet_config.py
+. Make sure to double-check they do not contain any added malicious code. To avoid downloading new versions of the code file, you can pin a revision.
+A new version of the following files was downloaded from https://huggingface.co/ZhengPeng7/BiRefNet:
+- birefnet.py
+. Make sure to double-check they do not contain any added malicious code. To avoid downloading new versions of the code file, you can pin a revision.
+Using a slow image processor as `use_fast` is unset and a slow processor was saved with this model. `use_fast=True` will be the default behavior in v4.52, even if the model was saved with a slow processor. This will result in minor differences in outputs. You'll still be able to use a slow processor with `use_fast=False`.
+/usr/local/lib/python3.11/dist-packages/transformers/image_processing_base.py:417: UserWarning: The following named arguments are not valid for `SegformerImageProcessor.__init__` and were ignored: 'reduce_labels'
+  image_processor = cls(**image_processor_dict)
+/usr/local/lib/python3.11/dist-packages/onnxruntime/capi/onnxruntime_inference_collection.py:197: UserWarning: Specified provider 'CUDAExecutionProvider' is not in available provider names.Available providers: 'AzureExecutionProvider, CPUExecutionProvider'
+  warnings.warn(
+load /workspace/a2-cache/torch/hub/checkpoints/yolox_m_8xb8-300e_humanart-c2c7a14a.onnx with onnxruntime backend
+[0;93m2026-12-02 01:30:48.987172583 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1701'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-02 01:30:48.987220384 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1706'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-02 01:30:48.987242525 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1709'. It is not used by any node and should be removed from the model.[m
+load /workspace/a2-cache/torch/hub/checkpoints/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx with onnxruntime backend
+download_path: /root/.insightface/models/buffalo_l
+Downloading /root/.insightface/models/buffalo_l.zip from https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip...
+  0%|          | 0/281857 [00:00<?, ?KB/s]  0%|          | 205/281857 [00:00<02:23, 1960.58KB/s]  0%|          | 402/281857 [00:00<06:22, 734.92KB/s]   0%|          | 513/281857 [00:00<09:21, 500.84KB/s]  0%|          | 587/281857 [00:01<15:09, 309.26KB/s]  0%|          | 637/281857 [00:01<16:26, 285.07KB/s]  0%|          | 677/281857 [00:01<17:44, 264.19KB/s]  0%|          | 717/281857 [00:02<18:01, 259.88KB/s]  0%|          | 749/281857 [00:02<17:50, 262.47KB/s]  0%|          | 781/281857 [00:03<1:05:05, 71.96KB/s]  0%|          | 813/281857 [00:03<55:38, 84.18KB/s]    0%|          | 834/281857 [00:04<50:22, 92.97KB/s]  0%|          | 861/281857 [00:04<43:24, 107.89KB/s]  0%|          | 893/281857 [00:04<37:41, 124.26KB/s]  0%|          | 925/281857 [00:04<32:08, 145.71KB/s]  0%|          | 947/281857 [00:04<39:12, 119.39KB/s]  0%|          | 965/281857 [00:04<36:41, 127.61KB/s]  0%|          | 983/281857 [00:05<35:16, 132.70KB/s]  0%|          | 1005/281857 [00:05<33:10, 141.12KB/s]  0%|          | 1053/281857 [00:05<23:00, 203.37KB/s]  0%|          | 1101/281857 [00:05<18:48, 248.79KB/s]  0%|          | 1149/281857 [00:05<16:02, 291.63KB/s]  0%|          | 1197/281857 [00:05<14:06, 331.55KB/s]  0%|          | 1233/281857 [00:06<24:20, 192.09KB/s]  0%|          | 1261/281857 [00:06<23:33, 198.53KB/s]  0%|          | 1293/281857 [00:06<21:29, 217.59KB/s]  0%|          | 1325/281857 [00:06<20:51, 224.21KB/s]  0%|          | 1352/281857 [00:06<20:45, 225.17KB/s]  0%|          | 1378/281857 [00:06<34:28, 135.58KB/s]  0%|          | 1398/281857 [00:07<43:41, 106.98KB/s]  1%|          | 1421/281857 [00:07<38:40, 120.87KB/s]  1%|          | 1453/281857 [00:07<33:24, 139.89KB/s]  1%|          | 1485/281857 [00:07<28:41, 162.83KB/s]  1%|          | 1517/281857 [00:07<26:24, 176.91KB/s]  1%|          | 1549/281857 [00:07<24:32, 190.32KB/s]  1%|          | 1581/281857 [00:08<23:16, 200.77KB/s]  1%|          | 1613/281857 [00:08<21:34, 216.45KB/s]  1%|          | 1661/281857 [00:08<17:10, 271.94KB/s]  1%|          | 1837/281857 [00:08<07:25, 629.16KB/s]  1%|          | 2205/281857 [00:08<03:19, 1405.00KB/s]  1%|          | 2733/281857 [00:08<01:54, 2429.24KB/s]  1%|          | 3341/281857 [00:08<01:23, 3318.17KB/s]  1%|▏         | 3690/281857 [00:09<04:01, 1152.81KB/s]  1%|▏         | 3948/281857 [00:10<06:29, 712.84KB/s]   1%|▏         | 4138/281857 [00:11<08:37, 536.84KB/s]  2%|▏         | 4279/281857 [00:11<11:26, 404.51KB/s]  2%|▏         | 4383/281857 [00:12<14:58, 308.73KB/s]  2%|▏         | 4460/281857 [00:12<14:48, 312.04KB/s]  2%|▏         | 4524/281857 [00:12<14:19, 322.67KB/s]  2%|▏         | 4581/281857 [00:13<13:58, 330.71KB/s]  2%|▏         | 4633/281857 [00:13<20:28, 225.75KB/s]  2%|▏         | 4672/281857 [00:13<20:34, 224.59KB/s]  2%|▏         | 4706/281857 [00:14<19:49, 232.94KB/s]  2%|▏         | 4739/281857 [00:14<19:50, 232.81KB/s]  2%|▏         | 4769/281857 [00:14<19:20, 238.76KB/s]  2%|▏         | 4813/281857 [00:14<18:28, 249.92KB/s]  2%|▏         | 4845/281857 [00:14<18:34, 248.62KB/s]  2%|▏         | 4873/281857 [00:18<2:20:07, 32.95KB/s]  2%|▏         | 4893/281857 [00:18<2:02:15, 37.76KB/s]  2%|▏         | 4910/281857 [00:18<1:45:20, 43.82KB/s]  2%|▏         | 4941/281857 [00:18<1:17:22, 59.65KB/s]  2%|▏         | 4973/281857 [00:18<58:51, 78.40KB/s]    2%|▏         | 5069/281857 [00:18<27:30, 167.66KB/s]  2%|▏         | 5309/281857 [00:18<10:15, 449.58KB/s]  2%|▏         | 5693/281857 [00:18<04:46, 964.61KB/s]  2%|▏         | 5877/281857 [00:19<04:20, 1058.42KB/s]  2%|▏         | 6047/281857 [00:19<09:02, 508.04KB/s]   2%|▏         | 6173/281857 [00:21<22:03, 208.33KB/s]  2%|▏         | 6263/281857 [00:22<23:32, 195.17KB/s]  2%|▏         | 6331/281857 [00:22<24:44, 185.56KB/s]  2%|▏         | 6383/281857 [00:22<25:31, 179.92KB/s]  2%|▏         | 6424/281857 [00:23<24:18, 188.82KB/s]  2%|▏         | 6461/281857 [00:23<26:24, 173.77KB/s]  2%|▏         | 6491/281857 [00:23<25:35, 179.34KB/s]  2%|▏         | 6525/281857 [00:23<23:27, 195.59KB/s]  2%|▏         | 6573/281857 [00:23<20:06, 228.24KB/s]  2%|▏         | 6605/281857 [00:23<18:54, 242.64KB/s]  2%|▏         | 6637/281857 [00:24<19:49, 231.40KB/s]  2%|▏         | 6669/281857 [00:24<18:32, 247.27KB/s]  2%|▏         | 6701/281857 [00:24<19:51, 230.93KB/s]  2%|▏         | 6733/281857 [00:24<19:26, 235.85KB/s]  2%|▏         | 6781/281857 [00:24<16:01, 286.01KB/s]  2%|▏         | 6845/281857 [00:24<13:26, 340.97KB/s]  2%|▏         | 6893/281857 [00:24<13:09, 348.39KB/s]  2%|▏         | 6930/281857 [00:25<15:18, 299.43KB/s]  2%|▏         | 6962/281857 [00:25<16:15, 281.89KB/s]  2%|▏         | 7005/281857 [00:25<15:57, 287.13KB/s]  2%|▏         | 7035/281857 [00:25<15:47, 289.97KB/s]  3%|▎         | 7065/281857 [00:25<15:57, 286.90KB/s]  3%|▎         | 7095/281857 [00:25<16:59, 269.61KB/s]  3%|▎         | 7123/281857 [00:25<16:49, 272.12KB/s]  3%|▎         | 7151/281857 [00:26<30:33, 149.85KB/s]  3%|▎         | 7181/281857 [00:26<26:27, 172.98KB/s]  3%|▎         | 7205/281857 [00:26<34:38, 132.14KB/s]  3%|▎         | 7224/281857 [00:26<45:11, 101.28KB/s]  3%|▎         | 7239/281857 [00:27<42:19, 108.16KB/s]  3%|▎         | 7254/281857 [00:27<40:51, 112.03KB/s]  3%|▎         | 7269/281857 [00:27<40:17, 113.60KB/s]  3%|▎         | 7283/281857 [00:27<1:00:50, 75.22KB/s]  3%|▎         | 7309/281857 [00:27<52:55, 86.46KB/s]    3%|▎         | 7325/281857 [00:27<46:50, 97.67KB/s]  3%|▎         | 7357/281857 [00:29<2:24:29, 31.66KB/s]  3%|▎         | 7373/281857 [00:30<1:58:15, 38.69KB/s]  3%|▎         | 7405/281857 [00:30<1:17:52, 58.74KB/s]  3%|▎         | 7453/281857 [00:30<46:41, 97.93KB/s]    3%|▎         | 7485/281857 [00:30<38:57, 117.37KB/s]  3%|▎         | 7509/281857 [00:30<34:41, 131.80KB/s]  3%|▎         | 7533/281857 [00:30<34:23, 132.95KB/s]  3%|▎         | 7565/281857 [00:30<28:53, 158.22KB/s]  3%|▎         | 7613/281857 [00:30<21:00, 217.58KB/s]  3%|▎         | 7661/281857 [00:31<21:01, 217.44KB/s]  3%|▎         | 7709/281857 [00:31<17:48, 256.51KB/s]  3%|▎         | 7740/281857 [00:31<18:48, 242.88KB/s]  3%|▎         | 7768/281857 [00:31<19:24, 235.40KB/s]  3%|▎         | 7805/281857 [00:31<27:51, 163.99KB/s]  3%|▎         | 7837/281857 [00:32<26:26, 172.77KB/s]  3%|▎         | 7869/281857 [00:32<24:59, 182.73KB/s]  3%|▎         | 7901/281857 [00:32<24:45, 184.39KB/s]  3%|▎         | 7922/281857 [00:32<34:55, 130.75KB/s]  3%|▎         | 7939/281857 [00:32<36:07, 126.35KB/s]  3%|▎         | 7965/281857 [00:33<33:16, 137.19KB/s]  3%|▎         | 7997/281857 [00:33<28:13, 161.73KB/s]  3%|▎         | 8016/281857 [00:33<27:39, 165.05KB/s]  3%|▎         | 8045/281857 [00:33<41:12, 110.75KB/s]  3%|▎         | 8061/281857 [00:33<39:25, 115.76KB/s]  3%|▎         | 8093/281857 [00:33<33:38, 135.59KB/s]  3%|▎         | 8125/281857 [00:34<29:30, 154.60KB/s]  3%|▎         | 8157/281857 [00:34<28:55, 157.68KB/s]  3%|▎         | 8189/281857 [00:34<28:14, 161.49KB/s]  3%|▎         | 8207/281857 [00:34<37:43, 120.90KB/s]  3%|▎         | 8221/281857 [00:35<51:41, 88.23KB/s]   3%|▎         | 8237/281857 [00:35<46:58, 97.07KB/s]  3%|▎         | 8253/281857 [00:35<44:16, 103.01KB/s]  3%|▎         | 8285/281857 [00:35<33:45, 135.05KB/s]  3%|▎         | 8333/281857 [00:35<24:14, 188.05KB/s]  3%|▎         | 8365/281857 [00:35<23:12, 196.35KB/s]  3%|▎         | 8387/281857 [00:35<24:59, 182.35KB/s]  3%|▎         | 8407/281857 [00:36<28:47, 158.31KB/s]  3%|▎         | 8429/281857 [00:36<28:33, 159.54KB/s]  3%|▎         | 8446/281857 [00:36<31:57, 142.58KB/s]  3%|▎         | 8461/281857 [00:36<33:41, 135.27KB/s]  3%|▎         | 8493/281857 [00:36<31:21, 145.31KB/s]  3%|▎         | 8525/281857 [00:36<25:48, 176.54KB/s]  3%|▎         | 8573/281857 [00:37<20:06, 226.59KB/s]  3%|▎         | 8597/281857 [00:37<23:24, 194.56KB/s]  3%|▎         | 8621/281857 [00:37<24:42, 184.29KB/s]  3%|▎         | 8641/281857 [00:37<25:50, 176.17KB/s]  3%|▎         | 8669/281857 [00:37<40:20, 112.85KB/s]  3%|▎         | 8685/281857 [00:38<38:53, 117.05KB/s]  3%|▎         | 8717/281857 [00:38<30:03, 151.43KB/s]  3%|▎         | 8829/281857 [00:38<13:20, 340.98KB/s]  3%|▎         | 9021/281857 [00:38<06:39, 682.34KB/s]  3%|▎         | 9229/281857 [00:38<04:44, 957.31KB/s]  3%|▎         | 9340/281857 [00:38<05:00, 905.41KB/s]  3%|▎         | 9442/281857 [00:38<05:43, 793.44KB/s]  3%|▎         | 9565/281857 [00:38<05:06, 888.25KB/s]  3%|▎         | 9853/281857 [00:39<03:18, 1369.88KB/s]  4%|▎         | 10221/281857 [00:39<02:18, 1962.75KB/s]  4%|▍         | 10797/281857 [00:39<01:31, 2972.68KB/s]  4%|▍         | 11213/281857 [00:39<01:22, 3268.01KB/s]  4%|▍         | 11560/281857 [00:39<03:22, 1336.63KB/s]  4%|▍         | 11820/281857 [00:40<06:18, 713.58KB/s]   4%|▍         | 12011/281857 [00:42<13:12, 340.46KB/s]  4%|▍         | 12148/281857 [00:43<15:16, 294.36KB/s]  4%|▍         | 12249/281857 [00:43<14:32, 308.98KB/s]  4%|▍         | 12334/281857 [00:43<13:06, 342.51KB/s]  4%|▍         | 12494/281857 [00:43<10:09, 441.82KB/s]  4%|▍         | 12597/281857 [00:43<09:05, 493.36KB/s]  5%|▍         | 12695/281857 [00:44<08:49, 508.31KB/s]  5%|▍         | 12781/281857 [00:44<08:09, 549.99KB/s]  5%|▍         | 12865/281857 [00:44<09:43, 461.31KB/s]  5%|▍         | 12933/281857 [00:44<11:40, 384.02KB/s]  5%|▍         | 12988/281857 [00:44<12:07, 369.50KB/s]  5%|▍         | 13038/281857 [00:45<11:28, 390.30KB/s]  5%|▍         | 13262/281857 [00:45<06:06, 732.07KB/s]  5%|▍         | 13662/281857 [00:45<03:10, 1405.16KB/s]  5%|▍         | 14078/281857 [00:45<02:13, 2008.45KB/s]  5%|▌         | 14462/281857 [00:45<01:52, 2367.51KB/s]  5%|▌         | 14736/281857 [00:45<02:01, 2194.56KB/s]  5%|▌         | 14984/281857 [00:46<05:19, 835.31KB/s]   5%|▌         | 15167/281857 [00:46<04:54, 906.07KB/s]  5%|▌         | 15334/281857 [00:46<04:31, 981.00KB/s]  5%|▌         | 15492/281857 [00:46<04:18, 1030.20KB/s]  6%|▌         | 15662/281857 [00:46<03:53, 1141.18KB/s]  6%|▌         | 16030/281857 [00:47<02:41, 1650.15KB/s]  6%|▌         | 16478/281857 [00:47<01:56, 2277.38KB/s]  6%|▌         | 17182/281857 [00:47<01:17, 3416.37KB/s]  6%|▋         | 17966/281857 [00:47<00:58, 4532.39KB/s]  7%|▋         | 18606/281857 [00:47<00:52, 5003.92KB/s]  7%|▋         | 19262/281857 [00:47<00:48, 5430.05KB/s]  7%|▋         | 19845/281857 [00:47<00:48, 5348.16KB/s]  7%|▋         | 20408/281857 [00:47<00:49, 5326.59KB/s]  7%|▋         | 20960/281857 [00:47<01:10, 3681.45KB/s]  8%|▊         | 21410/281857 [00:48<01:31, 2855.65KB/s]  8%|▊         | 21871/281857 [00:48<01:22, 3154.13KB/s]  8%|▊         | 22496/281857 [00:48<01:08, 3799.18KB/s]  8%|▊         | 23103/281857 [00:48<00:59, 4316.22KB/s]  9%|▊         | 24031/281857 [00:48<00:46, 5527.43KB/s]  9%|▉         | 25087/281857 [00:48<00:37, 6830.91KB/s]  9%|▉         | 26329/281857 [00:48<00:30, 8343.92KB/s] 10%|▉         | 27727/281857 [00:48<00:25, 9898.01KB/s] 10%|█         | 29274/281857 [00:49<00:21, 11483.27KB/s] 11%|█         | 30989/281857 [00:49<00:19, 13118.65KB/s] 11%|█▏        | 32413/281857 [00:49<00:19, 13086.77KB/s] 12%|█▏        | 33751/281857 [00:49<00:40, 6092.38KB/s]  13%|█▎        | 35409/281857 [00:49<00:31, 7773.31KB/s] 14%|█▍        | 38813/281857 [00:49<00:19, 12666.49KB/s] 16%|█▌        | 44969/281857 [00:50<00:10, 22943.57KB/s] 18%|█▊        | 51977/281857 [00:50<00:06, 33828.56KB/s] 20%|██        | 57537/281857 [00:50<00:05, 39227.54KB/s] 23%|██▎       | 64235/281857 [00:50<00:04, 46482.75KB/s] 25%|██▍       | 70433/281857 [00:50<00:04, 50697.47KB/s] 27%|██▋       | 75994/281857 [00:50<00:04, 49802.01KB/s] 29%|██▉       | 82945/281857 [00:50<00:03, 55250.65KB/s] 32%|███▏      | 90717/281857 [00:50<00:03, 61603.96KB/s] 34%|███▍      | 97117/281857 [00:50<00:03, 55692.80KB/s] 37%|███▋      | 104254/281857 [00:51<00:02, 59901.13KB/s] 40%|███▉      | 112210/281857 [00:51<00:02, 65355.65KB/s] 42%|████▏     | 118957/281857 [00:51<00:02, 63629.66KB/s] 45%|████▍     | 125473/281857 [00:56<00:35, 4407.84KB/s]  46%|████▌     | 130074/281857 [00:58<00:43, 3459.22KB/s] 47%|████▋     | 133354/281857 [00:59<00:46, 3212.12KB/s] 48%|████▊     | 135724/281857 [01:00<00:40, 3572.66KB/s] 49%|████▉     | 137642/281857 [01:00<00:35, 4012.29KB/s] 49%|████▉     | 139340/281857 [01:00<00:31, 4553.55KB/s] 50%|█████     | 140956/281857 [01:00<00:28, 4998.08KB/s] 51%|█████     | 142352/281857 [01:00<00:25, 5485.72KB/s] 51%|█████     | 143618/281857 [01:00<00:22, 6150.76KB/s] 51%|█████▏    | 145022/281857 [01:00<00:19, 7080.21KB/s] 52%|█████▏    | 146609/281857 [01:01<00:16, 8349.09KB/s] 53%|█████▎    | 147997/281857 [01:01<00:15, 8881.78KB/s] 53%|█████▎    | 149296/281857 [01:03<01:03, 2090.81KB/s] 53%|█████▎    | 150225/281857 [01:03<00:53, 2481.25KB/s] 54%|█████▍    | 152046/281857 [01:03<00:35, 3628.77KB/s] 55%|█████▌    | 155718/281857 [01:03<00:18, 6753.14KB/s] 56%|█████▋    | 159072/281857 [01:03<00:12, 9936.40KB/s] 57%|█████▋    | 161430/281857 [01:04<00:23, 5159.38KB/s] 58%|█████▊    | 163151/281857 [01:05<00:32, 3611.47KB/s] 58%|█████▊    | 164410/281857 [01:06<00:35, 3332.49KB/s] 59%|█████▊    | 165367/281857 [01:06<00:33, 3517.64KB/s] 59%|█████▉    | 166181/281857 [01:06<00:31, 3715.03KB/s] 59%|█████▉    | 166902/281857 [01:06<00:33, 3382.77KB/s] 59%|█████▉    | 167479/281857 [01:06<00:33, 3446.79KB/s] 60%|█████▉    | 168080/281857 [01:06<00:30, 3763.65KB/s] 60%|█████▉    | 168848/281857 [01:07<00:25, 4363.65KB/s] 60%|██████    | 169792/281857 [01:07<00:21, 5267.80KB/s] 61%|██████    | 170736/281857 [01:07<00:18, 6104.39KB/s] 61%|██████    | 171984/281857 [01:07<00:14, 7537.03KB/s] 62%|██████▏   | 173360/281857 [01:07<00:11, 9049.21KB/s] 62%|██████▏   | 174949/281857 [01:07<00:09, 10813.32KB/s] 63%|██████▎   | 176655/281857 [01:07<00:08, 12473.94KB/s] 63%|██████▎   | 178514/281857 [01:07<00:07, 14170.44KB/s] 64%|██████▍   | 180569/281857 [01:07<00:06, 15981.18KB/s] 65%|██████▍   | 182799/281857 [01:07<00:05, 17803.49KB/s] 66%|██████▌   | 185155/281857 [01:08<00:04, 19483.17KB/s] 66%|██████▋   | 187380/281857 [01:08<00:04, 20297.14KB/s] 67%|██████▋   | 190024/281857 [01:08<00:04, 22114.56KB/s] 68%|██████▊   | 192878/281857 [01:08<00:03, 24015.82KB/s] 69%|██████▉   | 195871/281857 [01:08<00:03, 25771.42KB/s] 71%|███████   | 199021/281857 [01:08<00:03, 27480.23KB/s] 72%|███████▏  | 202387/281857 [01:08<00:02, 29327.32KB/s] 73%|███████▎  | 205891/281857 [01:08<00:02, 31036.31KB/s] 74%|███████▍  | 209002/281857 [01:08<00:02, 30320.45KB/s] 75%|███████▌  | 212043/281857 [01:08<00:02, 29195.02KB/s] 76%|███████▋  | 214976/281857 [01:09<00:02, 27536.88KB/s] 77%|███████▋  | 217997/281857 [01:09<00:02, 28267.93KB/s] 78%|███████▊  | 220846/281857 [01:09<00:02, 25979.92KB/s] 79%|███████▉  | 223490/281857 [01:09<00:02, 22651.27KB/s] 80%|████████  | 225849/281857 [01:09<00:02, 19680.40KB/s] 81%|████████  | 227930/281857 [01:09<00:02, 18322.05KB/s] 82%|████████▏ | 229841/281857 [01:09<00:03, 16704.38KB/s] 82%|████████▏ | 231573/281857 [01:10<00:03, 15099.07KB/s] 83%|████████▎ | 233133/281857 [01:10<00:04, 11901.42KB/s] 83%|████████▎ | 234437/281857 [01:10<00:04, 11166.15KB/s] 84%|████████▎ | 235625/281857 [01:10<00:04, 11206.51KB/s] 84%|████████▍ | 236942/281857 [01:10<00:03, 11619.37KB/s] 84%|████████▍ | 238161/281857 [01:10<00:03, 11759.70KB/s] 85%|████████▍ | 239374/281857 [01:10<00:03, 11681.06KB/s] 85%|████████▌ | 240567/281857 [01:10<00:03, 11486.58KB/s] 86%|████████▌ | 241838/281857 [01:11<00:03, 11740.88KB/s] 86%|████████▌ | 243026/281857 [01:11<00:03, 11089.82KB/s] 87%|████████▋ | 244149/281857 [01:11<00:03, 9767.85KB/s]  87%|████████▋ | 245158/281857 [01:11<00:03, 9552.50KB/s] 87%|████████▋ | 246221/281857 [01:11<00:03, 9822.25KB/s] 88%|████████▊ | 247469/281857 [01:11<00:03, 10499.70KB/s] 88%|████████▊ | 248873/281857 [01:11<00:02, 11484.89KB/s] 89%|████████▊ | 250043/281857 [01:11<00:02, 10953.91KB/s] 89%|████████▉ | 251293/281857 [01:11<00:02, 11383.98KB/s] 90%|████████▉ | 252749/281857 [01:12<00:02, 12275.53KB/s] 90%|█████████ | 254335/281857 [01:12<00:02, 13310.52KB/s] 91%|█████████ | 256132/281857 [01:12<00:01, 14671.11KB/s] 92%|█████████▏| 257975/281857 [01:12<00:01, 15777.38KB/s] 92%|█████████▏| 259844/281857 [01:12<00:01, 16638.76KB/s] 93%|█████████▎| 262091/281857 [01:12<00:01, 18371.27KB/s] 94%|█████████▍| 264461/281857 [01:12<00:00, 19928.00KB/s] 95%|█████████▍| 266461/281857 [01:12<00:00, 19650.86KB/s] 95%|█████████▌| 268432/281857 [01:12<00:00, 18635.03KB/s] 96%|█████████▌| 270310/281857 [01:12<00:00, 18354.22KB/s] 97%|█████████▋| 272155/281857 [01:13<00:00, 17526.07KB/s] 97%|█████████▋| 273934/281857 [01:13<00:00, 17571.70KB/s] 98%|█████████▊| 275926/281857 [01:13<00:00, 18242.46KB/s] 99%|█████████▊| 278077/281857 [01:13<00:00, 19162.97KB/s] 99%|█████████▉| 280389/281857 [01:13<00:00, 20320.40KB/s]100%|██████████| 281857/281857 [01:13<00:00, 3831.44KB/s] 
+/usr/local/lib/python3.11/dist-packages/insightface/utils/face_align.py:23: FutureWarning: `estimate` is deprecated since version 0.26 and will be removed in version 2.2. Please use `SimilarityTransform.from_estimate` class constructor instead.
+  tform.estimate(lmk, dst)
+[track1A] GPU bf16-capable: True -> weight dtype torch.bfloat16
+Loading pipeline components...:   0%|          | 0/6 [00:00<?, ?it/s]Loading pipeline components...:  17%|█▋        | 1/6 [00:00<00:04,  1.10it/s]The config attributes {'zero_cond_t': True} were passed to QwenImageTransformer2DModel, but are not expected and will be ignored. Please verify your config.json configuration file.
+
+Loading checkpoint shards:   0%|          | 0/5 [00:00<?, ?it/s][A
+Loading checkpoint shards:  20%|██        | 1/5 [00:08<00:35,  8.92s/it][A
+Loading checkpoint shards:  40%|████      | 2/5 [00:17<00:26,  8.81s/it][A
+Loading checkpoint shards:  60%|██████    | 3/5 [00:26<00:18,  9.00s/it][A
+Loading checkpoint shards:  80%|████████  | 4/5 [00:36<00:09,  9.20s/it][A
+Loading checkpoint shards: 100%|██████████| 5/5 [00:37<00:00,  6.22s/it][ALoading checkpoint shards: 100%|██████████| 5/5 [00:37<00:00,  7.47s/it]
+Loading pipeline components...:  33%|███▎      | 2/6 [00:39<01:31, 22.80s/it]`torch_dtype` is deprecated! Use `dtype` instead!
+
+Loading checkpoint shards:   0%|          | 0/4 [00:00<?, ?it/s][A
+Loading checkpoint shards:  25%|██▌       | 1/4 [00:09<00:28,  9.47s/it][A
+Loading checkpoint shards:  50%|█████     | 2/4 [00:20<00:20, 10.37s/it][A
+Loading checkpoint shards:  75%|███████▌  | 3/4 [00:29<00:09,  9.72s/it][A
+Loading checkpoint shards: 100%|██████████| 4/4 [00:31<00:00,  6.84s/it][ALoading checkpoint shards: 100%|██████████| 4/4 [00:31<00:00,  7.96s/it]
+Loading pipeline components...:  67%|██████▋   | 4/6 [01:11<00:37, 18.62s/it]You are loading your model in 8bit or 4bit but no linear modules were found in your model. Please double check your model architecture, or submit an issue on github if you think this is a bug.
+Loading pipeline components...:  83%|████████▎ | 5/6 [01:11<00:12, 12.99s/it]Loading pipeline components...: 100%|██████████| 6/6 [01:11<00:00,  9.07s/it]Loading pipeline components...: 100%|██████████| 6/6 [01:11<00:00, 11.99s/it]
+[track1A] LoRA repo lightx2v/Qwen-Image-Edit-2511-Lightning files: ['.gitattributes', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-fp32.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors', 'Qwen-Image-Edit-2511-Lightning-8steps-V1.0-fp32.safetensors', 'README.md', 'qwen_image_edit_2511_fp8_e4m3fn_scaled.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_8steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_comfyui_4steps_v1.0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_0.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_1.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_10.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_11.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_12.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_13.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_14.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_15.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_16.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_17.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_18.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_19.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_2.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_20.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_21.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_22.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_23.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_24.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_25.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_26.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_27.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_28.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_29.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_3.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_30.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_31.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_32.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_33.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_34.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_35.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_36.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_37.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_38.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_39.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_4.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_40.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_41.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_42.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_43.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_44.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_45.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_46.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_47.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_48.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_49.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_5.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_50.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_51.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_52.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_53.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_54.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_55.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_56.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_57.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_58.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_59.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_6.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_7.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_8.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/block_9.safetensors', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/diffusion_pytorch_model.safetensors.index.json', 'qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_split/non_block.safetensors']
+[track1A] LoRA resolved weight_name=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+[track1A] Lightning LoRA status: loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors
+[track1A] render params: steps=8 cfg=1.0 lora=loaded:{'transformer': ['lightning8']} fname=Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors imgs=2 res=768x1024 seed=44
+[track1A] PIPE CALL: cfg=1.0 steps=8 imgs=2 res=768x1024
+/usr/local/lib/python3.11/dist-packages/bitsandbytes/backends/cuda/ops.py:957: UserWarning: inner dimension (3420) is not aligned for fast kernel with blocksize=64, falling back to slower implementation.
+  warn(
+  0%|          | 0/8 [00:00<?, ?it/s]  0%|          | 0/8 [00:04<?, ?it/s]
+[2026-12-02 01:36:49 UTC] [a2-worker] ERROR job=c1a7e100-0000-4000-8000-0000000021b2: scaled_dot_product_attention() got an unexpected keyword argument 'enable_gqa'
+Traceback (most recent call last):
+  File "/workspace/ai-wardrobe-a2/approach2_worker/worker.py", line 399, in run_loop
+    outcome = self.process_job(claimed)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/ai-wardrobe-a2/approach2_worker/worker.py", line 270, in process_job
+    res = self.track1_qwen.render_outfit(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/ai-wardrobe-a2/approach2_worker/track1_synth.py", line 199, in render_outfit
+    cand_rgb = self._run_multiref_edit(
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/ai-wardrobe-a2/approach2_worker/track1_synth.py", line 428, in _run_multiref_edit
+    result = pipe(
+             ^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/torch/utils/_contextlib.py", line 116, in decorate_context
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/diffusers/pipelines/qwenimage/pipeline_qwenimage_edit_plus.py", line 801, in __call__
+    noise_pred = self.transformer(
+                 ^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/torch/nn/modules/module.py", line 1553, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/torch/nn/modules/module.py", line 1562, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/accelerate/hooks.py", line 175, in new_forward
+    output = module._old_forward(*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/diffusers/models/transformers/transformer_qwenimage.py", line 647, in forward
+    encoder_hidden_states, hidden_states = block(
+                                           ^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/torch/nn/modules/module.py", line 1553, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/torch/nn/modules/module.py", line 1562, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/diffusers/models/transformers/transformer_qwenimage.py", line 443, in forward
+    attn_output = self.attn(
+                  ^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/torch/nn/modules/module.py", line 1553, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/torch/nn/modules/module.py", line 1562, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/diffusers/models/attention_processor.py", line 605, in forward
+    return self.processor(
+           ^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/diffusers/models/transformers/transformer_qwenimage.py", line 334, in __call__
+    joint_hidden_states = dispatch_attention_fn(
+                          ^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/diffusers/models/attention_dispatch.py", line 351, in dispatch_attention_fn
+    return backend_fn(**kwargs)
+           ^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/diffusers/models/attention_dispatch.py", line 1814, in _native_attention
+    out = torch.nn.functional.scaled_dot_product_attention(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: scaled_dot_product_attention() got an unexpected keyword argument 'enable_gqa'
+
+[2026-12-02 01:36:50 UTC] [a2-worker] Processing job=c1a7e100-0000-4000-8000-0000000021c3 type=outfit_render engine=track1_qwen
+[track1A] GPU bf16-capable: True -> weight dtype torch.bfloat16
+[track1A] loading INT8 8-bit quantization per APPROACH2_QWEN_PRECISION
+Loading pipeline components...:   0%|          | 0/6 [00:00<?, ?it/s]Loading pipeline components...:  17%|█▋        | 1/6 [00:00<00:04,  1.04it/s]The config attributes {'zero_cond_t': True} were passed to QwenImageTransformer2DModel, but are not expected and will be ignored. Please verify your config.json configuration file.
+
+Loading checkpoint shards:   0%|          | 0/5 [00:00<?, ?it/s][A
+Loading checkpoint shards:  20%|██        | 1/5 [00:15<01:01, 15.29s/it][A
+Loading checkpoint shards:  40%|████      | 2/5 [00:31<00:48, 16.05s/it][A
+Loading checkpoint shards:  60%|██████    | 3/5 [00:48<00:32, 16.13s/it][A
+Loading checkpoint shards:  80%|████████  | 4/5 [01:03<00:16, 16.00s/it][A
+Loading checkpoint shards: 100%|██████████| 5/5 [01:05<00:00, 10.84s/it][ALoading checkpoint shards: 100%|██████████| 5/5 [01:05<00:00, 13.12s/it]
+Loading pipeline components...:  33%|███▎      | 2/6 [01:07<02:37, 39.49s/it]
+Loading checkpoint shards:   0%|          | 0/4 [00:00<?, ?it/s][A
+Loading checkpoint shards:  25%|██▌       | 1/4 [00:15<00:47, 15.72s/it][ALoading checkpoint shards:  25%|██▌       | 1/4 [00:20<01:01, 20.47s/it]
+Loading pipeline components...:  50%|█████     | 3/6 [01:28<01:28, 29.40s/it]
+[2026-12-02 01:38:33 UTC] [a2-worker] ERROR job=c1a7e100-0000-4000-8000-0000000021c3: CUDA out of memory. Tried to allocate 66.00 MiB. GPU 0 has a total capacity of 23.52 GiB of which 35.75 MiB is free. Including non-PyTorch memory, this process has 23.47 GiB memory in use. Of the allocated memory 22.86 GiB is allocated by PyTorch, and 145.12 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)
+Traceback (most recent call last):
+  File "/workspace/ai-wardrobe-a2/approach2_worker/worker.py", line 399, in run_loop
+    outcome = self.process_job(claimed)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/ai-wardrobe-a2/approach2_worker/worker.py", line 270, in process_job
+    res = self.track1_qwen.render_outfit(
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/ai-wardrobe-a2/approach2_worker/track1_synth.py", line 199, in render_outfit
+    cand_rgb = self._run_multiref_edit(
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/ai-wardrobe-a2/approach2_worker/track1_synth.py", line 420, in _run_multiref_edit
+    pipe = self.vram.acquire(self.group_name, self._load_pipeline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/ai-wardrobe-a2/approach2_worker/vram_manager.py", line 197, in acquire
+    model_obj = loader_fn()
+                ^^^^^^^^^^^
+  File "/workspace/ai-wardrobe-a2/approach2_worker/track1_synth.py", line 321, in _load_pipeline
+    pipe = QwenImageEditPlusPipeline.from_pretrained(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/huggingface_hub/utils/_validators.py", line 114, in _inner_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/diffusers/pipelines/pipeline_utils.py", line 1021, in from_pretrained
+    loaded_sub_model = load_sub_model(
+                       ^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/diffusers/pipelines/pipeline_loading_utils.py", line 876, in load_sub_model
+    loaded_sub_model = load_method(os.path.join(cached_folder, name), **loading_kwargs)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/transformers/modeling_utils.py", line 277, in _wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/transformers/modeling_utils.py", line 5048, in from_pretrained
+    ) = cls._load_pretrained_model(
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/transformers/modeling_utils.py", line 5468, in _load_pretrained_model
+    _error_msgs, disk_offload_index = load_shard_file(args)
+                                      ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/transformers/modeling_utils.py", line 843, in load_shard_file
+    disk_offload_index = _load_state_dict_into_meta_model(
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/torch/utils/_contextlib.py", line 116, in decorate_context
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/transformers/modeling_utils.py", line 774, in _load_state_dict_into_meta_model
+    hf_quantizer.create_quantized_param(model, param, param_name, param_device)
+  File "/usr/local/lib/python3.11/dist-packages/transformers/quantizers/quantizer_bnb_8bit.py", line 212, in create_quantized_param
+    new_value = bnb.nn.Int8Params(param_value.to("cpu"), requires_grad=False, **kwargs).to(target_device)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/bitsandbytes/nn/modules.py", line 793, in to
+    return self._quantize(device)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/bitsandbytes/nn/modules.py", line 743, in _quantize
+    CB, SCB, _ = bnb.functional.int8_vectorwise_quant(B)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/bitsandbytes/functional.py", line 1673, in int8_vectorwise_quant
+    return torch.ops.bitsandbytes.int8_vectorwise_quant.default(A, threshold)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/torch/_ops.py", line 667, in __call__
+    return self_._op(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/dist-packages/bitsandbytes/backends/cuda/ops.py", line 224, in _
+    out_row = torch.empty(A.shape, device=A.device, dtype=torch.int8)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 66.00 MiB. GPU 0 has a total capacity of 23.52 GiB of which 35.75 MiB is free. Including non-PyTorch memory, this process has 23.47 GiB memory in use. Of the allocated memory 22.86 GiB is allocated by PyTorch, and 145.12 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)
+
+[2026-12-02 01:38:33 UTC] [a2-worker] Processing job=c1a7e100-0000-4000-8000-0000000021a1 type=outfit_render engine=track1_qwen
+[track1A] GPU bf16-capable: True -> weight dtype torch.bfloat16
+Loading pipeline components...:   0%|          | 0/6 [00:00<?, ?it/s]Loading pipeline components...:  17%|█▋        | 1/6 [00:00<00:04,  1.14it/s]The config attributes {'zero_cond_t': True} were passed to QwenImageTransformer2DModel, but are not expected and will be ignored. Please verify your config.json configuration file.
