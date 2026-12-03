@@ -47,7 +47,7 @@ function withPostTimeout(signal?: AbortSignal): AbortSignal {
 export const STAGE_JOB_TIMEOUT_MS = {
   avatar: 480_000, // S2: 8 min cold-boot coverage
   digitize: 300_000, // S4: 5 min
-  render: 360_000, // S5: 6 min (incl. server-side QA retry)
+  render: 540_000, // S5: 9 min (sequential FASHN passes per garment + QA retry)
 } as const;
 export const RENDER_JOB_TIMEOUT_MS = STAGE_JOB_TIMEOUT_MS.render;
 export const MAX_TRANSIENT_RETRIES = 1;
@@ -441,12 +441,13 @@ export async function runOutfitRenderStage(
     );
     const outfitId = `out_${avatar.subjectId}_${sorted.map((g) => g.garmentId).join('_')}`.slice(0, 64);
 
-    // J directive 2026-12-03: single-garment renders MUST use the FASHN v1.5 api
-    // model (track2_vton — FASHN-only, never escalates to Track-1 Qwen); verified
-    // clean output (ArcFace 0.995, no NF4 mosaic) job 9849f5be. Multi-garment
-    // stacks stay on Track-1 INT8 until FASHN multi-layer is proven.
-    const isSingleGarment = sorted.length === 1;
-    const engine = isSingleGarment ? 'track2_vton' : 'track1_qwen';
+    // J directive 2026-12-03 (updated after jeans-mosaic retest): ALL outfit
+    // renders route through the FASHN v1.5 api model (track2_vton — FASHN-only,
+    // never escalates to Track-1 Qwen). Qwen NF4 produces the "capsulated
+    // mosaic" fabric corruption on multi-garment outfits (jobs 8bef053f,
+    // 7e65714d); the Track-2 DAG renders multi-garment stacks sequentially
+    // (one FASHN pass per garment, QA-gated), so Track-1 is now unreachable.
+    const engine = 'track2_vton' as const;
 
     const styling = {
       tuck_mode: 'untucked' as const,
@@ -492,7 +493,7 @@ export async function runOutfitRenderStage(
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              engine: isSingleGarment ? 'track2_vton' : 'track1_qwen',
+              engine: 'track2_vton',
               seed: 43,
             }),
             signal: callbacks.signal,
@@ -519,34 +520,17 @@ export async function runOutfitRenderStage(
 
     // 2. Fallback / direct Supabase `approach2_jobs` enqueue carrying verified v34b payload flags
     if (!jobId) {
-      const workerPayload: Record<string, unknown> = isSingleGarment
-        ? {
-            engine: 'track2_vton',
-            vton_provider: 'fashn',
-            aspect_fix: true,
-            fit_mode: 'keyed',
-            avatar_uri: avatar.avatarUri,
-            styling,
-            px_per_cm: avatar.pxPerCm || 4.8,
-            seed: 43,
-            layers: layersPayload,
-          }
-        : {
-            engine: 'track1_qwen',
-            quant_mode: 'nf8',
-            qwen_cfg: 1.0,
-            letterbox_refs: true,
-            ref_mode: 'indices',
-            ref_scale: 'calibrated',
-            fit_mode: 'keyed',
-            aspect_fix: true,
-            vertical_qa: true,
-            avatar_uri: avatar.avatarUri,
-            styling,
-            px_per_cm: avatar.pxPerCm || 4.8,
-            seed: 43,
-            layers: layersPayload,
-          };
+      const workerPayload: Record<string, unknown> = {
+        engine: 'track2_vton',
+        vton_provider: 'fashn',
+        aspect_fix: true,
+        fit_mode: 'keyed',
+        avatar_uri: avatar.avatarUri,
+        styling,
+        px_per_cm: avatar.pxPerCm || 4.8,
+        seed: 43,
+        layers: layersPayload,
+      };
 
       jobId = await enqueueJob('outfit_render', workerPayload, outfitId);
     }

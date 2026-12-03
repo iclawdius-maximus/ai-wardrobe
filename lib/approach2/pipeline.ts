@@ -359,14 +359,13 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
     const started = Date.now();
     const garmentSlots = outfitSpec.layers.map((l) => `${l.slot}:${l.garment_id}`);
 
-    // J directive 2026-12-03 (baked): single-garment renders MUST use the FASHN
-    // v1.5 api model (track2_vton — FASHN-only, never escalates to Track-1
-    // Qwen). Verified clean output job 9849f5be (ArcFace 0.995, no NF4 mosaic).
-    // Multi-garment stacks stay on Track-1 until FASHN multi-layer is proven.
-    const effectiveEngine: EngineTrack =
-      engineOverride === 'track1_qwen' && outfitSpec.layers.length === 1
-        ? 'track2_vton'
-        : engineOverride;
+    // J directive 2026-12-03 (updated after jeans-mosaic retest): ALL outfit
+    // renders route through the FASHN v1.5 api model (track2_vton — FASHN-only,
+    // never escalates to Track-1 Qwen). Qwen NF4 produces the "capsulated
+    // mosaic" fabric corruption on multi-garment outfits (jobs 8bef053f,
+    // 7e65714d); the Track-2 DAG renders multi-garment stacks sequentially
+    // (one FASHN pass per garment, QA-gated), so Track-1 is now unreachable.
+    const effectiveEngine: EngineTrack = 'track2_vton';
 
     if (!this.engineBaseUrl) {
       const fitReport = computeOfflineFitPreview(avatar.measurements, outfitSpec);
