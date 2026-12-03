@@ -131,7 +131,8 @@ export function AvatarBuildStage({
     <ProcessingStage
       stepChip="Step 2 of 5 · Body profile"
       title="Building your body profile"
-      etaLabel="About 60–90 seconds"
+      etaLabel="Usually under 2 minutes"
+      etaSubLabel={!avatar ? 'First run may take up to 7 minutes' : undefined}
       tickerSteps={AVATAR_TICKER}
       visualKind="avatar"
       elapsedSec={elapsedSec}

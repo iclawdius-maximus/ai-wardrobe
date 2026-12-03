@@ -32,9 +32,21 @@ export const ENGINE_BASE_URL = (
   .replace(/\/+$/, '');
 
 export const POLL_INTERVAL_MS = 10_000;
-export const STAGE_JOB_TIMEOUT_MS = 300_000; // 5 min budget per plan v1
-export const RENDER_JOB_TIMEOUT_MS = 360_000; // up to 6 min with invisible QA retry
-const MAX_TRANSIENT_RETRIES = 2;
+export const STAGE_JOB_TIMEOUT_MS = {
+  avatar: 480_000, // S2: 8 min cold-boot coverage
+  digitize: 300_000, // S4: 5 min
+  render: 360_000, // S5: 6 min (incl. server-side QA retry)
+} as const;
+export const RENDER_JOB_TIMEOUT_MS = STAGE_JOB_TIMEOUT_MS.render;
+export const MAX_TRANSIENT_RETRIES = 1;
+
+class NonRetryableStageError extends Error {
+  readonly nonRetryable = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'NonRetryableStageError';
+  }
+}
 
 export interface StageJobCallbacks {
   onProgress?: (stageLabel: string, elapsedSec: number) => void;
@@ -133,9 +145,13 @@ async function pollEngineOrSupabaseJob(
     await sleepWithAbort(POLL_INTERVAL_MS, callbacks.signal);
   }
 
-  throw new Error('TIMEOUT');
+  throw new NonRetryableStageError('TIMEOUT');
 }
 
+/**
+ * Max 1 automatic retry for transient upload/engine request errors only.
+ * Job TIMEOUT and terminal job failures surface immediately to the stage-owned retake UI.
+ */
 async function runWithSilentRetry<T>(
   fn: () => Promise<T>,
   signal?: AbortSignal,
@@ -146,7 +162,10 @@ async function runWithSilentRetry<T>(
     try {
       return await fn();
     } catch (err) {
-      if (err instanceof Error && (err.message === 'CANCELLED' || err.message === 'TIMEOUT')) {
+      if (
+        err instanceof NonRetryableStageError ||
+        (err instanceof Error && (err.message === 'CANCELLED' || err.message === 'TIMEOUT'))
+      ) {
         throw err;
       }
       lastErr = err;
@@ -217,9 +236,9 @@ export async function runAvatarBuildStage(
       });
     }
 
-    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS, callbacks);
+    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS.avatar, callbacks);
     if (done.status === 'failed') {
-      throw new Error(done.error || 'AVATAR_BUILD_FAILED');
+      throw new NonRetryableStageError(done.error || 'AVATAR_BUILD_FAILED');
     }
 
     const resObj = (done.result || {}) as Record<string, unknown>;
@@ -323,9 +342,9 @@ export async function runGarmentDigitizeStage(
       });
     }
 
-    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS, callbacks);
+    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS.digitize, callbacks);
     if (done.status === 'failed') {
-      throw new Error(done.error || 'GARMENT_DIGITIZE_FAILED');
+      throw new NonRetryableStageError(done.error || 'GARMENT_DIGITIZE_FAILED');
     }
 
     const resObj = (done.result || {}) as Record<string, unknown>;
@@ -468,9 +487,9 @@ export async function runOutfitRenderStage(
       jobId = await enqueueJob('outfit_render', workerPayload, outfitId);
     }
 
-    const done = await pollEngineOrSupabaseJob(jobId, RENDER_JOB_TIMEOUT_MS, callbacks);
+    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS.render, callbacks);
     if (done.status === 'failed' || !done.render_uri) {
-      throw new Error(done.error || 'OUTFIT_RENDER_FAILED');
+      throw new NonRetryableStageError(done.error || 'OUTFIT_RENDER_FAILED');
     }
 
     return {

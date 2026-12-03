@@ -12,12 +12,14 @@ Endpoints implemented exactly per docs/APPROACH-2-RECOMMENDATION-V2.md §5A:
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import uuid
 from typing import Any, Dict, List
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from .autoscaler import RunPodAutoscaler
 from .cache_key import build_compiled_plan, compute_outfit_cache_key
 from .config import EngineConfig, load_engine_config
 from .fit_engine import evaluate_stacked_fit
@@ -58,11 +60,23 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         service_role_key=cfg.supabase_service_key,
     )
 
+    autoscaler = RunPodAutoscaler(cfg=cfg, store=store)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        autoscaler.start()
+        try:
+            yield
+        finally:
+            await autoscaler.stop()
+
     app = FastAPI(
         title="Approach 2 Outfit-First Engine Server",
         version="2.0.0-phase1",
-        description="Stateless CPU orchestrator + Stacked Fit Engine + Supabase job router (V2 §5A).",
+        description="Stateless CPU orchestrator + Stacked Fit Engine + Supabase job router + RunPod autoscaler (V2 §5A).",
+        lifespan=lifespan,
     )
+    app.state.autoscaler = autoscaler
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -78,6 +92,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             "engine_version": cfg.engine_version,
             "supabase_connected": store.use_supabase,
             "vlm_provider": cfg.vlm_provider,
+            "autoscaler": autoscaler.status_snapshot(),
         }
 
     # 1) POST /v2/measure
@@ -103,6 +118,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 },
             )
             job_id = str(job["id"])
+            autoscaler.nudge()
 
         store.save_subject(
             req.subject_id,
@@ -140,6 +156,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "mode": req.mode,
             },
         )
+        autoscaler.nudge()
         method = "mode3b-qwen-edit-2511" if req.mode == "mode3b" else "mode3a-real-matte"
         store.save_subject(
             req.subject_id,
@@ -193,6 +210,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "normalize_flatlay": req.normalize_flatlay,
             },
         )
+        autoscaler.nudge()
 
         record = {
             "name": req.name or garment_id,
@@ -315,6 +333,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "seed": req.seed,
             },
         )
+        autoscaler.nudge()
         return OutfitRenderResponse(
             outfit_id=outfit_id,
             cache_key=cache_key,

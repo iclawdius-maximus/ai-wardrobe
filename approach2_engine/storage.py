@@ -195,3 +195,38 @@ class Approach2Repository:
         if self.use_supabase:
             return self._select_one("approach2_jobs", {"id": f"eq.{job_id}"})
         return self._jobs.get(job_id)
+
+    def list_pending_queued_jobs(self) -> List[Dict[str, Any]]:
+        """List jobs waiting to be claimed (`status='pending' AND stage='queued'`)."""
+        if self.use_supabase:
+            return self._select_many(
+                "approach2_jobs",
+                {
+                    "status": "eq.pending",
+                    "stage": "eq.queued",
+                    "order": "created_at.asc",
+                    "limit": "25",
+                },
+            )
+        return [
+            j
+            for j in self._jobs.values()
+            if j.get("status") == "pending" and j.get("stage") == "queued"
+        ]
+
+    def list_active_jobs(self) -> List[Dict[str, Any]]:
+        """List all pending or currently running jobs globally."""
+        if self.use_supabase:
+            return self._select_many(
+                "approach2_jobs",
+                {
+                    "status": "in.(pending,running)",
+                    "order": "created_at.asc",
+                    "limit": "50",
+                },
+            )
+        return [
+            j
+            for j in self._jobs.values()
+            if j.get("status") in ("pending", "running")
+        ]

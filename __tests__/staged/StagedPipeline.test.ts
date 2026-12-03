@@ -1,5 +1,6 @@
 import {
   ENGINE_BASE_URL,
+  MAX_TRANSIENT_RETRIES,
   POLL_INTERVAL_MS,
   STAGE_JOB_TIMEOUT_MS,
 } from '../../app/staged/services/stagedPipeline';
@@ -7,10 +8,13 @@ import { SLOT_DISPLAY_LABEL, SLOT_Z_INDEX } from '../../app/staged/types';
 import { STUDIO } from '../../app/staged/theme';
 
 describe('Staged First-Run UI contracts (plan v1)', () => {
-  it('uses the verified Fly engine base URL and 10s polling interval', () => {
+  it('uses the verified Fly engine base URL, 10s poll interval, per-stage timeouts, and max 1 transient retry', () => {
     expect(ENGINE_BASE_URL).toContain('ai-wardrobe-approach2-engine.fly.dev');
     expect(POLL_INTERVAL_MS).toBe(10_000);
-    expect(STAGE_JOB_TIMEOUT_MS).toBe(300_000);
+    expect(STAGE_JOB_TIMEOUT_MS.avatar).toBe(480_000);
+    expect(STAGE_JOB_TIMEOUT_MS.digitize).toBe(300_000);
+    expect(STAGE_JOB_TIMEOUT_MS.render).toBe(360_000);
+    expect(MAX_TRANSIENT_RETRIES).toBe(1);
   });
 
   it('uses #EEF0F3 studio-grey backdrop continuity', () => {

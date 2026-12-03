@@ -17,8 +17,10 @@ export interface ProcessingStageProps {
   stepChip: string;
   /** Headline shown above the fact ticker. */
   title: string;
-  /** Short time estimate shown to user, e.g. "About 60–90 seconds". */
+  /** Short time estimate shown to user, e.g. "Usually under 2 minutes". */
   etaLabel: string;
+  /** Optional secondary cold-start note (e.g. "First run may take up to 7 minutes"). */
+  etaSubLabel?: string;
   /** Ordered ticker lines that progressively checkmark as processing runs. */
   tickerSteps: string[];
   /** Visual placeholder silhouette kind. */
@@ -46,6 +48,7 @@ export function ProcessingStage({
   stepChip,
   title,
   etaLabel,
+  etaSubLabel,
   tickerSteps,
   visualKind,
   elapsedSec,
@@ -114,7 +117,10 @@ export function ProcessingStage({
 
         {!errorMessage ? (
           <>
-            <Text style={styles.eta}>{etaLabel}</Text>
+            <View style={styles.etaWrap}>
+              <Text style={styles.eta}>{etaLabel}</Text>
+              {etaSubLabel ? <Text style={styles.etaSub}>{etaSubLabel}</Text> : null}
+            </View>
 
             <View style={styles.tickerBox}>
               {tickerSteps.map((step, i) => {
@@ -241,9 +247,19 @@ const styles = StyleSheet.create({
     color: STUDIO.ink,
     textAlign: 'center',
   },
+  etaWrap: {
+    alignItems: 'center',
+    gap: 3,
+  },
   eta: {
     fontSize: 14,
+    fontWeight: '600',
     color: STUDIO.inkSecondary,
+    textAlign: 'center',
+  },
+  etaSub: {
+    fontSize: 12,
+    color: STUDIO.inkMuted,
     textAlign: 'center',
   },
   tickerBox: {

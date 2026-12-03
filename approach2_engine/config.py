@@ -9,6 +9,10 @@ import os
 from dataclasses import dataclass
 
 ENGINE_VERSION: str = "a2-v2.0"
+DEFAULT_WORKER_BUNDLE_URL: str = (
+    "https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/"
+    "approach2-artifacts/worker/a2_worker_bundle_v34b.zip"
+)
 
 
 @dataclass(frozen=True)
@@ -19,6 +23,11 @@ class EngineConfig:
     vlm_provider: str  # 'gemini' | 'local_qwen25vl'
     engine_version: str = ENGINE_VERSION
     port: int = 8080
+    runpod_api_key: str = ""
+    worker_bundle_url: str = DEFAULT_WORKER_BUNDLE_URL
+    autoscaler_poll_sec: int = 15
+    autoscaler_idle_terminate_sec: int = 180
+    autoscaler_max_pods: int = 2
 
 
 def load_engine_config() -> EngineConfig:
@@ -32,4 +41,9 @@ def load_engine_config() -> EngineConfig:
         vlm_provider=os.environ.get("VLM_PROVIDER", "local_qwen25vl").strip(),
         engine_version=os.environ.get("APPROACH2_ENGINE_VERSION", ENGINE_VERSION).strip(),
         port=int(os.environ.get("PORT", "8080")),
+        runpod_api_key=os.environ.get("RUNPOD_API_KEY", "").strip(),
+        worker_bundle_url=os.environ.get("BUNDLE_URL", DEFAULT_WORKER_BUNDLE_URL).strip(),
+        autoscaler_poll_sec=max(5, int(os.environ.get("AUTOSCALER_POLL_SEC", "15"))),
+        autoscaler_idle_terminate_sec=max(30, int(os.environ.get("AUTOSCALER_IDLE_TERMINATE_SEC", "180"))),
+        autoscaler_max_pods=max(1, min(2, int(os.environ.get("AUTOSCALER_MAX_PODS", "2")))),
     )

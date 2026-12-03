@@ -90,7 +90,7 @@ export function DigitizeStage({
     <ProcessingStage
       stepChip={graduated ? 'Adding to closet' : 'Step 4 of 5 · Adding to closet'}
       title="Adding to your closet"
-      etaLabel="About 60–90 seconds"
+      etaLabel="Usually under 2 minutes"
       tickerSteps={DIGITIZE_TICKER}
       visualKind="garment"
       elapsedSec={elapsedSec}
