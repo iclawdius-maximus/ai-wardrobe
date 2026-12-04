@@ -12,6 +12,8 @@ measured by the exact same standard.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import time
 from dataclasses import dataclass, field
@@ -21,7 +23,12 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import distance_transform_edt, gaussian_filter, label as cc_label
 
-from .config import DEFAULT_RENDER_HEIGHT, DEFAULT_RENDER_WIDTH, MODEL_IDS
+from .config import (
+    DEFAULT_RENDER_HEIGHT,
+    DEFAULT_RENDER_WIDTH,
+    IP1_MIN_ARCFACE_COSINE,
+    MODEL_IDS,
+)
 from .inter_pass_qa import (
     IP4Result,
     IP5Result,
@@ -62,6 +69,89 @@ from .vram_manager import VRAMResidencyManager
 from .zindex_compiler import CompiledOutfitPlan, CompiledPass, compile_outfit_plan
 
 Track2BackendName = str  # 'fitdit' | 'catvton' | 'fashn15'
+
+DEFAULT_ENGINE_VERSION: str = "a2-v2.0"
+_PASS_CACHE_HEAD_NOT_DETECTED_MAX_PX: float = 2.0
+
+
+def compute_outfit_cache_key(
+    avatar_id: str,
+    layers: List[Dict[str, Any]],
+    styling: Dict[str, Any],
+    engine_version: str = DEFAULT_ENGINE_VERSION,
+) -> str:
+    """Compute a deterministic SHA-256 hex cache key invariant to input layer ordering.
+
+    Matches `approach2_engine/cache_key.py:compute_outfit_cache_key` byte-for-byte so
+    the standalone worker bundle never requires importing `approach2_engine`.
+    """
+    canonical_layers = sorted(
+        [
+            {
+                "garment_id": str(l.get("garment_id", "")),
+                "slot": str(l.get("slot", "")),
+                "z_index": int(l.get("z_index", 20)),
+                "size": str(l.get("size", "")),
+            }
+            for l in layers
+        ],
+        key=lambda x: (x["z_index"], x["slot"], x["garment_id"], x["size"]),
+    )
+    canonical_styling = {
+        "tuck_mode": str(styling.get("tuck_mode") or styling.get("tuckMode") or "untucked"),
+        "outerwear_closure": str(
+            styling.get("outerwear_closure") or styling.get("outerwearClosure") or "open"
+        ),
+        "sleeve_style": str(styling.get("sleeve_style") or styling.get("sleeveStyle") or "full"),
+    }
+    payload = {
+        "avatar_hash": hashlib.sha256(avatar_id.encode("utf-8")).hexdigest()[:16],
+        "layers": canonical_layers,
+        "styling": canonical_styling,
+        "engine_version": engine_version,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def compute_pass_prefix_cache_key(
+    avatar_id: str,
+    prefix_layers: List[Dict[str, Any]],
+    styling: Dict[str, Any],
+    engine_version: str = DEFAULT_ENGINE_VERSION,
+) -> str:
+    """Compute deterministic pass-level prefix cache key (engine_version suffixed '-pass')."""
+    base_ver = str(engine_version or DEFAULT_ENGINE_VERSION).strip() or DEFAULT_ENGINE_VERSION
+    pass_ver = base_ver if base_ver.endswith("-pass") else f"{base_ver}-pass"
+    return compute_outfit_cache_key(
+        avatar_id=avatar_id,
+        layers=prefix_layers,
+        styling=styling,
+        engine_version=pass_ver,
+    )
+
+
+def is_pass_qa_cacheable(qa: Optional[Dict[str, Any]]) -> bool:
+    """Mirror final-cache QA policy: NEVER cache catastrophically failed passes.
+
+    Rejects passes where face+head both fail (`ip1_arcface < 0.65` and
+    `ip4_head_height_px <= 2.0`), or where `passed` is False with no soft warnings.
+    """
+    if not qa:
+        return True
+    arcface = qa.get("ip1_arcface")
+    head_h = qa.get("ip4_head_height_px")
+    warnings = [str(w) for w in (qa.get("warnings") or []) if w]
+
+    face_failed = isinstance(arcface, (int, float)) and float(arcface) < IP1_MIN_ARCFACE_COSINE
+    head_missing = (
+        isinstance(head_h, (int, float)) and float(head_h) <= _PASS_CACHE_HEAD_NOT_DETECTED_MAX_PX
+    )
+    if face_failed and head_missing:
+        return False
+    if qa.get("passed") is False and not warnings:
+        return False
+    return True
 
 _MODEL_PHOTO_ALIASES = frozenset({"model", "worn", "on-model", "on_model", "person"})
 _FLATLAY_PHOTO_ALIASES = frozenset({"flat-lay", "flat_lay", "flatlay", "flat"})
@@ -128,6 +218,9 @@ class Track2DAGResult:
     escalated_to_track1: bool = False
     latency_sec: float = 0.0
     debug_frames: Dict[str, np.ndarray] = field(default_factory=dict)
+    prefix_cache_hit: bool = False
+    prefix_passes_skipped: int = 0
+    prefix_cache_key: Optional[str] = None
 
 
 def _has_nonempty_file(path: str) -> bool:
@@ -681,6 +774,14 @@ class Track2OcclusionDAG:
         allow_track1_escalation: bool = False,
         upload_debug_images: bool = False,
         progress_cb: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        avatar_id: Optional[str] = None,
+        engine_version: str = DEFAULT_ENGINE_VERSION,
+        cache_engine: Optional[str] = None,
+        prefix_cache_lookup: Optional[Callable[[str, str], Optional[Dict[str, Any]]]] = None,
+        prefix_cache_load_image: Optional[Callable[[str], Optional[np.ndarray]]] = None,
+        prefix_cache_store: Optional[
+            Callable[[int, str, str, np.ndarray, Dict[str, Any]], None]
+        ] = None,
     ) -> Track2DAGResult:
         t0 = time.time()
         avatar_meta: Optional[Dict[str, Any]] = None
@@ -791,10 +892,201 @@ class Track2OcclusionDAG:
             )
             prior_pass_masks.append((slot, cleaned))
 
-        for cpass in plan.passes:
-            g_cutout_rgb = garment_images_by_id.get(cpass.garment_id)
-            if g_cutout_rgb is None:
-                continue
+        executable_passes: List[CompiledPass] = [
+            p for p in plan.passes if garment_images_by_id.get(p.garment_id) is not None
+        ]
+        eff_avatar_id = str(avatar_id or "").strip()
+        eff_cache_engine = str(cache_engine or "track2_vton").strip() or "track2_vton"
+
+        def _layer_dict_for_pass(cp: CompiledPass) -> Dict[str, Any]:
+            rl = raw_layers_by_id.get(cp.garment_id) or {}
+            return {
+                "garment_id": cp.garment_id,
+                "slot": cp.slot,
+                "z_index": int(rl.get("z_index", cp.z_index)),
+                "size": str(rl.get("size") if rl.get("size") is not None else cp.size),
+            }
+
+        def _extract_cached_prefix_gids(row: Dict[str, Any]) -> Optional[List[str]]:
+            for field_name in ("inter_pass_qa", "result", "payload"):
+                container = row.get(field_name)
+                if isinstance(container, dict):
+                    raw_gids = container.get("pass_prefix")
+                    if not isinstance(raw_gids, list):
+                        raw_gids = container.get("garment_ids")
+                    if isinstance(raw_gids, list):
+                        return [str(x) for x in raw_gids]
+            return None
+
+        def _normalize_loaded_rgb(arr: np.ndarray) -> np.ndarray:
+            if arr.ndim == 3 and arr.shape[2] == 4:
+                a = arr[:, :, 3:4].astype(np.float32) / 255.0
+                rgb_f = arr[:, :, :3].astype(np.float32)
+                arr = np.clip(rgb_f * a + 255.0 * (1.0 - a), 0, 255).astype(np.uint8)
+            elif arr.ndim == 2:
+                arr = np.stack([arr, arr, arr], axis=-1).astype(np.uint8)
+            if arr.shape[:2] != (height, width):
+                arr = np.array(
+                    Image.fromarray(arr).convert("RGB").resize((width, height), Image.LANCZOS),
+                    dtype=np.uint8,
+                )
+            return arr
+
+        # Pass-level incremental prefix cache (v44):
+        # IMPORTANT v1 correctness semantics — prefix identity is a z-ordered subset
+        # (layers[0..k-1] in compiled pass order). If the user swaps an outer layer
+        # (e.g. outerwear z=30 when bottom+inner_top are cached), prefix k=2 hits and
+        # only pass 3 runs. If the user swaps an inner/earlier layer (e.g. bottom z=10
+        # when tee+coat were cached at z=10,20,30), pass 1 prefix {bottom'} misses and
+        # all passes re-run from pass 1 because later passes depend on the earlier image.
+        # Accepted for v1; later optimization = layer-tree DAG.
+        prefix_cache_hit = False
+        prefix_passes_skipped = 0
+        matched_prefix_key: Optional[str] = None
+        cached_prefix_qa: Optional[Dict[str, Any]] = None
+        start_pass_pos = 0
+
+        if (
+            eff_avatar_id
+            and prefix_cache_lookup is not None
+            and prefix_cache_load_image is not None
+            and executable_passes
+        ):
+            for prefix_len in range(len(executable_passes), 0, -1):
+                prefix_passes = executable_passes[:prefix_len]
+                expected_gids = [p.garment_id for p in prefix_passes]
+                prefix_layers = [_layer_dict_for_pass(p) for p in prefix_passes]
+                pkey = compute_pass_prefix_cache_key(
+                    avatar_id=eff_avatar_id,
+                    prefix_layers=prefix_layers,
+                    styling=raw_styling,
+                    engine_version=engine_version,
+                )
+                try:
+                    cached_row = prefix_cache_lookup(pkey, eff_cache_engine)
+                except Exception as lookup_exc:
+                    print(f"[track2] WARN prefix cache lookup failed (k={prefix_len}): {lookup_exc}")
+                    cached_row = None
+
+                if not isinstance(cached_row, dict):
+                    continue
+                cached_uri = str(cached_row.get("render_uri") or "").strip()
+                if not cached_uri:
+                    continue
+                stored_gids = _extract_cached_prefix_gids(cached_row)
+                if stored_gids != expected_gids:
+                    print(
+                        f"[track2] WARN prefix cache payload mismatch for key={pkey[:12]}: "
+                        f"stored={stored_gids} expected={expected_gids} — ignoring row"
+                    )
+                    continue
+
+                try:
+                    loaded_img = prefix_cache_load_image(cached_uri)
+                except Exception as load_exc:
+                    print(
+                        f"[track2] WARN prefix cache image load failed ({cached_uri}): "
+                        f"{load_exc} — treating as miss"
+                    )
+                    loaded_img = None
+                if loaded_img is None:
+                    continue
+
+                current_rgb = _normalize_loaded_rgb(loaded_img)
+                # Re-run perception on the cached intermediate image (CPU ~seconds) to
+                # rebuild landmarks and carried prior garment masks needed by later passes.
+                loaded_perc = self.perception.analyze_person(current_rgb)
+                if getattr(loaded_perc, "keypoints", None):
+                    landmarks = landmarks_from_keypoints(
+                        loaded_perc.keypoints, width, height, px_per_cm
+                    )
+                loaded_garm_clamped, _ = _clamp_garment_mask_to_avatar(
+                    loaded_perc.garment_mask, ref_perc.foreground_matte, radius_px=45
+                )
+                for sp in prefix_passes:
+                    rebuilt_mask = _extract_slot_garment_mask(
+                        loaded_perc,
+                        sp.slot,
+                        loaded_garm_clamped,
+                    )
+                    _record_carried_mask(sp.slot, rebuilt_mask, sp.pass_index)
+                    pass_telemetry.append(
+                        {
+                            "pass_index": sp.pass_index,
+                            "total_passes": total_passes,
+                            "garment_id": sp.garment_id,
+                            "slot": sp.slot,
+                            "mask_strategy": sp.mask_strategy,
+                            "skipped_via_prefix_cache": True,
+                            "prefix_cache_key": pkey,
+                        }
+                    )
+
+                gids_str = ",".join(expected_gids)
+                print(
+                    f"[track2] PREFIX CACHE HIT layers={prefix_len} ({gids_str}) "
+                    f"— skipping {prefix_len} passes"
+                )
+                prefix_cache_hit = True
+                prefix_passes_skipped = prefix_len
+                matched_prefix_key = pkey
+                raw_qa = cached_row.get("inter_pass_qa")
+                cached_prefix_qa = dict(raw_qa) if isinstance(raw_qa, dict) else {"passed": True}
+                start_pass_pos = prefix_len
+                break
+
+        def _store_completed_pass_prefix(
+            pass_pos: int,
+            cp: CompiledPass,
+            pass_qa_obj: Optional[InterPassQAReport],
+            retried_flag: bool,
+        ) -> None:
+            if not eff_avatar_id or prefix_cache_store is None:
+                return
+            qa_metrics = (
+                pass_qa_obj.to_metrics_dict(retried=retried_flag, pass_count=cp.pass_index)
+                if pass_qa_obj is not None
+                else {"passed": True, "pass_count": cp.pass_index}
+            )
+            if not is_pass_qa_cacheable(qa_metrics):
+                print(
+                    f"[track2] PREFIX CACHE SKIP WRITE pass={cp.pass_index} ({cp.garment_id}): "
+                    "pass failed QA cache policy"
+                )
+                return
+            prefix_passes = executable_passes[: pass_pos + 1]
+            prefix_gids = [p.garment_id for p in prefix_passes]
+            prefix_layers = [_layer_dict_for_pass(p) for p in prefix_passes]
+            pkey = compute_pass_prefix_cache_key(
+                avatar_id=eff_avatar_id,
+                prefix_layers=prefix_layers,
+                styling=raw_styling,
+                engine_version=engine_version,
+            )
+            z_order_str = "->".join(f"{p.slot}:{p.z_index}:{p.garment_id}" for p in prefix_passes)
+            prefix_meta: Dict[str, Any] = {
+                **qa_metrics,
+                "pass_index": cp.pass_index,
+                "pass_prefix": prefix_gids,
+                "garment_ids": prefix_gids,
+                "z_order": z_order_str,
+            }
+            try:
+                prefix_cache_store(
+                    cp.pass_index,
+                    pkey,
+                    eff_cache_engine,
+                    current_rgb,
+                    prefix_meta,
+                )
+            except Exception as store_exc:
+                print(
+                    f"[track2] WARN prefix cache store failed pass={cp.pass_index}: {store_exc}"
+                )
+
+        for pass_pos in range(start_pass_pos, len(executable_passes)):
+            cpass = executable_passes[pass_pos]
+            g_cutout_rgb = garment_images_by_id[cpass.garment_id]
 
             layer_dict = raw_layers_by_id.get(cpass.garment_id)
             photo_type = resolve_layer_garment_photo_type(layer_dict)
@@ -841,6 +1133,7 @@ class Track2OcclusionDAG:
                     prior_inner_top_mask = np.maximum.reduce(upper_masks)
 
             pass_ok = False
+            pass_retried = False
             force_stronger_clamp = False
             best_attempt: Optional[tuple] = None  # (score, locked_rgb, cand_rgb, qa, slot_mask)
             chosen_slot_mask: Optional[np.ndarray] = None
@@ -1107,6 +1400,7 @@ class Track2OcclusionDAG:
                     if not inner_ok:
                         force_stronger_clamp = True
                     any_retried = True
+                    pass_retried = True
                     debug_frames["debug_attempt1_raw.png"] = cand_rgb
                     debug_frames["debug_attempt1_locked.png"] = locked.composited
                     continue
@@ -1120,6 +1414,7 @@ class Track2OcclusionDAG:
                     debug_frames["debug_track2_raw.png"] = best_raw
                     last_qa = best_qa
                     _record_carried_mask(cpass.slot, chosen_slot_mask, cpass.pass_index)
+                    _store_completed_pass_prefix(pass_pos, cpass, best_qa, retried_flag=True)
                     continue
 
                 # Legacy Track 2 DAG escalation to Track 1 (when allow_track1_escalation=True)
@@ -1151,19 +1446,35 @@ class Track2OcclusionDAG:
                     escalated_to_track1=True,
                     latency_sec=round(time.time() - t0, 2),
                     debug_frames=debug_frames if upload_debug_images else {},
+                    prefix_cache_hit=prefix_cache_hit,
+                    prefix_passes_skipped=prefix_passes_skipped,
+                    prefix_cache_key=matched_prefix_key,
                 )
 
             _record_carried_mask(cpass.slot, chosen_slot_mask, cpass.pass_index)
+            _store_completed_pass_prefix(
+                pass_pos,
+                cpass,
+                last_qa,
+                retried_flag=pass_retried,
+            )
 
-        final_qa = (
-            last_qa.to_metrics_dict(
+        if last_qa is not None:
+            final_qa = last_qa.to_metrics_dict(
                 retried=any_retried,
                 escalated_to_track1=False,
                 pass_count=total_passes,
             )
-            if last_qa is not None
-            else {"passed": True, "pass_count": 0}
-        )
+        elif cached_prefix_qa is not None:
+            final_qa = {
+                **cached_prefix_qa,
+                "passed": bool(cached_prefix_qa.get("passed", True)),
+                "pass_count": total_passes,
+                "prefix_cache_hit": True,
+                "prefix_passes_skipped": prefix_passes_skipped,
+            }
+        else:
+            final_qa = {"passed": True, "pass_count": 0}
         return Track2DAGResult(
             render_rgb=current_rgb,
             engine_used=f"track2_vton_{self.backend}",
@@ -1175,4 +1486,7 @@ class Track2OcclusionDAG:
             escalated_to_track1=False,
             latency_sec=round(time.time() - t0, 2),
             debug_frames=debug_frames if upload_debug_images else {},
+            prefix_cache_hit=prefix_cache_hit,
+            prefix_passes_skipped=prefix_passes_skipped,
+            prefix_cache_key=matched_prefix_key,
         )

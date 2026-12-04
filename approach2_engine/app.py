@@ -359,6 +359,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "avatar_uri": avatar_uri,
                 "cache_key": cache_key,
                 "engine": engine,
+                "engine_version": cfg.engine_version,
                 "styling": outfit["styling"],
                 "layers": outfit["layers"],
                 "fit_deltas": (outfit.get("fit_report") or {}).get("layers", []),

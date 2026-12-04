@@ -587,6 +587,43 @@ class Approach2Worker:
             allow_esc = bool(
                 payload.get("allow_track1_escalation", engine.startswith("track2_dag"))
             )
+            prefix_cache_engine = str(payload.get("engine") or job.get("engine") or "track2_vton")
+            prefix_engine_ver = str(
+                payload.get("engine_version")
+                or os.environ.get("APPROACH2_ENGINE_VERSION")
+                or "a2-v2.0"
+            )
+            prefix_outfit_base = str(payload.get("outfit_id") or job.get("outfit_id") or job_id)
+
+            _prefix_lookup = None
+            _prefix_load_image = None
+            _prefix_store = None
+            if self.supa is not None and avatar_id:
+                if not bool(payload.get("force_rerender", False)):
+                    def _prefix_lookup(pkey: str, cache_eng: str) -> Optional[Dict[str, Any]]:
+                        return self.supa.get_render_cache(pkey, engine=cache_eng)
+
+                    def _prefix_load_image(uri: str) -> Optional[np.ndarray]:
+                        return _load_image_rgb_strict(uri, self.supa)
+
+                def _prefix_store(
+                    pass_idx: int,
+                    pkey: str,
+                    cache_eng: str,
+                    rgb: np.ndarray,
+                    meta: Dict[str, Any],
+                ) -> None:
+                    prefix_uri = self._save_and_upload_png(
+                        rgb, job_id, f"pass_{pass_idx}_prefix.png"
+                    )
+                    self.supa.upsert_render_cache(
+                        cache_key=pkey,
+                        outfit_id=f"{prefix_outfit_base}:pass_{pass_idx}",
+                        engine=cache_eng,
+                        render_uri=prefix_uri,
+                        inter_pass_qa=meta,
+                    )
+
             dag_res = dag.render_outfit(
                 avatar_rgb=avatar_rgb,
                 garment_images_by_id=garment_images,
@@ -600,6 +637,12 @@ class Approach2Worker:
                 allow_track1_escalation=allow_esc,
                 upload_debug_images=bool(payload.get("upload_debug_images")),
                 progress_cb=_progress,
+                avatar_id=avatar_id,
+                engine_version=prefix_engine_ver,
+                cache_engine=prefix_cache_engine,
+                prefix_cache_lookup=_prefix_lookup,
+                prefix_cache_load_image=_prefix_load_image,
+                prefix_cache_store=_prefix_store,
             )
             render_uri = self._save_and_upload_png(dag_res.render_rgb, job_id, "outfit_render.png")
             for _fname, _rgb in getattr(dag_res, "debug_frames", {}).items():
@@ -616,6 +659,9 @@ class Approach2Worker:
                 "retried": dag_res.retried,
                 "escalated_to_track1": dag_res.escalated_to_track1,
                 "latency_sec": dag_res.latency_sec,
+                "prefix_cache_hit": dag_res.prefix_cache_hit,
+                "prefix_passes_skipped": dag_res.prefix_passes_skipped,
+                "prefix_cache_key": dag_res.prefix_cache_key,
             }
         else:
             raise ValueError(f"Unknown engine track: {engine}")

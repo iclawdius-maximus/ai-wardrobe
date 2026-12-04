@@ -2,6 +2,7 @@ import React from 'react';
 import { Dimensions } from 'react-native';
 import { act, fireEvent, render, within } from '@testing-library/react-native';
 import {
+  DEFAULT_SLOT_PREVIEW_BBOX,
   MIRROR_DEBOUNCE_MS,
   MIRROR_SPINNER_DELAY_MS,
   MirrorStage,
@@ -454,5 +455,149 @@ describe('MirrorStage', () => {
     const closet = await render(<ClosetStage />);
     await fireEvent.press(closet.getByText('Mirror'));
     expect(openMirror).toHaveBeenCalledTimes(1);
+  });
+
+  it('(h) renders instant cutout preview overlay + "preview refining…" pill when combo is uncached, then hides on completion', async () => {
+    const setActiveRender = jest.fn();
+    let resolveSwap: ((val: {
+      outfitId: string;
+      renderUri: string;
+      engineUsed: string;
+      cacheHit: boolean;
+    }) => void) | null = null;
+
+    mockRunOutfitRenderStage
+      .mockResolvedValueOnce({
+        outfitId: 'out_subj1_g_bot_1_g_top_1',
+        renderUri: 'https://cdn.example.com/render_bot1_top1.png',
+        engineUsed: 'track2_vton',
+        cacheHit: false,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSwap = resolve;
+          }),
+      );
+
+    // 1) Initial combo [g_bot_1, g_top_1] completes and populates last render
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_1'], setActiveRender }),
+    );
+    const { getByTestId, queryByTestId, getByText, rerender } = await render(<MirrorStage />);
+
+    // Before first render finishes, preview overlay & refining pill are visible immediately
+    expect(getByTestId('mirror-preview-overlay')).toBeTruthy();
+    expect(getByTestId('mirror-preview-pill')).toBeTruthy();
+    expect(getByText('preview refining…')).toBeTruthy();
+
+    await act(async () => {
+      jest.advanceTimersByTime(MIRROR_DEBOUNCE_MS);
+      await Promise.resolve();
+    });
+
+    // Once resolved, preview overlay and pill disappear
+    expect(queryByTestId('mirror-preview-overlay')).toBeNull();
+    expect(queryByTestId('mirror-preview-pill')).toBeNull();
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: 'https://cdn.example.com/render_bot1_top1.png',
+    });
+
+    // 2) Swipe shirt to uncached g_top_2 -> base stays previous combo render, ONLY g_top_2 cutout overlays at inner_top bbox
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_2'], setActiveRender }),
+    );
+    await rerender(<MirrorStage />);
+
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: 'https://cdn.example.com/render_bot1_top1.png',
+    });
+    expect(getByTestId('mirror-preview-overlay')).toBeTruthy();
+    expect(getByTestId('mirror-preview-pill')).toBeTruthy();
+    expect(getByText('preview refining…')).toBeTruthy();
+    expect(queryByTestId('mirror-preview-cutout-bottom')).toBeNull();
+    const shirtOverlay = getByTestId('mirror-preview-cutout-inner_top');
+    expect(shirtOverlay.props.source).toEqual({
+      uri: 'https://cdn.example.com/top2_cutout.png',
+    });
+    expect(shirtOverlay.props.style).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          top: '22%',
+          height: '30%',
+          left: '20%',
+          width: '60%',
+        }),
+      ]),
+    );
+
+    // Trigger debounced render and resolve -> real render swaps in and preview hides
+    await act(async () => {
+      jest.advanceTimersByTime(MIRROR_DEBOUNCE_MS);
+    });
+    expect(getByTestId('mirror-preview-overlay')).toBeTruthy();
+
+    await act(async () => {
+      resolveSwap?.({
+        outfitId: 'out_subj1_g_bot_1_g_top_2',
+        renderUri: 'https://cdn.example.com/render_bot1_top2.png',
+        engineUsed: 'track2_vton',
+        cacheHit: false,
+      });
+      await Promise.resolve();
+    });
+
+    expect(queryByTestId('mirror-preview-overlay')).toBeNull();
+    expect(queryByTestId('mirror-preview-pill')).toBeNull();
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: 'https://cdn.example.com/render_bot1_top2.png',
+    });
+  });
+
+  it('(i) hides preview overlay on cached fast-path (store hit + local/server cache hit) and uses exact static slot bboxes', async () => {
+    // Verify dossier v1 static slot bboxes: pants y:52-88%, shirt y:22-52%, outerwear y:18-60%, x:20-80%
+    expect(DEFAULT_SLOT_PREVIEW_BBOX.bottom).toEqual({ topPct: 52, heightPct: 36, leftPct: 20, widthPct: 60 });
+    expect(DEFAULT_SLOT_PREVIEW_BBOX.inner_top).toEqual({ topPct: 22, heightPct: 30, leftPct: 20, widthPct: 60 });
+    expect(DEFAULT_SLOT_PREVIEW_BBOX.outerwear).toEqual({ topPct: 18, heightPct: 42, leftPct: 20, widthPct: 60 });
+
+    // 1) Store already holds cached render for this exact combo -> preview overlay NEVER renders
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({
+        activeLayerIds: ['g_bot_1'],
+        activeOutfitId: 'out_subj1_g_bot_1',
+        activeRenderUri: 'https://cdn.example.com/cached_bot1.png',
+      }),
+    );
+    const { getByTestId, queryByTestId, rerender } = await render(<MirrorStage />);
+    expect(queryByTestId('mirror-preview-overlay')).toBeNull();
+    expect(queryByTestId('mirror-preview-pill')).toBeNull();
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: 'https://cdn.example.com/cached_bot1.png',
+    });
+
+    // 2) Server cached fast-path resolves cleanly and hides preview; cycling back keeps preview hidden
+    mockRunOutfitRenderStage.mockResolvedValueOnce({
+      outfitId: 'out_subj1_g_bot_2',
+      renderUri: 'https://cdn.example.com/cached_bot2.png',
+      engineUsed: 'track2_vton',
+      cacheHit: true,
+    });
+    mockUseWardrobe.mockReturnValue(makeWardrobeMock({ activeLayerIds: ['g_bot_2'] }));
+    await rerender(<MirrorStage />);
+    await act(async () => {
+      jest.advanceTimersByTime(MIRROR_DEBOUNCE_MS);
+      await Promise.resolve();
+    });
+    expect(queryByTestId('mirror-preview-overlay')).toBeNull();
+    expect(queryByTestId('mirror-preview-pill')).toBeNull();
+
+    // Cycle back to locally cached g_bot_1 -> instant swap, preview hidden
+    mockUseWardrobe.mockReturnValue(makeWardrobeMock({ activeLayerIds: ['g_bot_1'] }));
+    await rerender(<MirrorStage />);
+    expect(queryByTestId('mirror-preview-overlay')).toBeNull();
+    expect(queryByTestId('mirror-preview-pill')).toBeNull();
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: 'https://cdn.example.com/cached_bot1.png',
+    });
   });
 });

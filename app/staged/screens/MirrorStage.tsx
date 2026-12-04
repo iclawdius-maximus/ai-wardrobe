@@ -24,6 +24,26 @@ import {
 export const MIRROR_DEBOUNCE_MS = 600;
 export const MIRROR_SPINNER_DELAY_MS = 800;
 
+export interface SlotPreviewBBox {
+  topPct: number;
+  heightPct: number;
+  leftPct: number;
+  widthPct: number;
+}
+
+/**
+ * Static v1 slot bounding boxes (percent of stageFrame) for instant client-side
+ * cutout preview while the pass-level GPU render refines.
+ *   - bottom (pants):  y 52–88%, x 20–80%
+ *   - inner_top (shirt): y 22–52%, x 20–80%
+ *   - outerwear:       y 18–60%, x 20–80%
+ */
+export const DEFAULT_SLOT_PREVIEW_BBOX: Record<UiGarmentSlot, SlotPreviewBBox> = {
+  bottom: { topPct: 52, heightPct: 36, leftPct: 20, widthPct: 60 },
+  inner_top: { topPct: 22, heightPct: 30, leftPct: 20, widthPct: 60 },
+  outerwear: { topPct: 18, heightPct: 42, leftPct: 20, widthPct: 60 },
+};
+
 type MirrorItem =
   | { kind: 'none' }
   | { kind: 'garment'; garment: DigitizedGarment };
@@ -356,9 +376,11 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastVisibleUri, setLastVisibleUri] = useState<string | null>(null);
   const [settlingCount, setSettlingCount] = useState(0);
+  const [cacheVersion, setCacheVersion] = useState(0);
 
   const settlingSlotsRef = useRef<Set<UiGarmentSlot>>(new Set());
   const comboCacheRef = useRef<Map<string, { outfitId: string; renderUri: string }>>(new Map());
+  const renderedGarmentIdsRef = useRef<string[]>([]);
   const lastTriggeredComboRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -441,6 +463,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       abortRef.current?.abort();
       abortRef.current = null;
       lastTriggeredComboRef.current = null;
+      renderedGarmentIdsRef.current = [];
       setShowSpinner(false);
       setElapsedSec(0);
       setErrorMsg(null);
@@ -458,6 +481,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       abortRef.current?.abort();
       abortRef.current = null;
       lastTriggeredComboRef.current = comboKey;
+      renderedGarmentIdsRef.current = selectedGarmentsRef.current.map((g) => g.garmentId);
       setShowSpinner(false);
       setErrorMsg(null);
       setLastVisibleUri(cached.renderUri);
@@ -475,10 +499,12 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     const storeOutfitId = activeRenderRef.current.activeOutfitId;
     if (storeUri && storeOutfitId && expectedOutfitId && storeOutfitId === expectedOutfitId) {
       comboCacheRef.current.set(comboKey, { outfitId: storeOutfitId, renderUri: storeUri });
+      renderedGarmentIdsRef.current = selectedGarmentsRef.current.map((g) => g.garmentId);
       lastTriggeredComboRef.current = comboKey;
       setShowSpinner(false);
       setErrorMsg(null);
       setLastVisibleUri(storeUri);
+      setCacheVersion((v) => v + 1);
       return;
     }
 
@@ -538,7 +564,9 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
             outfitId: res.outfitId,
             renderUri: res.renderUri,
           });
+          renderedGarmentIdsRef.current = currentLayers.map((g) => g.garmentId);
           setLastVisibleUri(res.renderUri);
+          setCacheVersion((v) => v + 1);
           setActiveRender(res.outfitId, res.renderUri);
         })
         .catch((err: unknown) => {
@@ -573,6 +601,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
 
   // Compute displayed image: never blank the avatar
   const currentComboUri = useMemo(() => {
+    void cacheVersion;
     if (!comboKey) return null;
     const cached = comboCacheRef.current.get(comboKey);
     if (cached) return cached.renderUri;
@@ -580,14 +609,29 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       return activeRenderUri;
     }
     return null;
-  }, [comboKey, activeRenderUri, activeOutfitId, expectedOutfitId]);
+  }, [comboKey, activeRenderUri, activeOutfitId, expectedOutfitId, cacheVersion]);
 
   const displayedUri = useMemo(() => {
     if (selectedGarments.length === 0) {
       return avatar?.avatarUri ?? null;
     }
-    return currentComboUri ?? lastVisibleUri ?? avatar?.avatarUri ?? null;
-  }, [selectedGarments.length, currentComboUri, lastVisibleUri, avatar?.avatarUri]);
+    return currentComboUri ?? lastVisibleUri ?? activeRenderUri ?? avatar?.avatarUri ?? null;
+  }, [selectedGarments.length, currentComboUri, lastVisibleUri, activeRenderUri, avatar?.avatarUri]);
+
+  // Instant-preview tier: when user selects an uncached combo, overlay cutout(s) of
+  // newly-selected/swapped garment(s) at static slot bboxes over the last rendered image
+  // (or base twin) while the pass-level GPU render refines.
+  const previewOverlayGarments = useMemo(() => {
+    if (selectedGarments.length === 0 || currentComboUri !== null || errorMsg) {
+      return [];
+    }
+    const bakedIds = new Set(renderedGarmentIdsRef.current);
+    return selectedGarments.filter(
+      (g) => Boolean(g.cutoutUri) && !bakedIds.has(g.garmentId),
+    );
+  }, [selectedGarments, currentComboUri, errorMsg]);
+
+  const isPreviewActive = previewOverlayGarments.length > 0 && Boolean(displayedUri);
 
   const handleBack = onBackToCloset ?? returnToCloset;
 
@@ -622,6 +666,45 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
           ) : (
             <View style={styles.stageEmpty}>
               <Text style={styles.stageEmptyText}>No avatar yet</Text>
+            </View>
+          )}
+
+          {isPreviewActive && (
+            <View
+              testID="mirror-preview-overlay"
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
+            >
+              {previewOverlayGarments.map((g) => {
+                const bbox = DEFAULT_SLOT_PREVIEW_BBOX[g.slot];
+                return (
+                  <Image
+                    key={g.garmentId}
+                    testID={`mirror-preview-cutout-${g.slot}`}
+                    source={{ uri: g.cutoutUri }}
+                    style={[
+                      styles.previewCutout,
+                      {
+                        top: `${bbox.topPct}%`,
+                        left: `${bbox.leftPct}%`,
+                        width: `${bbox.widthPct}%`,
+                        height: `${bbox.heightPct}%`,
+                      },
+                    ]}
+                    contentFit="contain"
+                  />
+                );
+              })}
+            </View>
+          )}
+
+          {isPreviewActive && (
+            <View
+              testID="mirror-preview-pill"
+              style={styles.previewPill}
+              pointerEvents="none"
+            >
+              <Text style={styles.previewPillText}>preview refining…</Text>
             </View>
           )}
 
@@ -751,6 +834,25 @@ const styles = StyleSheet.create({
   },
   stageImageDimmed: {
     opacity: 0.72,
+  },
+  previewCutout: {
+    position: 'absolute',
+    opacity: 0.92,
+  },
+  previewPill: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    backgroundColor: 'rgba(18, 18, 22, 0.72)',
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  previewPillText: {
+    color: STUDIO.chipText,
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.2,
   },
   stageEmpty: {
     flex: 1,

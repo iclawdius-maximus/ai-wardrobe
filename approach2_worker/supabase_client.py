@@ -136,6 +136,20 @@ class Approach2SupabaseClient:
         )
         resp.raise_for_status()
 
+    def get_render_cache(
+        self,
+        cache_key: str,
+        engine: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch a single `approach2_render_cache` row by `cache_key` (and optional `engine`)."""
+        if not cache_key:
+            return None
+        params: Dict[str, str] = {"cache_key": f"eq.{cache_key}", "limit": "1"}
+        if engine and engine != "auto":
+            params["engine"] = f"eq.{engine}"
+        rows = self._select_rows("approach2_render_cache", params)
+        return rows[0] if rows else None
+
     def upsert_render_cache(
         self,
         cache_key: str,
