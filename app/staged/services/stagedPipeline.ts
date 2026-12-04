@@ -48,7 +48,7 @@ function withPostTimeout(signal?: AbortSignal): AbortSignal {
 }
 export const STAGE_JOB_TIMEOUT_MS = {
   avatar: 480_000, // S2: 8 min cold-boot coverage
-  digitize: 300_000, // S4: 5 min
+  digitize: 900_000, // S4: 15 min (J 2026-12-04: slow RunPod cold boots ran 6-33 min; 5-min cap showed false failures)
   render: 540_000, // S5: 9 min (sequential FASHN passes per garment + QA retry)
 } as const;
 export const RENDER_JOB_TIMEOUT_MS = STAGE_JOB_TIMEOUT_MS.render;

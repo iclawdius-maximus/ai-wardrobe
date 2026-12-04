@@ -12,7 +12,7 @@ describe('Staged First-Run UI contracts (plan v1)', () => {
     expect(ENGINE_BASE_URL).toContain('ai-wardrobe-approach2-engine.fly.dev');
     expect(POLL_INTERVAL_MS).toBe(10_000);
     expect(STAGE_JOB_TIMEOUT_MS.avatar).toBe(480_000);
-    expect(STAGE_JOB_TIMEOUT_MS.digitize).toBe(300_000);
+    expect(STAGE_JOB_TIMEOUT_MS.digitize).toBe(900_000); // J 2026-12-04: slow pod cold boots ran 6-33 min
     expect(STAGE_JOB_TIMEOUT_MS.render).toBe(540_000);
     expect(MAX_TRANSIENT_RETRIES).toBe(1);
   });
