@@ -4,7 +4,6 @@ import { act, fireEvent, render, within } from '@testing-library/react-native';
 import {
   DEFAULT_SLOT_PREVIEW_BBOX,
   MIRROR_DEBOUNCE_MS,
-  MIRROR_REFINE_CROSSFADE_MS,
   MirrorStage,
 } from '../../app/staged/screens/MirrorStage';
 import { ClosetStage } from '../../app/staged/screens/ClosetStage';
@@ -333,7 +332,7 @@ describe('MirrorStage', () => {
     expect(mockRunOutfitRenderStage).toHaveBeenCalledTimes(2);
     expect(mockRunOutfitRenderStage.mock.calls[1][1].map((g) => g.garmentId)).toEqual(['g_top_2']);
 
-    // Cycle back to locally cached g_top_1 -> instant swap, NO third call
+    // Cycle back to locally cached g_top_1 -> NO third refine call; Mirror stays on base twin (never swaps to full render)
     mockUseWardrobe.mockReturnValue(
       makeWardrobeMock({ activeLayerIds: ['g_top_1'], setActiveRender }),
     );
@@ -344,8 +343,12 @@ describe('MirrorStage', () => {
     });
     expect(mockRunOutfitRenderStage).toHaveBeenCalledTimes(2);
     expect(getByTestId('mirror-stage-image').props.source).toEqual({
-      uri: 'https://cdn.example.com/render_top1.png',
+      uri: BASE_AVATAR.avatarUri,
     });
+    expect(setActiveRender).toHaveBeenLastCalledWith(
+      'out_subj1_g_top_1',
+      'https://cdn.example.com/render_top1.png',
+    );
   });
 
   it('(g) composites cached layer assets synchronously in z-order with ZERO wait-state UI on every swipe', async () => {
@@ -385,10 +388,10 @@ describe('MirrorStage', () => {
     );
     const { getByTestId, queryByTestId, queryByText, rerender } = await render(<MirrorStage />);
 
-    // Base image is the clean base digital twin with 200ms refine crossfade
+    // Base image is ALWAYS the clean base digital twin with zero crossfade transition
     const stageImg = getByTestId('mirror-stage-image');
     expect(stageImg.props.source).toEqual({ uri: BASE_AVATAR.avatarUri });
-    expect(stageImg.props.transition).toBe(MIRROR_REFINE_CROSSFADE_MS);
+    expect(stageImg.props.transition).toBe(0);
 
     // Stacked RGBA layer <Image>s render synchronously in exact z-order: bottom < inner_top < outerwear
     const stack = getByTestId('mirror-layer-stack');
@@ -449,7 +452,7 @@ describe('MirrorStage', () => {
     expect(queryByText(/Styling/i)).toBeNull();
   });
 
-  it('(h) silent background refine swaps to refined render on completion and silently keeps layers on failure', async () => {
+  it('(h) silent background refine NEVER crossfades/swaps to full render, stores render for Reveal, and silently keeps layers on failure', async () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const setActiveRender = jest.fn();
 
@@ -479,6 +482,7 @@ describe('MirrorStage', () => {
       renderUri: string;
       engineUsed: string;
       cacheHit: boolean;
+      layerAssets?: Array<{ garmentId: string; slot: 'bottom' | 'inner_top' | 'outerwear'; zIndex: number; uri: string }>;
     }) => void) | null = null;
     let rejectRefine: ((err: Error) => void) | null = null;
 
@@ -501,8 +505,11 @@ describe('MirrorStage', () => {
     );
     const { getByTestId, queryByTestId, rerender } = await render(<MirrorStage />);
 
-    // Layer stack displays immediately
+    // Layer stack displays immediately over base digital twin
     expect(getByTestId('mirror-layer-stack')).toBeTruthy();
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: BASE_AVATAR.avatarUri,
+    });
 
     // Trigger silent background refine and complete it
     await act(async () => {
@@ -518,12 +525,23 @@ describe('MirrorStage', () => {
       await Promise.resolve();
     });
 
-    // Refined render swaps in (200ms crossfade) and layer stack hides
+    // v46: Mirror MUST NOT swap to the full-combo render; base twin + asset stack stay displayed
     expect(getByTestId('mirror-stage-image').props.source).toEqual({
-      uri: 'https://cdn.example.com/refined_bot1_top1.png',
+      uri: BASE_AVATAR.avatarUri,
     });
-    expect(getByTestId('mirror-stage-image').props.transition).toBe(200);
-    expect(queryByTestId('mirror-layer-stack')).toBeNull();
+    expect(getByTestId('mirror-stage-image').props.transition).toBe(0);
+    expect(getByTestId('mirror-layer-stack')).toBeTruthy();
+    expect(getByTestId('mirror-layer-asset-bottom-g_bot_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/layer_10_bottom_g_bot_1.png',
+    });
+    expect(getByTestId('mirror-layer-asset-inner_top-g_top_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/layer_20_inner_top_g_top_1.png',
+    });
+    // Full render is still persisted for RevealStage / outfit saving
+    expect(setActiveRender).toHaveBeenCalledWith(
+      'out_subj1_g_bot_1_g_top_1',
+      'https://cdn.example.com/refined_bot1_top1.png',
+    );
 
     // Swipe to another cached combo whose background refine fails -> keep layer stack silently (no error banner)
     mockUseWardrobe.mockReturnValue(
@@ -547,10 +565,12 @@ describe('MirrorStage', () => {
     warnSpy.mockRestore();
   });
 
-  it('(i) uncached garments without layer assets fall back to cutout preview overlay with zero pills', async () => {
+  it('(i) uncached garments fall back to cutout overlay and graduate into layer stack when refine returns layerAssets (no full-render swap)', async () => {
     expect(DEFAULT_SLOT_PREVIEW_BBOX.bottom).toEqual({ topPct: 52, heightPct: 36, leftPct: 20, widthPct: 60 });
     expect(DEFAULT_SLOT_PREVIEW_BBOX.inner_top).toEqual({ topPct: 22, heightPct: 30, leftPct: 20, widthPct: 60 });
     expect(DEFAULT_SLOT_PREVIEW_BBOX.outerwear).toEqual({ topPct: 18, heightPct: 42, leftPct: 20, widthPct: 60 });
+
+    const setActiveRender = jest.fn();
 
     // Only g_bot_1 has a layer asset; g_top_2 has NO layer asset yet
     mockFetchAvatarLayerAssets.mockResolvedValue([
@@ -567,6 +587,7 @@ describe('MirrorStage', () => {
       renderUri: string;
       engineUsed: string;
       cacheHit: boolean;
+      layerAssets?: Array<{ garmentId: string; slot: 'bottom' | 'inner_top' | 'outerwear'; zIndex: number; uri: string }>;
     }) => void) | null = null;
     mockRunOutfitRenderStage.mockImplementationOnce(
       () =>
@@ -576,7 +597,7 @@ describe('MirrorStage', () => {
     );
 
     mockUseWardrobe.mockReturnValue(
-      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_2'] }),
+      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_2'], setActiveRender }),
     );
     const { getByTestId, queryByTestId, queryByText } = await render(<MirrorStage />);
 
@@ -592,7 +613,8 @@ describe('MirrorStage', () => {
     expect(queryByText(/preview refining/i)).toBeNull();
     expect(queryByText(/Styling/i)).toBeNull();
 
-    // Background render resolves -> swaps to full refined render, hides both layer stack and fallback overlay
+    // Background render resolves with per-garment layerAssets -> updates in-memory map,
+    // NEVER swaps stage base image to full render
     await act(async () => {
       jest.advanceTimersByTime(MIRROR_DEBOUNCE_MS);
     });
@@ -602,14 +624,105 @@ describe('MirrorStage', () => {
         renderUri: 'https://cdn.example.com/render_bot1_top2.png',
         engineUsed: 'track2_vton',
         cacheHit: false,
+        layerAssets: [
+          {
+            garmentId: 'g_top_2',
+            slot: 'inner_top',
+            zIndex: 20,
+            uri: 'https://cdn.example.com/layer_20_inner_top_g_top_2.png',
+          },
+        ],
       });
       await Promise.resolve();
     });
 
-    expect(queryByTestId('mirror-layer-stack')).toBeNull();
-    expect(queryByTestId('mirror-preview-overlay')).toBeNull();
+    // Base twin stays displayed (NOT render_bot1_top2.png); g_top_2 graduated into layer stack
     expect(getByTestId('mirror-stage-image').props.source).toEqual({
-      uri: 'https://cdn.example.com/render_bot1_top2.png',
+      uri: BASE_AVATAR.avatarUri,
+    });
+    expect(queryByTestId('mirror-preview-overlay')).toBeNull();
+    expect(getByTestId('mirror-layer-asset-bottom-g_bot_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/layer_10_bottom_g_bot_1.png',
+    });
+    expect(getByTestId('mirror-layer-asset-inner_top-g_top_2').props.source).toEqual({
+      uri: 'https://cdn.example.com/layer_20_inner_top_g_top_2.png',
+    });
+    expect(setActiveRender).toHaveBeenCalledWith(
+      'out_subj1_g_bot_1_g_top_2',
+      'https://cdn.example.com/render_bot1_top2.png',
+    );
+  });
+
+  it('(k) tee+coat and jeans+tee+coat display identical tee & coat asset URIs even after both combos refine', async () => {
+    const setActiveRender = jest.fn();
+    mockFetchAvatarLayerAssets.mockResolvedValue([
+      {
+        garmentId: 'g_bot_1',
+        slot: 'bottom',
+        zIndex: 10,
+        uri: 'https://cdn.example.com/layer_10_bottom_g_bot_1.png',
+      },
+      {
+        garmentId: 'g_top_1',
+        slot: 'inner_top',
+        zIndex: 20,
+        uri: 'https://cdn.example.com/layer_20_inner_top_g_top_1.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        uri: 'https://cdn.example.com/layer_30_outerwear_g_out_1.png',
+      },
+    ]);
+
+    mockRunOutfitRenderStage
+      .mockResolvedValueOnce({
+        outfitId: 'out_subj1_g_top_1_g_out_1',
+        renderUri: 'https://cdn.example.com/full_render_combo_A_tee_coat.png',
+        engineUsed: 'track2_vton',
+        cacheHit: false,
+      })
+      .mockResolvedValueOnce({
+        outfitId: 'out_subj1_g_bot_1_g_top_1_g_out_1',
+        renderUri: 'https://cdn.example.com/full_render_combo_B_jeans_tee_coat.png',
+        engineUsed: 'track2_vton',
+        cacheHit: false,
+      });
+
+    // Combo A: tee + coat
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({ activeLayerIds: ['g_top_1', 'g_out_1'], setActiveRender }),
+    );
+    const { getByTestId, rerender } = await render(<MirrorStage />);
+
+    await act(async () => {
+      jest.advanceTimersByTime(MIRROR_DEBOUNCE_MS);
+      await Promise.resolve();
+    });
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: BASE_AVATAR.avatarUri,
+    });
+    const teeUriA = getByTestId('mirror-layer-asset-inner_top-g_top_1').props.source;
+    const coatUriA = getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source;
+
+    // Combo B: add jeans (jeans + tee + coat)
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_1', 'g_out_1'], setActiveRender }),
+    );
+    await rerender(<MirrorStage />);
+
+    await act(async () => {
+      jest.advanceTimersByTime(MIRROR_DEBOUNCE_MS);
+      await Promise.resolve();
+    });
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: BASE_AVATAR.avatarUri,
+    });
+    expect(getByTestId('mirror-layer-asset-inner_top-g_top_1').props.source).toEqual(teeUriA);
+    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual(coatUriA);
+    expect(getByTestId('mirror-layer-asset-bottom-g_bot_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/layer_10_bottom_g_bot_1.png',
     });
   });
 

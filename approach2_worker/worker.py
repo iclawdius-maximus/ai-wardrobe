@@ -695,6 +695,7 @@ class Approach2Worker:
                 "prefix_passes_skipped": dag_res.prefix_passes_skipped,
                 "prefix_cache_key": dag_res.prefix_cache_key,
                 "layer_assets_written": dag_res.layer_assets_written,
+                "layer_assets": dag_res.layer_assets,
             }
         else:
             raise ValueError(f"Unknown engine track: {engine}")

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 ENGINE_VERSION: str = "a2-v2.0"
 DEFAULT_WORKER_BUNDLE_URL: str = (
     "https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/"
-    "approach2-artifacts/worker/a2_worker_bundle_v45.zip"
+    "approach2-artifacts/worker/a2_worker_bundle_v46.zip"
 )
 
 

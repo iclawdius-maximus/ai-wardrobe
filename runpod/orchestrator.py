@@ -25,7 +25,7 @@ GRAPHQL_URL = "https://api.runpod.io/graphql"
 DEFAULT_IMAGE = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
 DEFAULT_BUNDLE_URL = (
     "https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/"
-    "approach2-artifacts/worker/a2_worker_bundle_v45.zip"
+    "approach2-artifacts/worker/a2_worker_bundle_v46.zip"
 )
 
 

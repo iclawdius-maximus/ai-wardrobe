@@ -46,6 +46,7 @@ from approach2_worker.track2_dag import (
     LAYER_ASSET_ENGINE,
     Track2OcclusionDAG,
     compute_avatar_hash,
+    compute_garment_pass_seed,
     compute_layer_asset_cache_key,
     compute_outfit_cache_key,
     compute_pass_prefix_cache_key,
@@ -447,6 +448,13 @@ def test_worker_process_job_uploads_rgba_layer_pngs_idempotently(tmp_path: Path)
     assert jeans_row["inter_pass_qa"]["slot"] == "bottom"
     assert jeans_row["inter_pass_qa"]["z_index"] == 10
 
+    # Verify result.layer_assets exposes per-garment URIs for Mirror refresh (v46)
+    tee_url = "https://cdn.test/storage/v1/object/public/approach2-artifacts/jobs/job-layer-1/layer_20_inner_top_g_tee_1.png"
+    assert out1["result"]["layer_assets"] == [
+        {"garment_id": "g_jeans_1", "slot": "bottom", "z_index": 10, "uri": jeans_url},
+        {"garment_id": "g_tee_1", "slot": "inner_top", "z_index": 20, "uri": tee_url},
+    ]
+
     # Job 2 (force_rerender=True so passes run again) MUST NOT re-upload existing layer assets
     uploaded_remote_paths.clear()
     job2 = {
@@ -459,6 +467,99 @@ def test_worker_process_job_uploads_rgba_layer_pngs_idempotently(tmp_path: Path)
     assert "jobs/job-layer-2/layer_10_bottom_g_jeans_1.png" not in uploaded_remote_paths
     assert "jobs/job-layer-2/layer_20_inner_top_g_tee_1.png" not in uploaded_remote_paths
     assert out2["result"]["layer_assets_written"] == []
+    # Canonical existing URIs are still returned in result.layer_assets without overwriting
+    assert out2["result"]["layer_assets"] == [
+        {"garment_id": "g_jeans_1", "slot": "bottom", "z_index": 10, "uri": jeans_url},
+        {"garment_id": "g_tee_1", "slot": "inner_top", "z_index": 20, "uri": tee_url},
+    ]
+
+
+def test_per_garment_pass_seed_determinism_across_combos() -> None:
+    """v46: same garment_id always gets the exact same pass seed across combos & re-renders."""
+    # 1) Pure helper determinism + bounded stable hash + retry offset
+    s_tee_a = compute_garment_pass_seed(43, "g_tee_1", attempt=1)
+    s_tee_b = compute_garment_pass_seed(43, "g_tee_1", attempt=1)
+    assert s_tee_a == s_tee_b
+    assert 43 <= s_tee_a < 43 + 100000
+
+    # Retry attempt applies a fixed small offset (+1) distinct from attempt 1
+    s_tee_retry = compute_garment_pass_seed(43, "g_tee_1", attempt=2)
+    assert s_tee_retry == s_tee_a + 1
+
+    # Distinct garments derive distinct seeds
+    s_coat = compute_garment_pass_seed(43, "g_coat_1", attempt=1)
+    s_jeans = compute_garment_pass_seed(43, "g_jeans_1", attempt=1)
+    assert len({s_tee_a, s_coat, s_jeans}) == 3
+
+    # 2) End-to-end DAG: [tee + coat] vs [jeans + tee + coat] pass identical seeds for tee & coat
+    avatar = _make_avatar()
+    styling = {"tuck_mode": "untucked", "outerwear_closure": "open", "sleeve_style": "full"}
+    vram = VRAMResidencyManager(peak_limit_gb=21.5)
+    perc = PerceptionSuite(vram, synthetic_mode=True)
+    dag = Track2OcclusionDAG(vram, perc, backend="fashn15", synthetic_mode=True)
+
+    recorded_seeds: List[tuple[str, int]] = []
+    orig_infer = dag.adapter.infer_single_pass
+
+    def _spy_infer(person_rgb, garment_rgb, mask_f, slot, *, seed=42, **kwargs):
+        recorded_seeds.append((slot, seed))
+        return orig_infer(person_rgb, garment_rgb, mask_f, slot, seed=seed, **kwargs)
+
+    dag.adapter.infer_single_pass = _spy_infer  # type: ignore[method-assign]
+
+    # Combo A: [tee (pass 1) + coat (pass 2)]
+    res_a = dag.render_outfit(
+        avatar_rgb=avatar,
+        garment_images_by_id={
+            "g_tee_1": _make_garment((230, 230, 235)),
+            "g_coat_1": _make_garment((80, 95, 70)),
+        },
+        raw_layers=[
+            {"garment_id": "g_tee_1", "slot": "inner_top", "z_index": 20, "size": "M"},
+            {"garment_id": "g_coat_1", "slot": "outerwear", "z_index": 30, "size": "L"},
+        ],
+        raw_styling=styling,
+        seed=43,
+        width=96,
+        height=128,
+        allow_track1_escalation=False,
+    )
+    seeds_a = dict(recorded_seeds)
+    recorded_seeds.clear()
+
+    # Combo B: [jeans (pass 1) + tee (pass 2) + coat (pass 3)]
+    res_b = dag.render_outfit(
+        avatar_rgb=avatar,
+        garment_images_by_id={
+            "g_jeans_1": _make_garment((30, 60, 140)),
+            "g_tee_1": _make_garment((230, 230, 235)),
+            "g_coat_1": _make_garment((80, 95, 70)),
+        },
+        raw_layers=_three_layer_spec(),
+        raw_styling=styling,
+        seed=43,
+        width=96,
+        height=128,
+        allow_track1_escalation=False,
+    )
+    seeds_b = dict(recorded_seeds)
+
+    # Even though tee moved from pass 1 -> pass 2 and coat moved from pass 2 -> pass 3,
+    # their FASHN seeds MUST be identical.
+    assert seeds_a["inner_top"] == seeds_b["inner_top"] == s_tee_a
+    assert seeds_a["outerwear"] == seeds_b["outerwear"] == s_coat
+    assert seeds_b["bottom"] == s_jeans
+
+    # Telemetry records the exact deterministic seeds too
+    telem_a = {t["garment_id"]: t["seed"] for t in res_a.pass_telemetry}
+    telem_b = {t["garment_id"]: t["seed"] for t in res_b.pass_telemetry}
+    assert telem_a["g_tee_1"] == telem_b["g_tee_1"] == s_tee_a
+    assert telem_a["g_coat_1"] == telem_b["g_coat_1"] == s_coat
+
+    # Prefix cache keys remain keyed purely by layers + styling (unaffected by seed)
+    prefix_key_1 = compute_pass_prefix_cache_key("av_j_mode3a", _three_layer_spec()[:2], styling)
+    prefix_key_2 = compute_pass_prefix_cache_key("av_j_mode3a", _three_layer_spec()[:2], styling)
+    assert prefix_key_1 == prefix_key_2
 
 
 def test_engine_avatar_layers_endpoints_and_avatar_isolation(monkeypatch) -> None:

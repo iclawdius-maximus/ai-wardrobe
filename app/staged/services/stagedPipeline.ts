@@ -468,7 +468,13 @@ export async function runOutfitRenderStage(
   avatar: AvatarProfile,
   garments: DigitizedGarment[],
   callbacks: StageJobCallbacks = {},
-): Promise<{ outfitId: string; renderUri: string; engineUsed: string; cacheHit: boolean }> {
+): Promise<{
+  outfitId: string;
+  renderUri: string;
+  engineUsed: string;
+  cacheHit: boolean;
+  layerAssets?: AvatarLayerAsset[];
+}> {
   return runWithSilentRetry(async () => {
     throwIfAborted(callbacks.signal);
     const sorted = [...garments].sort(
@@ -576,11 +582,18 @@ export async function runOutfitRenderStage(
       throw new NonRetryableStageError(done.error || 'OUTFIT_RENDER_FAILED');
     }
 
+    const resObj = (done.result || {}) as Record<string, unknown>;
+    const rawLayerAssets = resObj.layer_assets ?? resObj.layer_assets_written;
+    const layerAssets = Array.isArray(rawLayerAssets)
+      ? parseAvatarLayersPayload(rawLayerAssets)
+      : undefined;
+
     return {
       outfitId,
       renderUri: done.render_uri,
       engineUsed: String(done.engine ?? engine),
       cacheHit: false,
+      ...(layerAssets && layerAssets.length > 0 ? { layerAssets } : {}),
     };
   }, callbacks.signal);
 }

@@ -25,7 +25,6 @@ import {
 } from '../types';
 
 export const MIRROR_DEBOUNCE_MS = 600;
-export const MIRROR_REFINE_CROSSFADE_MS = 200;
 
 export interface SlotPreviewBBox {
   topPct: number;
@@ -344,15 +343,19 @@ function LayerSwiperRow({
 }
 
 /**
- * Mirror View (Post-onboarding — zero-wait client-side layer compositing):
+ * Mirror View (Post-onboarding — zero-wait client-side layer compositing, v46):
  * - Fetches per-garment full-frame aligned RGBA layer assets once per session
  *   (`GET /v2/avatar/{avatar_id}/layers`).
- * - Every swipe composites synchronously client-side by stacking cached RGBA layer
- *   `<Image>`s over the base digital twin in z order (bottom < inner_top < outerwear).
+ * - Mirror displays the asset stack ONLY: base digital twin + z-ordered cached
+ *   RGBA layer `<Image>`s (bottom < inner_top < outerwear). Never crossfades or
+ *   swaps to a full-combo render, guaranteeing identical garment appearance across
+ *   all combos (e.g. [tee+coat] vs [jeans+tee+coat]).
  * - Zero wait-state UI (no Styling pill, no elapsed timer, no spinner, no refining pill).
- * - Silent non-blocking background refine via `runOutfitRenderStage` swaps to the
- *   full-combo render with a subtle ~200ms crossfade when ready.
- * - Uncached garments (no layer asset yet) fall back to cutout preview overlay + silent render.
+ * - Silent non-blocking background refine via `runOutfitRenderStage` warms and stores
+ *   the full-combo render for Try-on/Reveal + outfit saving, and refreshes the in-memory
+ *   layer-asset map with any per-garment `layerAssets` returned by the worker.
+ * - Uncached garments (no layer asset yet) fall back to cutout preview overlay until
+ *   their layer asset arrives from refine.
  */
 export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
   const { width } = useWindowDimensions();
@@ -373,13 +376,10 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
   const [layerAssetsByGarmentId, setLayerAssetsByGarmentId] = useState<
     Record<string, AvatarLayerAsset>
   >({});
-  const [lastVisibleUri, setLastVisibleUri] = useState<string | null>(null);
   const [settlingCount, setSettlingCount] = useState(0);
-  const [cacheVersion, setCacheVersion] = useState(0);
 
   const settlingSlotsRef = useRef<Set<UiGarmentSlot>>(new Set());
   const comboCacheRef = useRef<Map<string, { outfitId: string; renderUri: string }>>(new Map());
-  const renderedGarmentIdsRef = useRef<string[]>([]);
   const lastTriggeredComboRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -487,15 +487,15 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     [garmentsBySlot, activeLayerIds, toggleActiveLayer],
   );
 
-  // Silent non-blocking background refine gated on real combo change + settled pager (>=600ms)
+  // Silent non-blocking background refine gated on real combo change + settled pager (>=600ms).
+  // Stores the full-combo render for Reveal/saving and refreshes in-memory layer assets if
+  // returned by the worker, without ever swapping Mirror's displayed asset stack.
   useEffect(() => {
     // Base state: no garments selected -> show base twin, abort any pending refine
     if (!comboKey || !avatar) {
       abortRef.current?.abort();
       abortRef.current = null;
       lastTriggeredComboRef.current = null;
-      renderedGarmentIdsRef.current = [];
-      setLastVisibleUri(null);
       return;
     }
 
@@ -509,8 +509,6 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       abortRef.current?.abort();
       abortRef.current = null;
       lastTriggeredComboRef.current = comboKey;
-      renderedGarmentIdsRef.current = selectedGarmentsRef.current.map((g) => g.garmentId);
-      setLastVisibleUri(cached.renderUri);
       if (
         activeRenderRef.current.activeRenderUri !== cached.renderUri ||
         activeRenderRef.current.activeOutfitId !== cached.outfitId
@@ -525,10 +523,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     const storeOutfitId = activeRenderRef.current.activeOutfitId;
     if (storeUri && storeOutfitId && expectedOutfitId && storeOutfitId === expectedOutfitId) {
       comboCacheRef.current.set(comboKey, { outfitId: storeOutfitId, renderUri: storeUri });
-      renderedGarmentIdsRef.current = selectedGarmentsRef.current.map((g) => g.garmentId);
       lastTriggeredComboRef.current = comboKey;
-      setLastVisibleUri(storeUri);
-      setCacheVersion((v) => v + 1);
       return;
     }
 
@@ -561,10 +556,18 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
             outfitId: res.outfitId,
             renderUri: res.renderUri,
           });
-          renderedGarmentIdsRef.current = currentLayers.map((g) => g.garmentId);
-          setLastVisibleUri(res.renderUri);
-          setCacheVersion((v) => v + 1);
           setActiveRender(res.outfitId, res.renderUri);
+          if (res.layerAssets && res.layerAssets.length > 0) {
+            setLayerAssetsByGarmentId((prev) => {
+              const next = { ...prev };
+              for (const asset of res.layerAssets!) {
+                if (asset.garmentId && asset.uri) {
+                  next[asset.garmentId] = asset;
+                }
+              }
+              return next;
+            });
+          }
         })
         .catch((err: unknown) => {
           finished = true;
@@ -575,7 +578,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
           ) {
             return;
           }
-          // Dossier §4: silently keep stacked layers composite on background failure (log only)
+          // Silently keep stacked layers composite on background failure (log only)
           console.warn('[mirror] silent background refine failed:', err);
         });
     }, MIRROR_DEBOUNCE_MS);
@@ -592,21 +595,11 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     };
   }, [avatar, comboKey, expectedOutfitId, isPagerSettled, setActiveRender]);
 
-  // Exact full-combo render URI if already cached in session or store
-  const currentComboUri = useMemo(() => {
-    void cacheVersion;
-    if (!comboKey) return null;
-    const cached = comboCacheRef.current.get(comboKey);
-    if (cached) return cached.renderUri;
-    if (activeRenderUri && activeOutfitId && expectedOutfitId && activeOutfitId === expectedOutfitId) {
-      return activeRenderUri;
-    }
-    return null;
-  }, [comboKey, activeRenderUri, activeOutfitId, expectedOutfitId, cacheVersion]);
-
-  // Synchronous client-side layer stack (z-stable: bottom < inner_top < outerwear)
+  // Synchronous client-side layer stack (z-stable: bottom < inner_top < outerwear).
+  // Mirror ALWAYS displays the asset stack over the base digital twin — never swaps
+  // to a full-combo render.
   const stackedLayerAssets = useMemo(() => {
-    if (selectedGarments.length === 0 || currentComboUri !== null) {
+    if (selectedGarments.length === 0) {
       return [];
     }
     const items: Array<{ garment: DigitizedGarment; asset: AvatarLayerAsset; zIndex: number }> = [];
@@ -624,51 +617,24 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       (a, b) => a.zIndex - b.zIndex || a.garment.garmentId.localeCompare(b.garment.garmentId),
     );
     return items;
-  }, [selectedGarments, currentComboUri, layerAssetsByGarmentId]);
+  }, [selectedGarments, layerAssetsByGarmentId]);
 
   const hasLayerComposite = stackedLayerAssets.length > 0;
 
-  // Base image:
-  // - No garments -> base digital twin
-  // - Exact full-combo render cached -> refined combo render
-  // - Stacking cached RGBA layer assets -> clean base digital twin (aligned 1:1 framing)
-  // - No layer assets for any selected garment -> continuity fallback (last render or base twin)
-  const displayedUri = useMemo(() => {
-    if (selectedGarments.length === 0) {
-      return avatar?.avatarUri ?? null;
-    }
-    if (currentComboUri) {
-      return currentComboUri;
-    }
-    if (hasLayerComposite) {
-      return avatar?.avatarUri ?? null;
-    }
-    return lastVisibleUri ?? activeRenderUri ?? avatar?.avatarUri ?? null;
-  }, [
-    selectedGarments.length,
-    currentComboUri,
-    hasLayerComposite,
-    lastVisibleUri,
-    activeRenderUri,
-    avatar?.avatarUri,
-  ]);
+  // Base image in Mirror is ALWAYS the canonical base digital twin (1:1 aligned framing
+  // for the RGBA layer stack). Full-combo renders are stored for Reveal & outfit saving only.
+  const displayedUri = avatar?.avatarUri ?? null;
 
   // Fallback cutout preview overlay ONLY for selected garments that have NO layer asset yet
   // (never rendered on this avatar). Still displays zero pills or wait labels.
   const previewOverlayGarments = useMemo(() => {
-    if (selectedGarments.length === 0 || currentComboUri !== null) {
+    if (selectedGarments.length === 0) {
       return [];
     }
-    const bakedIds = hasLayerComposite
-      ? new Set<string>()
-      : new Set(renderedGarmentIdsRef.current);
     return selectedGarments.filter(
-      (g) =>
-        Boolean(g.cutoutUri) &&
-        !layerAssetsByGarmentId[g.garmentId]?.uri &&
-        !bakedIds.has(g.garmentId),
+      (g) => Boolean(g.cutoutUri) && !layerAssetsByGarmentId[g.garmentId]?.uri,
     );
-  }, [selectedGarments, currentComboUri, hasLayerComposite, layerAssetsByGarmentId]);
+  }, [selectedGarments, layerAssetsByGarmentId]);
 
   const isPreviewActive = previewOverlayGarments.length > 0 && Boolean(displayedUri);
 
@@ -691,7 +657,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
         <View style={styles.headerSpacer} />
       </View>
 
-      {/* b. Center stage: base twin + z-ordered RGBA layer stack (or refined full render) */}
+      {/* b. Center stage: base twin + z-ordered RGBA layer stack ONLY (never swaps to full render) */}
       <View style={styles.stageWrap}>
         <View style={styles.stageFrame}>
           {displayedUri ? (
@@ -700,7 +666,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
               source={{ uri: displayedUri }}
               style={styles.stageImage}
               contentFit="contain"
-              transition={MIRROR_REFINE_CROSSFADE_MS}
+              transition={0}
             />
           ) : (
             <View style={styles.stageEmpty}>

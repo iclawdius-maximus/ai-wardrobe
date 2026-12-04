@@ -76,6 +76,27 @@ LAYER_ASSET_ENGINE: str = "track2_vton"
 _PASS_CACHE_HEAD_NOT_DETECTED_MAX_PX: float = 2.0
 
 
+def compute_garment_pass_seed(
+    base_seed: int,
+    garment_id: str,
+    attempt: int = 1,
+) -> int:
+    """Compute a deterministic per-garment VTON pass seed (v46).
+
+    Formula:
+        base_seed + (stable_hash(garment_id) % 100000) + (max(1, attempt) - 1)
+
+    Derived from garment identity rather than combo position (`pass_index`), so
+    the same garment always synthesizes with the same seed across any outfit
+    combination or re-render. Retry attempts add a small fixed +1 offset per
+    retry so genuine QA retries still sample a distinct candidate.
+    """
+    digest = hashlib.sha256(str(garment_id).encode("utf-8")).digest()
+    stable_hash = int.from_bytes(digest[:8], "big")
+    retry_offset = max(0, int(attempt) - 1)
+    return int(base_seed) + (stable_hash % 100000) + retry_offset
+
+
 def compute_avatar_hash(avatar_id: str) -> str:
     """Compute canonical 16-hex-char avatar hash matching `compute_outfit_cache_key`."""
     return hashlib.sha256(str(avatar_id).encode("utf-8")).hexdigest()[:16]
@@ -278,6 +299,7 @@ class Track2DAGResult:
     prefix_passes_skipped: int = 0
     prefix_cache_key: Optional[str] = None
     layer_assets_written: List[Dict[str, Any]] = field(default_factory=list)
+    layer_assets: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _has_nonempty_file(path: str) -> bool:
@@ -1008,6 +1030,22 @@ class Track2OcclusionDAG:
         cached_prefix_qa: Optional[Dict[str, Any]] = None
         start_pass_pos = 0
         layer_assets_written: List[Dict[str, Any]] = []
+        layer_assets: List[Dict[str, Any]] = []
+        seen_layer_asset_gids: set[str] = set()
+
+        def _record_layer_asset(garment_id: str, slot: str, z_idx: int, uri: Optional[str]) -> None:
+            clean_uri = str(uri or "").strip()
+            if not clean_uri or garment_id in seen_layer_asset_gids:
+                return
+            seen_layer_asset_gids.add(garment_id)
+            layer_assets.append(
+                {
+                    "garment_id": garment_id,
+                    "slot": slot,
+                    "z_index": int(z_idx),
+                    "uri": clean_uri,
+                }
+            )
         eff_source_combo_key = str(source_combo_key or "").strip() or (
             compute_outfit_cache_key(
                 avatar_id=eff_avatar_id,
@@ -1188,11 +1226,17 @@ class Track2OcclusionDAG:
             if layer_asset_lookup is not None:
                 try:
                     existing = layer_asset_lookup(lkey, LAYER_ASSET_ENGINE)
-                    if isinstance(existing, dict) and str(existing.get("render_uri") or "").strip():
+                    existing_uri = (
+                        str(existing.get("render_uri") or "").strip()
+                        if isinstance(existing, dict)
+                        else ""
+                    )
+                    if existing_uri:
                         print(
                             f"[track2] LAYER ASSET EXISTS (idempotent skip) "
                             f"garment={cp.garment_id} z={z_idx} key={lkey[:12]}"
                         )
+                        _record_layer_asset(cp.garment_id, cp.slot, z_idx, existing_uri)
                         return
                 except Exception as lookup_exc:
                     print(
@@ -1236,6 +1280,7 @@ class Track2OcclusionDAG:
                         "uri": uri,
                     }
                 )
+                _record_layer_asset(cp.garment_id, cp.slot, z_idx, uri)
             except Exception as store_exc:
                 print(
                     f"[track2] WARN layer asset store failed pass={cp.pass_index} "
@@ -1302,12 +1347,13 @@ class Track2OcclusionDAG:
                 pass_mask: GeneratedPassMask = build_mask_for_pass(
                     cpass, landmarks, feather_override_px=feather
                 )
+                pass_seed = compute_garment_pass_seed(seed, cpass.garment_id, attempt=attempt)
                 cand_rgb = self.adapter.infer_single_pass(
                     current_rgb,
                     g_rgb,
                     pass_mask.edit_mask,
                     cpass.slot,
-                    seed=seed + cpass.pass_index * 10 + (attempt - 1) * 101,
+                    seed=pass_seed,
                     apply_box_mask=(self.backend != "fashn15"),
                     garment_photo_type=photo_type,
                     garment_image_kind=g_img_kind,
@@ -1553,6 +1599,7 @@ class Track2OcclusionDAG:
                     "garment_image_kind": g_img_kind,
                     "mask_strategy": cpass.mask_strategy,
                     "attempt": attempt,
+                    "seed": pass_seed,
                     "score": round(sc, 2),
                     "qa": qa.to_metrics_dict(retried=(attempt > 1), pass_count=cpass.pass_index),
                 }
@@ -1632,6 +1679,7 @@ class Track2OcclusionDAG:
                     prefix_passes_skipped=prefix_passes_skipped,
                     prefix_cache_key=matched_prefix_key,
                     layer_assets_written=layer_assets_written,
+                    layer_assets=layer_assets,
                 )
 
             _record_carried_mask(cpass.slot, chosen_slot_mask, cpass.pass_index)
@@ -1679,4 +1727,5 @@ class Track2OcclusionDAG:
             prefix_passes_skipped=prefix_passes_skipped,
             prefix_cache_key=matched_prefix_key,
             layer_assets_written=layer_assets_written,
+            layer_assets=layer_assets,
         )
