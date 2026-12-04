@@ -34,6 +34,7 @@ export function ClosetStage() {
     deleteGarment,
     deleteSavedOutfit,
     openComposeReveal,
+    openMirror,
     startAddAnotherGarment,
     retakeBody,
   } = useWardrobe();
@@ -191,7 +192,10 @@ export function ClosetStage() {
           style={[styles.tabItem, activeTab === 'garments' && styles.tabItemActive]}
           onPress={() => setActiveTab('garments')}
         >
-          <Text style={[styles.tabLabel, activeTab === 'garments' && styles.tabLabelActive]}>
+          <Text
+            style={[styles.tabLabel, activeTab === 'garments' && styles.tabLabelActive]}
+            numberOfLines={1}
+          >
             Garments ({garments.length})
           </Text>
         </TouchableOpacity>
@@ -199,8 +203,21 @@ export function ClosetStage() {
           style={[styles.tabItem, activeTab === 'outfits' && styles.tabItemActive]}
           onPress={() => setActiveTab('outfits')}
         >
-          <Text style={[styles.tabLabel, activeTab === 'outfits' && styles.tabLabelActive]}>
+          <Text
+            style={[styles.tabLabel, activeTab === 'outfits' && styles.tabLabelActive]}
+            numberOfLines={1}
+          >
             Saved outfits ({savedOutfits.length})
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.tabItem}
+          onPress={openMirror}
+          accessibilityRole="button"
+          accessibilityLabel="Open Mirror"
+        >
+          <Text style={styles.tabLabel} numberOfLines={1}>
+            Mirror
           </Text>
         </TouchableOpacity>
       </View>

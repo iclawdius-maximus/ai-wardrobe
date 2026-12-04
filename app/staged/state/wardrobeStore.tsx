@@ -41,8 +41,8 @@ export interface WardrobeContextValue {
   activeLayerIds: string[];
   savedOutfits: SavedOutfit[];
   graduated: boolean;
-  /** Active view when graduated: 'closet' (S6), 'reveal' (S5 compose), or 'add_garment' (S3->S4->S5 loop). */
-  postGradView: 'closet' | 'reveal' | 'add_garment';
+  /** Active view when graduated: 'closet' (S6), 'reveal' (S5 compose), 'add_garment' (S3->S4->S5 loop), or 'mirror' (live layer swiper). */
+  postGradView: 'closet' | 'reveal' | 'add_garment' | 'mirror';
   /** Current stage index (0..4) while in the onboarding slider. */
   stageIndex: OnboardingStageIndex;
   /** Highest unlocked stage index (0..4) for swipe gating. */
@@ -64,6 +64,7 @@ export interface WardrobeContextValue {
   saveCurrentOutfit: (outfit: SavedOutfit) => void;
   startAddAnotherGarment: () => void;
   openComposeReveal: (layerIds?: string[], presetRenderUri?: string | null) => void;
+  openMirror: () => void;
   returnToCloset: () => void;
   retakeBody: () => void;
 }
@@ -78,7 +79,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
   const [activeLayerIds, setActiveLayerIds] = useState<string[]>([]);
   const [savedOutfits, setSavedOutfits] = useState<SavedOutfit[]>([]);
   const [graduated, setGraduated] = useState(false);
-  const [postGradView, setPostGradView] = useState<'closet' | 'reveal' | 'add_garment'>('closet');
+  const [postGradView, setPostGradView] = useState<'closet' | 'reveal' | 'add_garment' | 'mirror'>('closet');
 
   const [stageIndex, setStageIndexState] = useState<OnboardingStageIndex>(0);
   const [bodyDraft, setBodyDraft] = useState<BodyCaptureDraft | null>(null);
@@ -261,6 +262,11 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     [graduated],
   );
 
+  const openMirror = useCallback(() => {
+    setGraduated(true);
+    setPostGradView('mirror');
+  }, []);
+
   const returnToCloset = useCallback(() => {
     setGraduated(true);
     setPostGradView('closet');
@@ -301,6 +307,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       saveCurrentOutfit,
       startAddAnotherGarment,
       openComposeReveal,
+      openMirror,
       returnToCloset,
       retakeBody,
     }),
@@ -330,6 +337,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       saveCurrentOutfit,
       startAddAnotherGarment,
       openComposeReveal,
+      openMirror,
       returnToCloset,
       retakeBody,
     ],

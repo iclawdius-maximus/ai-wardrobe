@@ -14,6 +14,7 @@ import { BodyCaptureStage } from './screens/BodyCaptureStage';
 import { ClosetStage } from './screens/ClosetStage';
 import { DigitizeStage } from './screens/DigitizeStage';
 import { GarmentSnapStage } from './screens/GarmentSnapStage';
+import { MirrorStage } from './screens/MirrorStage';
 import { RevealStage } from './screens/RevealStage';
 import { useWardrobe } from './state/wardrobeStore';
 import { prewarmOnboardingPod } from './services/stagedPipeline';
@@ -130,6 +131,10 @@ export function StagedFlowScreen() {
           onBackToCloset={returnToCloset}
         />
       );
+    }
+
+    if (postGradView === 'mirror') {
+      return <MirrorStage onBackToCloset={returnToCloset} />;
     }
 
     return <ClosetStage />;
