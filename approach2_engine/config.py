@@ -13,6 +13,10 @@ DEFAULT_WORKER_BUNDLE_URL: str = (
     "https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/"
     "approach2-artifacts/worker/a2_worker_bundle_v47.zip"
 )
+# J 2026-12-04: persistent RunPod network volume carrying the model-weight caches
+# (HF/torch/insightface checkpoints) across pod boots — kills the 6-33min cold-boot
+# re-download penalty. Volume lives in EU-RO-1 (where 4090s have been spawning).
+DEFAULT_NETWORK_VOLUME_ID: str = "z1h1yodfa4"
 
 
 @dataclass(frozen=True)
@@ -25,6 +29,7 @@ class EngineConfig:
     port: int = 8080
     runpod_api_key: str = ""
     worker_bundle_url: str = DEFAULT_WORKER_BUNDLE_URL
+    network_volume_id: str = DEFAULT_NETWORK_VOLUME_ID
     autoscaler_poll_sec: int = 15
     autoscaler_idle_terminate_sec: int = 60
     autoscaler_max_pods: int = 2

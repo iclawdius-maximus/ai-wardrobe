@@ -772,6 +772,10 @@ class Approach2Worker:
         # honor post_job_exit (v39 bug: last_active_ts stayed 0 forever and such
         # pods idled for hours). J directive: job done (+60s) -> pod dies.
         last_active_ts = time.time()
+        # Burst-poll only while hot jobs are expected (v49 fix: `in_burst` was
+        # referenced but never defined -> NameError spam in the idle branch and
+        # a degraded 10s idle cadence; observed in pod log 20261204_032249).
+        in_burst = False
         log(
             f"BUNDLE {self.bundle_version} worker ready (active_poll={self.config.active_poll_sec}s, "
             f"idle_poll={self.config.idle_poll_sec}s, "
@@ -804,6 +808,7 @@ class Approach2Worker:
                     continue
 
                 last_active_ts = time.time()
+                in_burst = True
                 job_id = str(claimed["id"])
                 try:
                     outcome = self.process_job(claimed)

@@ -139,6 +139,12 @@ def _spawn_runpod_worker(
         "gpuCount": 1,
         "volumeInGb": 120,
         "containerDiskInGb": 40,
+        # J 2026-12-04: attach the persistent weights-cache network volume so every
+        # spawned pod skips the 2.5GB model re-download (6-33min cold-boot penalty).
+        # Volume is pinned to EU-RO-1; if the pod's GPU pool is elsewhere, RunPod
+        # ignores the mount rather than failing the spawn (bootstrap re-prefetches
+        # into local /workspace as today's fallback).
+        "networkVolumeId": cfg.network_volume_id,
         "minVcpuCount": 4,
         "minMemoryInGb": 24,
         "gpuTypeId": gpu_id,
