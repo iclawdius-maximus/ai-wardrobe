@@ -150,20 +150,25 @@ class Approach2SupabaseClient:
         rows = self._select_rows("approach2_render_cache", params)
         return rows[0] if rows else None
 
-    def list_layer_assets(self, avatar_hash: str) -> List[Dict[str, Any]]:
-        """List persisted per-garment layer asset rows for `avatar_hash`."""
+    def list_layer_assets(
+        self,
+        avatar_hash: str,
+        *,
+        variant: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """List persisted per-garment layer asset rows (plain + context) for `avatar_hash`."""
         av_hash = str(avatar_hash or "").strip()
         if not av_hash:
             return []
-        return self._select_rows(
-            "approach2_render_cache",
-            {
-                "cache_key": "like.*-layer",
-                "inter_pass_qa->>asset_kind": "eq.layer",
-                "inter_pass_qa->>avatar_hash": f"eq.{av_hash}",
-                "order": "updated_at.desc",
-            },
-        )
+        params: Dict[str, str] = {
+            "cache_key": "like.*-layer",
+            "inter_pass_qa->>asset_kind": "eq.layer",
+            "inter_pass_qa->>avatar_hash": f"eq.{av_hash}",
+            "order": "updated_at.desc",
+        }
+        if variant in ("plain", "context"):
+            params["inter_pass_qa->>variant"] = f"eq.{variant}"
+        return self._select_rows("approach2_render_cache", params)
 
     def upsert_render_cache(
         self,

@@ -60,11 +60,232 @@ const MIRROR_SLOTS: { slot: UiGarmentSlot; label: string }[] = [
   { slot: 'bottom', label: 'Pants' },
 ];
 
-function sortGarmentsByZ(list: DigitizedGarment[]): DigitizedGarment[] {
+function sortGarmentsByZ(list: readonly DigitizedGarment[]): DigitizedGarment[] {
   return [...list].sort((a, b) => {
     const zDiff = (SLOT_Z_INDEX[a.slot] ?? 20) - (SLOT_Z_INDEX[b.slot] ?? 20);
     return zDiff !== 0 ? zDiff : a.garmentId.localeCompare(b.garmentId);
   });
+}
+
+export interface GarmentLayerVariants {
+  plain?: AvatarLayerAsset;
+  /** Map from canonical sorted comma-joined `rendered_over` key -> context-draped asset. */
+  context: Record<string, AvatarLayerAsset>;
+}
+
+export type LayerVariantsMap = Record<string, GarmentLayerVariants>;
+
+export type LayerPickMatchKind = 'exact_context' | 'partial_context' | 'plain';
+
+export interface PickedLayerAsset {
+  asset: AvatarLayerAsset;
+  matchKind: LayerPickMatchKind;
+  matchedRenderedOver: string[];
+}
+
+export interface StackedLayerEntry {
+  garment: DigitizedGarment;
+  asset: AvatarLayerAsset;
+  zIndex: number;
+  matchKind: LayerPickMatchKind;
+}
+
+export function normalizeRenderedOverIds(garmentIds: readonly string[] | undefined): string[] {
+  if (!garmentIds || garmentIds.length === 0) return [];
+  return Array.from(
+    new Set(garmentIds.map((id) => String(id ?? '').trim()).filter(Boolean)),
+  ).sort();
+}
+
+export function canonicalRenderedOverKey(garmentIds: readonly string[] | undefined): string {
+  return normalizeRenderedOverIds(garmentIds).join(',');
+}
+
+/**
+ * Merge an array of flat `AvatarLayerAsset` records (plain + context variants)
+ * into a per-garment variant map `{ plain, context: { rendered_over_key -> asset } }`.
+ */
+export function mergeLayerAssetsIntoVariantMap(
+  prev: LayerVariantsMap,
+  assets: readonly AvatarLayerAsset[],
+): LayerVariantsMap {
+  if (!assets || assets.length === 0) return prev;
+  const next: LayerVariantsMap = { ...prev };
+  for (const asset of assets) {
+    if (!asset?.garmentId || !asset.uri) continue;
+    const existing = next[asset.garmentId];
+    const entry: GarmentLayerVariants = existing
+      ? { plain: existing.plain, context: { ...existing.context } }
+      : { context: {} };
+
+    if (asset.variant === 'context') {
+      const ctxKey = canonicalRenderedOverKey(asset.renderedOver);
+      entry.context[ctxKey] = {
+        ...asset,
+        variant: 'context',
+        renderedOver: normalizeRenderedOverIds(asset.renderedOver),
+      };
+    } else {
+      entry.plain = {
+        ...asset,
+        variant: 'plain',
+        renderedOver: [],
+      };
+    }
+    next[asset.garmentId] = entry;
+  }
+  return next;
+}
+
+/**
+ * Smart context-pair layer asset picker (v47):
+ *   1. Exact context match: `rendered_over == exact set of selected garments beneath` (perfect drape).
+ *   2. Maximal subset match: `rendered_over ⊆ beneathSet` with maximal overlap (> 0) (partial context).
+ *   3. Plain fallback: v45 plain asset (or bare-twin context if no plain asset exists).
+ */
+export function pickBestLayerAssetForGarment(
+  variants: GarmentLayerVariants | undefined,
+  beneathGarmentIds: readonly string[],
+  zIndexByGarmentId?: Readonly<Record<string, number>>,
+): PickedLayerAsset | null {
+  if (!variants) return null;
+
+  const beneathNorm = normalizeRenderedOverIds(beneathGarmentIds);
+  const beneathSet = new Set(beneathNorm);
+  const exactKey = beneathNorm.join(',');
+
+  // 1. Exact context match (perfect drape)
+  const exactAsset = variants.context[exactKey];
+  if (exactAsset?.uri) {
+    return {
+      asset: exactAsset,
+      matchKind: 'exact_context',
+      matchedRenderedOver: beneathNorm,
+    };
+  }
+
+  // 2. Maximal subset context match (`rendered_over ⊆ beneathSet`, non-empty overlap)
+  if (beneathSet.size > 0) {
+    let bestPartial: {
+      asset: AvatarLayerAsset;
+      over: string[];
+      key: string;
+      maxZ: number;
+      sumZ: number;
+    } | null = null;
+
+    for (const [ctxKey, candidate] of Object.entries(variants.context)) {
+      if (!candidate?.uri) continue;
+      const over = normalizeRenderedOverIds(
+        candidate.renderedOver ?? (ctxKey ? ctxKey.split(',') : []),
+      );
+      if (over.length === 0) continue;
+      if (!over.every((id) => beneathSet.has(id))) continue;
+
+      let maxZ = -Infinity;
+      let sumZ = 0;
+      for (const id of over) {
+        const z = zIndexByGarmentId?.[id] ?? 0;
+        if (z > maxZ) maxZ = z;
+        sumZ += z;
+      }
+
+      if (
+        !bestPartial ||
+        over.length > bestPartial.over.length ||
+        (over.length === bestPartial.over.length && maxZ > bestPartial.maxZ) ||
+        (over.length === bestPartial.over.length &&
+          maxZ === bestPartial.maxZ &&
+          sumZ > bestPartial.sumZ) ||
+        (over.length === bestPartial.over.length &&
+          maxZ === bestPartial.maxZ &&
+          sumZ === bestPartial.sumZ &&
+          ctxKey.localeCompare(bestPartial.key) < 0)
+      ) {
+        bestPartial = { asset: candidate, over, key: ctxKey, maxZ, sumZ };
+      }
+    }
+
+    if (bestPartial) {
+      return {
+        asset: bestPartial.asset,
+        matchKind: 'partial_context',
+        matchedRenderedOver: bestPartial.over,
+      };
+    }
+  }
+
+  // 3. Plain fallback
+  if (variants.plain?.uri) {
+    return {
+      asset: variants.plain,
+      matchKind: 'plain',
+      matchedRenderedOver: [],
+    };
+  }
+
+  // Last-resort bare-twin context fallback if no plain variant was ever recorded
+  const emptyCtx = variants.context[''];
+  if (emptyCtx?.uri) {
+    return {
+      asset: emptyCtx,
+      matchKind: 'plain',
+      matchedRenderedOver: [],
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Resolve the z-ordered client-side composite stack for a selected combo using
+ * context-pair drape matching (v47). Always stacked full-frame in z order.
+ */
+export function selectCompositeLayerStack(
+  selectedGarments: readonly DigitizedGarment[],
+  variantsByGarmentId: LayerVariantsMap,
+): StackedLayerEntry[] {
+  if (selectedGarments.length === 0) {
+    return [];
+  }
+  const sorted = sortGarmentsByZ(selectedGarments);
+  const zIndexByGarmentId: Record<string, number> = {};
+  for (const g of sorted) {
+    zIndexByGarmentId[g.garmentId] = SLOT_Z_INDEX[g.slot] ?? 20;
+  }
+
+  const stack: StackedLayerEntry[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const garment = sorted[i];
+    const garmentZ = zIndexByGarmentId[garment.garmentId];
+    const beneathIds: string[] = [];
+    for (let j = 0; j < sorted.length; j++) {
+      if (i === j) continue;
+      const other = sorted[j];
+      const otherZ = zIndexByGarmentId[other.garmentId];
+      if (otherZ < garmentZ || (otherZ === garmentZ && j < i)) {
+        beneathIds.push(other.garmentId);
+      }
+    }
+    const picked = pickBestLayerAssetForGarment(
+      variantsByGarmentId[garment.garmentId],
+      beneathIds,
+      zIndexByGarmentId,
+    );
+    if (picked) {
+      stack.push({
+        garment,
+        asset: picked.asset,
+        zIndex: picked.asset.zIndex ?? garmentZ,
+        matchKind: picked.matchKind,
+      });
+    }
+  }
+
+  stack.sort(
+    (a, b) => a.zIndex - b.zIndex || a.garment.garmentId.localeCompare(b.garment.garmentId),
+  );
+  return stack;
 }
 
 function buildComboKey(
@@ -343,17 +564,20 @@ function LayerSwiperRow({
 }
 
 /**
- * Mirror View (Post-onboarding — zero-wait client-side layer compositing, v46):
- * - Fetches per-garment full-frame aligned RGBA layer assets once per session
- *   (`GET /v2/avatar/{avatar_id}/layers`).
- * - Mirror displays the asset stack ONLY: base digital twin + z-ordered cached
- *   RGBA layer `<Image>`s (bottom < inner_top < outerwear). Never crossfades or
- *   swaps to a full-combo render, guaranteeing identical garment appearance across
- *   all combos (e.g. [tee+coat] vs [jeans+tee+coat]).
+ * Mirror View (Post-onboarding — zero-wait context-pair layer compositing, v47):
+ * - Fetches per-garment full-frame aligned RGBA layer asset variants (plain + context
+ *   with `rendered_over` metadata) once per session (`GET /v2/avatar/{avatar_id}/layers`).
+ * - For each selected garment (z ascending), picks the best available variant:
+ *     1. Context asset with `rendered_over == exact set of selected garments beneath`
+ *        (perfect drape, shadows, and overlap edges).
+ *     2. Else context asset with maximal subset `rendered_over ⊆ beneath-set`.
+ *     3. Else plain fallback asset.
+ *   Always stacked full-frame in z order over the canonical base digital twin (never swaps
+ *   to a full-combo render).
  * - Zero wait-state UI (no Styling pill, no elapsed timer, no spinner, no refining pill).
  * - Silent non-blocking background refine via `runOutfitRenderStage` warms and stores
- *   the full-combo render for Try-on/Reveal + outfit saving, and refreshes the in-memory
- *   layer-asset map with any per-garment `layerAssets` returned by the worker.
+ *   the full-combo render for Try-on/Reveal + outfit saving, and silently refreshes the
+ *   in-memory variant map with newly accrued context assets returned by the worker.
  * - Uncached garments (no layer asset yet) fall back to cutout preview overlay until
  *   their layer asset arrives from refine.
  */
@@ -373,9 +597,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     returnToCloset,
   } = useWardrobe();
 
-  const [layerAssetsByGarmentId, setLayerAssetsByGarmentId] = useState<
-    Record<string, AvatarLayerAsset>
-  >({});
+  const [layerVariantsByGarmentId, setLayerVariantsByGarmentId] = useState<LayerVariantsMap>({});
   const [settlingCount, setSettlingCount] = useState(0);
 
   const settlingSlotsRef = useRef<Set<UiGarmentSlot>>(new Set());
@@ -386,10 +608,10 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
   const activeRenderRef = useRef({ activeRenderUri, activeOutfitId });
   activeRenderRef.current = { activeRenderUri, activeOutfitId };
 
-  // Fetch per-garment RGBA layer assets once per avatar session (never leak across avatars)
+  // Fetch per-garment RGBA layer asset variants once per avatar session (never leak across avatars)
   const avatarId = avatar?.avatarId ?? null;
   useEffect(() => {
-    setLayerAssetsByGarmentId({});
+    setLayerVariantsByGarmentId({});
     if (!avatarId) {
       return;
     }
@@ -398,13 +620,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     fetchAvatarLayerAssets(avatarId, ctrl.signal)
       .then((assets) => {
         if (cancelled || !Array.isArray(assets)) return;
-        const map: Record<string, AvatarLayerAsset> = {};
-        for (const asset of assets) {
-          if (asset.garmentId && asset.uri) {
-            map[asset.garmentId] = asset;
-          }
-        }
-        setLayerAssetsByGarmentId(map);
+        setLayerVariantsByGarmentId(mergeLayerAssetsIntoVariantMap({}, assets));
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -558,15 +774,24 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
           });
           setActiveRender(res.outfitId, res.renderUri);
           if (res.layerAssets && res.layerAssets.length > 0) {
-            setLayerAssetsByGarmentId((prev) => {
-              const next = { ...prev };
-              for (const asset of res.layerAssets!) {
-                if (asset.garmentId && asset.uri) {
-                  next[asset.garmentId] = asset;
+            setLayerVariantsByGarmentId((prev) =>
+              mergeLayerAssetsIntoVariantMap(prev, res.layerAssets!),
+            );
+          } else if (res.cacheHit && avatar.avatarId) {
+            // Silently refresh avatar layers after a server cache hit so any accrued
+            // context-pair variants become available without blocking the UI.
+            fetchAvatarLayerAssets(avatar.avatarId, ctrl?.signal)
+              .then((refreshed) => {
+                if (!active || ctrl?.signal.aborted || !Array.isArray(refreshed)) return;
+                if (refreshed.length > 0) {
+                  setLayerVariantsByGarmentId((prev) =>
+                    mergeLayerAssetsIntoVariantMap(prev, refreshed),
+                  );
                 }
-              }
-              return next;
-            });
+              })
+              .catch(() => {
+                // Best-effort silent refresh only
+              });
           }
         })
         .catch((err: unknown) => {
@@ -596,28 +821,12 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
   }, [avatar, comboKey, expectedOutfitId, isPagerSettled, setActiveRender]);
 
   // Synchronous client-side layer stack (z-stable: bottom < inner_top < outerwear).
-  // Mirror ALWAYS displays the asset stack over the base digital twin — never swaps
-  // to a full-combo render.
-  const stackedLayerAssets = useMemo(() => {
-    if (selectedGarments.length === 0) {
-      return [];
-    }
-    const items: Array<{ garment: DigitizedGarment; asset: AvatarLayerAsset; zIndex: number }> = [];
-    for (const g of selectedGarments) {
-      const asset = layerAssetsByGarmentId[g.garmentId];
-      if (asset?.uri) {
-        items.push({
-          garment: g,
-          asset,
-          zIndex: asset.zIndex ?? SLOT_Z_INDEX[g.slot] ?? 20,
-        });
-      }
-    }
-    items.sort(
-      (a, b) => a.zIndex - b.zIndex || a.garment.garmentId.localeCompare(b.garment.garmentId),
-    );
-    return items;
-  }, [selectedGarments, layerAssetsByGarmentId]);
+  // Smart context-pair picker selects exact draped context -> maximal subset context -> plain fallback.
+  // Mirror ALWAYS displays the asset stack over the base digital twin — never swaps to a full render.
+  const stackedLayerAssets = useMemo(
+    () => selectCompositeLayerStack(selectedGarments, layerVariantsByGarmentId),
+    [selectedGarments, layerVariantsByGarmentId],
+  );
 
   const hasLayerComposite = stackedLayerAssets.length > 0;
 
@@ -631,10 +840,11 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     if (selectedGarments.length === 0) {
       return [];
     }
+    const coveredIds = new Set(stackedLayerAssets.map((entry) => entry.garment.garmentId));
     return selectedGarments.filter(
-      (g) => Boolean(g.cutoutUri) && !layerAssetsByGarmentId[g.garmentId]?.uri,
+      (g) => Boolean(g.cutoutUri) && !coveredIds.has(g.garmentId),
     );
-  }, [selectedGarments, layerAssetsByGarmentId]);
+  }, [selectedGarments, stackedLayerAssets]);
 
   const isPreviewActive = previewOverlayGarments.length > 0 && Boolean(displayedUri);
 

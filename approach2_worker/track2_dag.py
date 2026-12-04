@@ -18,7 +18,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -107,7 +107,7 @@ def compute_layer_asset_cache_key(
     garment_id: str,
     z_index: int,
 ) -> str:
-    """Compute deterministic per-garment layer asset cache key (v45).
+    """Compute deterministic per-garment plain layer asset cache key (v45).
 
     Formula:
         sha256(avatar_hash + ':' + garment_id + ':' + z_index) + '-layer'
@@ -117,6 +117,41 @@ def compute_layer_asset_cache_key(
     avatar_hash = compute_avatar_hash(avatar_id)
     digest = hashlib.sha256(
         f"{avatar_hash}:{str(garment_id)}:{int(z_index)}".encode("utf-8")
+    ).hexdigest()
+    return f"{digest}-layer"
+
+
+def normalize_rendered_over(context_garment_ids: Optional[Iterable[str]]) -> List[str]:
+    """Return canonical sorted unique list of underlying garment_ids (v47)."""
+    if not context_garment_ids:
+        return []
+    return sorted({str(gid).strip() for gid in context_garment_ids if str(gid).strip()})
+
+
+def compute_context_hash(context_garment_ids: Optional[Iterable[str]]) -> str:
+    """Compute canonical 16-hex-char hash of sorted underlying garment_ids (v47)."""
+    normalized = normalize_rendered_over(context_garment_ids)
+    joined = ",".join(normalized)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def compute_layer_context_cache_key(
+    avatar_hash: str,
+    garment_id: str,
+    z_index: int,
+    context_garment_ids: Optional[Iterable[str]] = None,
+) -> str:
+    """Compute deterministic context-pair draped layer asset cache key (v47).
+
+    Formula:
+        sha256(avatar_hash + ':' + garment_id + ':' + z_index + ':' + context_hash) + '-layer'
+
+    Matches `approach2_engine/cache_key.py:compute_layer_context_cache_key` byte-for-byte.
+    """
+    av_hash = str(avatar_hash or "").strip()
+    ctx_hash = compute_context_hash(context_garment_ids)
+    digest = hashlib.sha256(
+        f"{av_hash}:{str(garment_id)}:{int(z_index)}:{ctx_hash}".encode("utf-8")
     ).hexdigest()
     return f"{digest}-layer"
 
@@ -149,6 +184,19 @@ def extract_layer_asset_rgba(
     alpha = np.clip(np.round(mask_f * 255.0), 0, 255).astype(np.uint8)
     cleaned_rgb = np.where(alpha[:, :, None] > 0, rgb, np.uint8(0))
     return np.dstack([cleaned_rgb, alpha]).astype(np.uint8)
+
+
+def extract_context_layer_asset_rgba(
+    combo_final_rgb: np.ndarray,
+    applied_slot_mask: np.ndarray,
+) -> Optional[np.ndarray]:
+    """Extract a draped context-pair RGBA layer asset (`applied_slot_mask ∩ combo_final_rgb`, v47).
+
+    Preserves the true VTON drape, folds, shadows, and overlap edges from the rendered
+    combo pixels within `applied_slot_mask`, with strictly transparent (0, 0, 0, 0) pixels
+    outside the mask for full-frame z-order client-side compositing.
+    """
+    return extract_layer_asset_rgba(combo_final_rgb, applied_slot_mask)
 
 
 def compute_outfit_cache_key(
@@ -1031,21 +1079,35 @@ class Track2OcclusionDAG:
         start_pass_pos = 0
         layer_assets_written: List[Dict[str, Any]] = []
         layer_assets: List[Dict[str, Any]] = []
-        seen_layer_asset_gids: set[str] = set()
+        seen_layer_asset_keys: set[Tuple[str, str, Tuple[str, ...]]] = set()
 
-        def _record_layer_asset(garment_id: str, slot: str, z_idx: int, uri: Optional[str]) -> None:
+        def _record_layer_asset(
+            garment_id: str,
+            slot: str,
+            z_idx: int,
+            uri: Optional[str],
+            *,
+            variant: str = "plain",
+            rendered_over: Optional[List[str]] = None,
+            cache_key: Optional[str] = None,
+        ) -> None:
             clean_uri = str(uri or "").strip()
-            if not clean_uri or garment_id in seen_layer_asset_gids:
+            norm_over = normalize_rendered_over(rendered_over)
+            dedup_key = (garment_id, variant, tuple(norm_over))
+            if not clean_uri or dedup_key in seen_layer_asset_keys:
                 return
-            seen_layer_asset_gids.add(garment_id)
-            layer_assets.append(
-                {
-                    "garment_id": garment_id,
-                    "slot": slot,
-                    "z_index": int(z_idx),
-                    "uri": clean_uri,
-                }
-            )
+            seen_layer_asset_keys.add(dedup_key)
+            entry: Dict[str, Any] = {
+                "garment_id": garment_id,
+                "slot": slot,
+                "z_index": int(z_idx),
+                "uri": clean_uri,
+                "variant": variant,
+                "rendered_over": norm_over,
+            }
+            if cache_key:
+                entry["cache_key"] = cache_key
+            layer_assets.append(entry)
         eff_source_combo_key = str(source_combo_key or "").strip() or (
             compute_outfit_cache_key(
                 avatar_id=eff_avatar_id,
@@ -1196,6 +1258,7 @@ class Track2OcclusionDAG:
                 )
 
         def _store_completed_pass_layer_asset(
+            pass_pos: int,
             cp: CompiledPass,
             pass_qa_obj: Optional[InterPassQAReport],
             retried_flag: bool,
@@ -1217,75 +1280,200 @@ class Track2OcclusionDAG:
             layer_info = _layer_dict_for_pass(cp)
             z_idx = int(layer_info["z_index"])
             avatar_hash = compute_avatar_hash(eff_avatar_id)
-            lkey = compute_layer_asset_cache_key(
+            rendered_over = normalize_rendered_over(
+                p.garment_id
+                for idx_p, p in enumerate(executable_passes)
+                if p.garment_id != cp.garment_id
+                and (
+                    int(_layer_dict_for_pass(p)["z_index"]) < z_idx
+                    or (int(_layer_dict_for_pass(p)["z_index"]) == z_idx and idx_p < pass_pos)
+                )
+            )
+            ctx_hash = compute_context_hash(rendered_over)
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            # --- Variant A: plain (v45 back-compat) ---
+            plain_key = compute_layer_asset_cache_key(
                 avatar_id=eff_avatar_id,
                 garment_id=cp.garment_id,
                 z_index=z_idx,
             )
-            # Idempotent skip if an identical-keyed layer asset already exists
+            plain_existing_uri = ""
             if layer_asset_lookup is not None:
                 try:
-                    existing = layer_asset_lookup(lkey, LAYER_ASSET_ENGINE)
-                    existing_uri = (
+                    existing = layer_asset_lookup(plain_key, LAYER_ASSET_ENGINE)
+                    plain_existing_uri = (
                         str(existing.get("render_uri") or "").strip()
                         if isinstance(existing, dict)
                         else ""
                     )
-                    if existing_uri:
-                        print(
-                            f"[track2] LAYER ASSET EXISTS (idempotent skip) "
-                            f"garment={cp.garment_id} z={z_idx} key={lkey[:12]}"
-                        )
-                        _record_layer_asset(cp.garment_id, cp.slot, z_idx, existing_uri)
-                        return
                 except Exception as lookup_exc:
                     print(
                         f"[track2] WARN layer asset lookup failed ({cp.garment_id}): {lookup_exc}"
                     )
 
-            rgba = extract_layer_asset_rgba(current_rgb, pass_layer_mask)
-            if rgba is None:
+            if plain_existing_uri:
                 print(
-                    f"[track2] LAYER ASSET SKIP WRITE pass={cp.pass_index} ({cp.garment_id}): "
-                    "empty slot mask"
+                    f"[track2] LAYER ASSET EXISTS (idempotent skip) "
+                    f"variant=plain garment={cp.garment_id} z={z_idx} key={plain_key[:12]}"
                 )
-                return
-
-            layer_meta: Dict[str, Any] = {
-                "asset_kind": "layer",
-                "avatar_hash": avatar_hash,
-                "avatar_id": eff_avatar_id,
-                "garment_id": cp.garment_id,
-                "slot": cp.slot,
-                "z_index": z_idx,
-                "source_combo_key": eff_source_combo_key,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            }
-            try:
-                uri = layer_asset_store(
-                    z_idx,
-                    cp.slot,
+                _record_layer_asset(
                     cp.garment_id,
-                    lkey,
-                    LAYER_ASSET_ENGINE,
-                    rgba,
-                    layer_meta,
+                    cp.slot,
+                    z_idx,
+                    plain_existing_uri,
+                    variant="plain",
+                    rendered_over=[],
+                    cache_key=plain_key,
                 )
-                layer_assets_written.append(
-                    {
-                        "cache_key": lkey,
-                        "garment_id": cp.garment_id,
-                        "slot": cp.slot,
-                        "z_index": z_idx,
-                        "uri": uri,
-                    }
-                )
-                _record_layer_asset(cp.garment_id, cp.slot, z_idx, uri)
-            except Exception as store_exc:
+            else:
+                plain_rgba = extract_layer_asset_rgba(current_rgb, pass_layer_mask)
+                if plain_rgba is None:
+                    print(
+                        f"[track2] LAYER ASSET SKIP WRITE pass={cp.pass_index} ({cp.garment_id}): "
+                        "empty slot mask"
+                    )
+                    return
+                plain_meta: Dict[str, Any] = {
+                    "asset_kind": "layer",
+                    "variant": "plain",
+                    "avatar_hash": avatar_hash,
+                    "avatar_id": eff_avatar_id,
+                    "garment_id": cp.garment_id,
+                    "slot": cp.slot,
+                    "z_index": z_idx,
+                    "rendered_over": [],
+                    "source_combo_key": eff_source_combo_key,
+                    "created_at": now_iso,
+                }
+                try:
+                    plain_uri = layer_asset_store(
+                        z_idx,
+                        cp.slot,
+                        cp.garment_id,
+                        plain_key,
+                        LAYER_ASSET_ENGINE,
+                        plain_rgba,
+                        plain_meta,
+                    )
+                    layer_assets_written.append(
+                        {
+                            "cache_key": plain_key,
+                            "garment_id": cp.garment_id,
+                            "slot": cp.slot,
+                            "z_index": z_idx,
+                            "variant": "plain",
+                            "rendered_over": [],
+                            "uri": plain_uri,
+                        }
+                    )
+                    _record_layer_asset(
+                        cp.garment_id,
+                        cp.slot,
+                        z_idx,
+                        plain_uri,
+                        variant="plain",
+                        rendered_over=[],
+                        cache_key=plain_key,
+                    )
+                except Exception as store_exc:
+                    print(
+                        f"[track2] WARN plain layer asset store failed pass={cp.pass_index} "
+                        f"({cp.garment_id}): {store_exc}"
+                    )
+
+            # --- Variant B: context-pair draped region (v47) ---
+            ctx_key = compute_layer_context_cache_key(
+                avatar_hash=avatar_hash,
+                garment_id=cp.garment_id,
+                z_index=z_idx,
+                context_garment_ids=rendered_over,
+            )
+            ctx_existing_uri = ""
+            if layer_asset_lookup is not None:
+                try:
+                    existing_ctx = layer_asset_lookup(ctx_key, LAYER_ASSET_ENGINE)
+                    ctx_existing_uri = (
+                        str(existing_ctx.get("render_uri") or "").strip()
+                        if isinstance(existing_ctx, dict)
+                        else ""
+                    )
+                except Exception as lookup_exc:
+                    print(
+                        f"[track2] WARN context layer asset lookup failed ({cp.garment_id}): {lookup_exc}"
+                    )
+
+            if ctx_existing_uri:
                 print(
-                    f"[track2] WARN layer asset store failed pass={cp.pass_index} "
-                    f"({cp.garment_id}): {store_exc}"
+                    f"[track2] LAYER ASSET EXISTS (idempotent skip) "
+                    f"variant=context garment={cp.garment_id} z={z_idx} "
+                    f"rendered_over={rendered_over} key={ctx_key[:12]}"
                 )
+                _record_layer_asset(
+                    cp.garment_id,
+                    cp.slot,
+                    z_idx,
+                    ctx_existing_uri,
+                    variant="context",
+                    rendered_over=rendered_over,
+                    cache_key=ctx_key,
+                )
+            else:
+                ctx_rgba = extract_context_layer_asset_rgba(current_rgb, pass_layer_mask)
+                if ctx_rgba is None:
+                    print(
+                        f"[track2] CONTEXT LAYER ASSET SKIP WRITE pass={cp.pass_index} ({cp.garment_id}): "
+                        "empty slot mask"
+                    )
+                    return
+                ctx_meta: Dict[str, Any] = {
+                    "asset_kind": "layer",
+                    "variant": "context",
+                    "avatar_hash": avatar_hash,
+                    "avatar_id": eff_avatar_id,
+                    "garment_id": cp.garment_id,
+                    "slot": cp.slot,
+                    "z_index": z_idx,
+                    "rendered_over": rendered_over,
+                    "context_hash": ctx_hash,
+                    "source_combo_key": eff_source_combo_key,
+                    "created_at": now_iso,
+                }
+                try:
+                    ctx_uri = layer_asset_store(
+                        z_idx,
+                        cp.slot,
+                        cp.garment_id,
+                        ctx_key,
+                        LAYER_ASSET_ENGINE,
+                        ctx_rgba,
+                        ctx_meta,
+                    )
+                    layer_assets_written.append(
+                        {
+                            "cache_key": ctx_key,
+                            "garment_id": cp.garment_id,
+                            "slot": cp.slot,
+                            "z_index": z_idx,
+                            "variant": "context",
+                            "rendered_over": rendered_over,
+                            "uri": ctx_uri,
+                        }
+                    )
+                    _record_layer_asset(
+                        cp.garment_id,
+                        cp.slot,
+                        z_idx,
+                        ctx_uri,
+                        variant="context",
+                        rendered_over=rendered_over,
+                        cache_key=ctx_key,
+                    )
+                except Exception as store_exc:
+                    print(
+                        f"[track2] WARN context layer asset store failed pass={cp.pass_index} "
+                        f"({cp.garment_id}): {store_exc}"
+                    )
 
         for pass_pos in range(start_pass_pos, len(executable_passes)):
             cpass = executable_passes[pass_pos]
@@ -1690,6 +1878,7 @@ class Track2OcclusionDAG:
                 retried_flag=pass_retried,
             )
             _store_completed_pass_layer_asset(
+                pass_pos,
                 cpass,
                 last_qa,
                 retried_flag=pass_retried,

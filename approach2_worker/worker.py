@@ -58,6 +58,7 @@ from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
 from .track1_synth import Track1Flux2KleinEngine, Track1QwenEngine
 from .track2_dag import (
     Track2OcclusionDAG,
+    compute_context_hash,
     normalize_garment_photo_type,
     resolve_layer_garment_photo_type,
     resolve_layer_source_image_uri,
@@ -640,13 +641,22 @@ class Approach2Worker:
                 ) -> str:
                     safe_gid = re.sub(r"[^A-Za-z0-9._-]", "_", str(garment_id or "garment"))
                     safe_slot = re.sub(r"[^A-Za-z0-9._-]", "_", str(slot or "layer"))
-                    layer_uri = self._save_and_upload_png(
-                        rgba, job_id, f"layer_{int(z_index)}_{safe_slot}_{safe_gid}.png"
-                    )
+                    variant = str(meta.get("variant") or "plain").strip().lower()
                     av_hash = str(meta.get("avatar_hash") or "")
+                    if variant == "context":
+                        ctx_hash = str(
+                            meta.get("context_hash")
+                            or compute_context_hash(meta.get("rendered_over") or [])
+                        ).strip()
+                        filename = f"layer_{int(z_index)}_{safe_slot}_{safe_gid}_ctx_{ctx_hash}.png"
+                        layer_outfit_id = f"layer:{av_hash}:{garment_id}:ctx:{ctx_hash}"
+                    else:
+                        filename = f"layer_{int(z_index)}_{safe_slot}_{safe_gid}.png"
+                        layer_outfit_id = f"layer:{av_hash}:{garment_id}"
+                    layer_uri = self._save_and_upload_png(rgba, job_id, filename)
                     self.supa.upsert_render_cache(
                         cache_key=lkey,
-                        outfit_id=f"layer:{av_hash}:{garment_id}",
+                        outfit_id=layer_outfit_id,
                         engine=cache_eng,
                         render_uri=layer_uri,
                         inter_pass_qa=meta,

@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-from .cache_key import compute_avatar_hash
+from .cache_key import compute_avatar_hash, normalize_rendered_over
 
 
 def _utc_now() -> str:
@@ -294,7 +294,7 @@ class Approach2Repository:
                 reverse=True,
             )
 
-        by_garment: Dict[str, Dict[str, Any]] = {}
+        by_variant: Dict[tuple[str, str, tuple[str, ...]], Dict[str, Any]] = {}
         for row in rows:
             ck = str(row.get("cache_key") or "")
             if not ck.endswith("-layer"):
@@ -314,25 +314,44 @@ class Approach2Repository:
             uri = str(row.get("render_uri") or "").strip()
             if not gid or not uri:
                 continue
-            if gid in by_garment:
+            raw_variant = str(meta.get("variant") or "").strip().lower()
+            variant = "context" if raw_variant == "context" else "plain"
+            raw_rendered_over = meta.get("rendered_over")
+            rendered_over = (
+                normalize_rendered_over(raw_rendered_over)
+                if variant == "context" and isinstance(raw_rendered_over, (list, tuple, set))
+                else []
+            )
+            dedup_key = (gid, variant, tuple(rendered_over))
+            if dedup_key in by_variant:
                 continue
             try:
                 z_idx = int(meta.get("z_index", 20))
             except (TypeError, ValueError):
                 z_idx = 20
-            by_garment[gid] = {
+            by_variant[dedup_key] = {
                 "garment_id": gid,
                 "slot": str(meta.get("slot") or ""),
                 "z_index": z_idx,
                 "uri": uri,
+                "variant": variant,
+                "rendered_over": rendered_over,
                 "cache_key": ck,
                 "avatar_hash": avatar_hash,
                 "source_combo_key": meta.get("source_combo_key"),
                 "created_at": meta.get("created_at") or row.get("created_at"),
             }
 
-        layers = list(by_garment.values())
-        layers.sort(key=lambda item: (int(item["z_index"]), str(item["garment_id"])))
+        layers = list(by_variant.values())
+        layers.sort(
+            key=lambda item: (
+                int(item["z_index"]),
+                str(item["garment_id"]),
+                0 if item["variant"] == "plain" else 1,
+                len(item["rendered_over"]),
+                tuple(item["rendered_over"]),
+            )
+        )
         return layers
 
     def save_cached_render(

@@ -208,11 +208,16 @@ class JobStatusResponse(BaseModel):
     error: Optional[str] = None
 
 
+LayerAssetVariant = Literal["plain", "context"]
+
+
 class AvatarLayerAsset(BaseModel):
     garment_id: str
     slot: str
     z_index: int
     uri: str
+    variant: LayerAssetVariant = "plain"
+    rendered_over: List[str] = Field(default_factory=list)
     cache_key: Optional[str] = None
     avatar_hash: Optional[str] = None
     source_combo_key: Optional[str] = None

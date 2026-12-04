@@ -212,12 +212,17 @@ export interface Approach2TryOnResult {
   raw?: unknown;
 }
 
-/** Per-garment full-frame aligned RGBA layer asset keyed to one avatar (v45). */
+/** Layer asset variant kind: v45 plain fallback vs v47 draped context-pair region. */
+export type LayerAssetVariant = 'plain' | 'context';
+
+/** Per-garment full-frame aligned RGBA layer asset keyed to one avatar (v45/v47). */
 export interface AvatarLayerAsset {
   garmentId: string;
   slot: GarmentSlot;
   zIndex: number;
   uri: string;
+  variant?: LayerAssetVariant;
+  renderedOver?: string[];
   cacheKey?: string;
   avatarHash?: string;
   sourceComboKey?: string | null;

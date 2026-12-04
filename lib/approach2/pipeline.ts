@@ -590,19 +590,63 @@ export function parseAvatarLayersPayload(data: unknown): AvatarLayerAsset[] {
       typeof rawZ === 'number' && Number.isFinite(rawZ)
         ? rawZ
         : DEFAULT_SLOT_Z_INDEX[slot] ?? 20;
+    const rawVariant = String(row.variant ?? '').trim().toLowerCase();
+    const variant = rawVariant === 'context' ? 'context' : 'plain';
+    const rawRenderedOver = row.rendered_over ?? row.renderedOver;
+    const renderedOver = Array.isArray(rawRenderedOver)
+      ? Array.from(
+          new Set(
+            rawRenderedOver
+              .map((id) => String(id ?? '').trim())
+              .filter(Boolean),
+          ),
+        ).sort()
+      : [];
     parsed.push({
       garmentId,
       slot,
       zIndex,
       uri,
-      cacheKey: typeof row.cache_key === 'string' ? row.cache_key : undefined,
-      avatarHash: typeof row.avatar_hash === 'string' ? row.avatar_hash : undefined,
+      variant,
+      renderedOver: variant === 'context' ? renderedOver : [],
+      cacheKey:
+        typeof row.cache_key === 'string'
+          ? row.cache_key
+          : typeof row.cacheKey === 'string'
+            ? row.cacheKey
+            : undefined,
+      avatarHash:
+        typeof row.avatar_hash === 'string'
+          ? row.avatar_hash
+          : typeof row.avatarHash === 'string'
+            ? row.avatarHash
+            : undefined,
       sourceComboKey:
-        typeof row.source_combo_key === 'string' ? row.source_combo_key : null,
-      createdAt: typeof row.created_at === 'string' ? row.created_at : null,
+        typeof row.source_combo_key === 'string'
+          ? row.source_combo_key
+          : typeof row.sourceComboKey === 'string'
+            ? row.sourceComboKey
+            : null,
+      createdAt:
+        typeof row.created_at === 'string'
+          ? row.created_at
+          : typeof row.createdAt === 'string'
+            ? row.createdAt
+            : null,
     });
   }
-  parsed.sort((a, b) => a.zIndex - b.zIndex || a.garmentId.localeCompare(b.garmentId));
+  parsed.sort((a, b) => {
+    if (a.zIndex !== b.zIndex) return a.zIndex - b.zIndex;
+    const gidCmp = a.garmentId.localeCompare(b.garmentId);
+    if (gidCmp !== 0) return gidCmp;
+    const vA = a.variant === 'context' ? 1 : 0;
+    const vB = b.variant === 'context' ? 1 : 0;
+    if (vA !== vB) return vA - vB;
+    const overA = a.renderedOver ?? [];
+    const overB = b.renderedOver ?? [];
+    if (overA.length !== overB.length) return overA.length - overB.length;
+    return overA.join(',').localeCompare(overB.join(','));
+  });
   return parsed;
 }
 

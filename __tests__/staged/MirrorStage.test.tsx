@@ -5,7 +5,12 @@ import {
   DEFAULT_SLOT_PREVIEW_BBOX,
   MIRROR_DEBOUNCE_MS,
   MirrorStage,
+  mergeLayerAssetsIntoVariantMap,
+  pickBestLayerAssetForGarment,
+  selectCompositeLayerStack,
 } from '../../app/staged/screens/MirrorStage';
+import { parseAvatarLayersPayload } from '../../lib/approach2/pipeline';
+import type { AvatarLayerAsset } from '../../lib/approach2/types';
 import { ClosetStage } from '../../app/staged/screens/ClosetStage';
 import {
   fetchAvatarLayerAssets,
@@ -791,5 +796,390 @@ describe('MirrorStage', () => {
     const closet = await render(<ClosetStage />);
     await fireEvent.press(closet.getByText('Mirror'));
     expect(openMirror).toHaveBeenCalledTimes(1);
+  });
+
+  it('(l) smart context-pair compositing picks exact draped context, falls back to plain on swap with zero wait UI, and silently upgrades after refine', async () => {
+    const setActiveRender = jest.fn();
+
+    mockFetchAvatarLayerAssets.mockResolvedValue([
+      {
+        garmentId: 'g_bot_1',
+        slot: 'bottom',
+        zIndex: 10,
+        variant: 'plain',
+        renderedOver: [],
+        uri: 'https://cdn.example.com/plain_bot1.png',
+      },
+      {
+        garmentId: 'g_bot_1',
+        slot: 'bottom',
+        zIndex: 10,
+        variant: 'context',
+        renderedOver: [],
+        uri: 'https://cdn.example.com/ctx_bot1_over_none.png',
+      },
+      {
+        garmentId: 'g_top_1',
+        slot: 'inner_top',
+        zIndex: 20,
+        variant: 'plain',
+        renderedOver: [],
+        uri: 'https://cdn.example.com/plain_top1.png',
+      },
+      {
+        garmentId: 'g_top_1',
+        slot: 'inner_top',
+        zIndex: 20,
+        variant: 'context',
+        renderedOver: ['g_bot_1'],
+        uri: 'https://cdn.example.com/ctx_top1_over_bot1.png',
+      },
+      {
+        garmentId: 'g_top_2',
+        slot: 'inner_top',
+        zIndex: 20,
+        variant: 'plain',
+        renderedOver: [],
+        uri: 'https://cdn.example.com/plain_top2.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'plain',
+        renderedOver: [],
+        uri: 'https://cdn.example.com/plain_out1.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'context',
+        renderedOver: ['g_bot_1', 'g_top_1'],
+        uri: 'https://cdn.example.com/ctx_out1_over_bot1_top1.png',
+      },
+    ]);
+
+    let resolveRefineSwap: ((val: {
+      outfitId: string;
+      renderUri: string;
+      engineUsed: string;
+      cacheHit: boolean;
+      layerAssets?: AvatarLayerAsset[];
+    }) => void) | null = null;
+
+    mockRunOutfitRenderStage
+      .mockResolvedValueOnce({
+        outfitId: 'out_subj1_g_bot_1_g_top_1_g_out_1',
+        renderUri: 'https://cdn.example.com/full_combo1.png',
+        engineUsed: 'track2_vton',
+        cacheHit: true,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefineSwap = resolve;
+          }),
+      );
+
+    // 1. Combo [bot_1, top_1, out_1] -> exact draped context asset picked for all 3 layers!
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_1', 'g_out_1'], setActiveRender }),
+    );
+    const { getByTestId, queryByTestId, queryByText, rerender } = await render(<MirrorStage />);
+
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({ uri: BASE_AVATAR.avatarUri });
+    expect(getByTestId('mirror-layer-asset-bottom-g_bot_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/ctx_bot1_over_none.png',
+    });
+    expect(getByTestId('mirror-layer-asset-inner_top-g_top_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/ctx_top1_over_bot1.png',
+    });
+    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/ctx_out1_over_bot1_top1.png',
+    });
+    expect(queryByText(/Styling/i)).toBeNull();
+    expect(queryByTestId('mirror-render-spinner')).toBeNull();
+
+    // Let combo 1 background settle
+    await act(async () => {
+      jest.advanceTimersByTime(MIRROR_DEBOUNCE_MS);
+      await Promise.resolve();
+    });
+
+    // 2. Swipe shirt to top_2 -> [bot_1, top_2, out_1]:
+    //    out_1's [bot_1, top_1] context is INCOMPATIBLE -> immediately falls back to plain_out1 (instant, zero wait UI)
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_2', 'g_out_1'], setActiveRender }),
+    );
+    await rerender(<MirrorStage />);
+
+    expect(getByTestId('mirror-layer-asset-bottom-g_bot_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/ctx_bot1_over_none.png',
+    });
+    expect(getByTestId('mirror-layer-asset-inner_top-g_top_2').props.source).toEqual({
+      uri: 'https://cdn.example.com/plain_top2.png',
+    });
+    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/plain_out1.png',
+    });
+    expect(queryByText(/Styling/i)).toBeNull();
+    expect(queryByTestId('mirror-render-spinner')).toBeNull();
+    expect(queryByTestId('mirror-preview-pill')).toBeNull();
+
+    // 3. Background refine completes and returns newly accrued context assets -> silent in-place upgrade!
+    await act(async () => {
+      jest.advanceTimersByTime(MIRROR_DEBOUNCE_MS);
+    });
+    await act(async () => {
+      resolveRefineSwap?.({
+        outfitId: 'out_subj1_g_bot_1_g_top_2_g_out_1',
+        renderUri: 'https://cdn.example.com/full_combo2.png',
+        engineUsed: 'track2_vton',
+        cacheHit: false,
+        layerAssets: [
+          {
+            garmentId: 'g_top_2',
+            slot: 'inner_top',
+            zIndex: 20,
+            variant: 'context',
+            renderedOver: ['g_bot_1'],
+            uri: 'https://cdn.example.com/ctx_top2_over_bot1.png',
+          },
+          {
+            garmentId: 'g_out_1',
+            slot: 'outerwear',
+            zIndex: 30,
+            variant: 'context',
+            renderedOver: ['g_bot_1', 'g_top_2'],
+            uri: 'https://cdn.example.com/ctx_out1_over_bot1_top2.png',
+          },
+        ],
+      });
+      await Promise.resolve();
+    });
+
+    // Base twin still displayed; layers silently upgraded to draped context URIs; still zero wait UI
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({ uri: BASE_AVATAR.avatarUri });
+    expect(getByTestId('mirror-layer-asset-inner_top-g_top_2').props.source).toEqual({
+      uri: 'https://cdn.example.com/ctx_top2_over_bot1.png',
+    });
+    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/ctx_out1_over_bot1_top2.png',
+    });
+    expect(queryByText(/Styling/i)).toBeNull();
+    expect(queryByTestId('mirror-render-spinner')).toBeNull();
+
+    // 4. Swipe back to top_1 -> immediately restores out_1's [bot_1, top_1] draped context URI
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_1', 'g_out_1'], setActiveRender }),
+    );
+    await rerender(<MirrorStage />);
+    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/ctx_out1_over_bot1_top1.png',
+    });
+  });
+
+  it('(m) picks maximal subset context asset (partial drape) over plain, rejecting mismatched contexts', async () => {
+    mockFetchAvatarLayerAssets.mockResolvedValue([
+      {
+        garmentId: 'g_bot_1',
+        slot: 'bottom',
+        zIndex: 10,
+        variant: 'plain',
+        uri: 'https://cdn.example.com/plain_bot1.png',
+      },
+      {
+        garmentId: 'g_top_1',
+        slot: 'inner_top',
+        zIndex: 20,
+        variant: 'plain',
+        uri: 'https://cdn.example.com/plain_top1.png',
+      },
+      {
+        garmentId: 'g_top_2',
+        slot: 'inner_top',
+        zIndex: 20,
+        variant: 'plain',
+        uri: 'https://cdn.example.com/plain_top2.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'plain',
+        uri: 'https://cdn.example.com/plain_out1.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'context',
+        renderedOver: ['g_top_1'],
+        uri: 'https://cdn.example.com/ctx_out1_over_top1_only.png',
+      },
+    ]);
+    mockRunOutfitRenderStage.mockImplementation(() => new Promise(() => {}));
+
+    // Combo [bot_1, top_1, out_1]: rendered_over=['g_top_1'] is a subset of {'g_bot_1','g_top_1'} -> picked!
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_1', 'g_out_1'] }),
+    );
+    const { getByTestId, rerender } = await render(<MirrorStage />);
+    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/ctx_out1_over_top1_only.png',
+    });
+
+    // Combo [bot_1, top_2, out_1]: rendered_over=['g_top_1'] is NOT a subset of {'g_bot_1','g_top_2'} -> plain fallback!
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_2', 'g_out_1'] }),
+    );
+    await rerender(<MirrorStage />);
+    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual({
+      uri: 'https://cdn.example.com/plain_out1.png',
+    });
+  });
+});
+
+describe('Context-pair layer asset smart picker (unit)', () => {
+  it('parses both plain and context variants with normalized rendered_over from engine payload', () => {
+    const parsed = parseAvatarLayersPayload({
+      avatar_id: 'av_1',
+      avatar_hash: 'abcd',
+      layers: [
+        {
+          garment_id: 'g_out_1',
+          slot: 'outerwear',
+          z_index: 30,
+          variant: 'context',
+          rendered_over: ['g_top_1', 'g_bot_1', 'g_top_1'],
+          uri: 'https://cdn.example.com/ctx_out1.png',
+        },
+        {
+          garment_id: 'g_out_1',
+          slot: 'outerwear',
+          z_index: 30,
+          uri: 'https://cdn.example.com/plain_out1.png',
+        },
+      ],
+    });
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].variant).toBe('plain');
+    expect(parsed[0].renderedOver).toEqual([]);
+    expect(parsed[1].variant).toBe('context');
+    expect(parsed[1].renderedOver).toEqual(['g_bot_1', 'g_top_1']);
+  });
+
+  it('prefers exact match > maximal subset (higher-z tie-break) > plain fallback', () => {
+    const variantsMap = mergeLayerAssetsIntoVariantMap({}, [
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'plain',
+        uri: 'https://cdn.example.com/plain_out1.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'context',
+        renderedOver: ['g_bot_1'],
+        uri: 'https://cdn.example.com/ctx_out1_bot1.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'context',
+        renderedOver: ['g_top_1'],
+        uri: 'https://cdn.example.com/ctx_out1_top1.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'context',
+        renderedOver: ['g_bot_1', 'g_top_1'],
+        uri: 'https://cdn.example.com/ctx_out1_bot1_top1.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'context',
+        renderedOver: ['g_bot_1', 'g_top_2'],
+        uri: 'https://cdn.example.com/ctx_out1_bot1_top2.png',
+      },
+    ]);
+
+    const zMap = { g_bot_1: 10, g_bot_2: 10, g_top_1: 20, g_top_2: 20, g_mid_1: 25 };
+
+    // 1. Exact match beats all subsets & plain
+    const exact = pickBestLayerAssetForGarment(
+      variantsMap.g_out_1,
+      ['g_top_1', 'g_bot_1'],
+      zMap,
+    );
+    expect(exact?.matchKind).toBe('exact_context');
+    expect(exact?.asset.uri).toBe('https://cdn.example.com/ctx_out1_bot1_top1.png');
+
+    // 2. Maximal subset (size 2 beats size 1) when an extra mid-layer is beneath
+    const maxSubset = pickBestLayerAssetForGarment(
+      variantsMap.g_out_1,
+      ['g_bot_1', 'g_top_1', 'g_mid_1'],
+      zMap,
+    );
+    expect(maxSubset?.matchKind).toBe('partial_context');
+    expect(maxSubset?.asset.uri).toBe('https://cdn.example.com/ctx_out1_bot1_top1.png');
+
+    // 3. Size-1 tie-break prefers higher-z underlying garment (inner_top z=20 over bottom z=10)
+    const tieBreakMap = mergeLayerAssetsIntoVariantMap({}, [
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'plain',
+        uri: 'https://cdn.example.com/plain_out1.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'context',
+        renderedOver: ['g_bot_1'],
+        uri: 'https://cdn.example.com/ctx_out1_bot1.png',
+      },
+      {
+        garmentId: 'g_out_1',
+        slot: 'outerwear',
+        zIndex: 30,
+        variant: 'context',
+        renderedOver: ['g_top_1'],
+        uri: 'https://cdn.example.com/ctx_out1_top1.png',
+      },
+    ]);
+    const tiePicked = pickBestLayerAssetForGarment(
+      tieBreakMap.g_out_1,
+      ['g_bot_1', 'g_top_1'],
+      zMap,
+    );
+    expect(tiePicked?.matchKind).toBe('partial_context');
+    expect(tiePicked?.asset.uri).toBe('https://cdn.example.com/ctx_out1_top1.png');
+
+    // 4. Rejects non-subsets (neither [bot_1, top_1] nor [bot_1, top_2] is ⊆ [bot_2, top_2]) -> plain fallback
+    const plainFallback = pickBestLayerAssetForGarment(
+      variantsMap.g_out_1,
+      ['g_bot_2', 'g_top_2'],
+      zMap,
+    );
+    expect(plainFallback?.matchKind).toBe('plain');
+    expect(plainFallback?.asset.uri).toBe('https://cdn.example.com/plain_out1.png');
+
+    // 5. Full stack selection orders bottom < inner_top < outerwear with per-layer beneath sets
+    const stack = selectCompositeLayerStack([GARMENTS[0], GARMENTS[1], GARMENTS[3]], variantsMap);
+    expect(stack.map((s) => s.garment.garmentId)).toEqual(['g_out_1']);
+    expect(stack[0].asset.uri).toBe('https://cdn.example.com/ctx_out1_bot1_top1.png');
+    expect(stack[0].matchKind).toBe('exact_context');
   });
 });

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List, Optional
 
 from approach2_worker.zindex_compiler import compile_outfit_plan
 
@@ -23,10 +23,43 @@ def compute_layer_asset_cache_key(
     garment_id: str,
     z_index: int,
 ) -> str:
-    """Compute deterministic per-garment layer asset cache key (matches worker)."""
+    """Compute deterministic per-garment plain layer asset cache key (matches worker)."""
     avatar_hash = compute_avatar_hash(avatar_id)
     digest = hashlib.sha256(
         f"{avatar_hash}:{str(garment_id)}:{int(z_index)}".encode("utf-8")
+    ).hexdigest()
+    return f"{digest}-layer"
+
+
+def normalize_rendered_over(context_garment_ids: Optional[Iterable[str]]) -> List[str]:
+    """Return canonical sorted unique list of underlying garment_ids (matches worker)."""
+    if not context_garment_ids:
+        return []
+    return sorted({str(gid).strip() for gid in context_garment_ids if str(gid).strip()})
+
+
+def compute_context_hash(context_garment_ids: Optional[Iterable[str]]) -> str:
+    """Compute canonical 16-hex-char hash of sorted underlying garment_ids (matches worker)."""
+    normalized = normalize_rendered_over(context_garment_ids)
+    joined = ",".join(normalized)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def compute_layer_context_cache_key(
+    avatar_hash: str,
+    garment_id: str,
+    z_index: int,
+    context_garment_ids: Optional[Iterable[str]] = None,
+) -> str:
+    """Compute deterministic context-pair draped layer asset cache key (matches worker).
+
+    Formula:
+        sha256(avatar_hash + ':' + garment_id + ':' + z_index + ':' + context_hash) + '-layer'
+    """
+    av_hash = str(avatar_hash or "").strip()
+    ctx_hash = compute_context_hash(context_garment_ids)
+    digest = hashlib.sha256(
+        f"{av_hash}:{str(garment_id)}:{int(z_index)}:{ctx_hash}".encode("utf-8")
     ).hexdigest()
     return f"{digest}-layer"
 
