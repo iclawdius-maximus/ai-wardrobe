@@ -87,7 +87,7 @@ if ! ldconfig -p 2>/dev/null | grep -q libGL.so.1; then
   apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 || true
 fi
 
-BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v40.zip}"
+BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v41.zip}"
 
 export PIP_CACHE_DIR="/workspace/a2-cache/pip"
 mkdir -p "$PIP_CACHE_DIR"
@@ -418,7 +418,7 @@ wrkr = z.read('approach2_worker/worker.py').decode()
 cfg = z.read('approach2_worker/config.py').decode()
 assert '\nimport os\n' in synth, 'os import missing'
 assert 'PIPE CALL' in synth and 'RENDER OUT' in synth and '_flatten_rgba_on_white' in wrkr
-assert 'v40' in cfg, 'unexpected bundle version'
+assert 'v41' in cfg, 'unexpected bundle version'
 print('[bootstrap] bundle content-verified')
 PY
 
@@ -438,3 +438,30 @@ PY
 echo "[bootstrap] starting worker (render job claims from Supabase queue)"
 cd /workspace/ai-wardrobe-a2
 python3 -u -m approach2_worker.worker --active-poll 2 --idle-poll 10 --post-job-exit 60
+WORKER_RC=$?
+echo "[bootstrap] worker exited rc=$WORKER_RC at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# J directive 2026-12-03: pod self-terminate after worker exit so billing stops
+# even when the engine machine is asleep (autoscaler cannot enforce then).
+if [ -n "${RUNPOD_API_KEY:-}" ]; then
+  python3 - <<'PY' || true
+import json, os, urllib.request
+key = os.environ.get("RUNPOD_API_KEY")
+run_id = os.environ.get("RUNPOD_RUN_ID", "")
+q = '{ myself { pods { id name desiredStatus } } }'
+req = urllib.request.Request("https://api.runpod.io/graphql",
+    data=json.dumps({"query": q}).encode(),
+    headers={"Content-Type": "application/json", "Authorization": "Bearer " + key}, method="POST")
+pods = (json.load(urllib.request.urlopen(req))["data"]["myself"]["pods"] or [])
+me = [p for p in pods if p["name"].endswith(run_id)]
+if me:
+    pid = me[0]["id"]
+    mut = 'mutation TerminatePod($input: PodTerminateInput!) { podTerminate(input: $input) }'
+    req = urllib.request.Request("https://api.runpod.io/graphql",
+        data=json.dumps({"query": mut, "variables": {"input": {"podId": pid}}}).encode(),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key}, method="POST")
+    resp = json.load(urllib.request.urlopen(req))
+    print(f"[bootstrap] pod self-terminate {pid}: {resp.get('data')}")
+else:
+    print("[bootstrap] pod self-terminate: pod not found by run_id (already gone)")
+PY
+fi

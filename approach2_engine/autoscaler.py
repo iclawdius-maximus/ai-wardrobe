@@ -127,6 +127,9 @@ def _spawn_runpod_worker(
         {"key": "BUNDLE_URL", "value": cfg.worker_bundle_url},
         {"key": "RUNPOD_RUN_ID", "value": run_id},
         {"key": "BOOTSTRAP_B64", "value": bootstrap_b64},
+        # J directive 2026-12-03: pod self-terminates on exit so billing stops
+        # even if the engine machine is asleep (the autoscaler's blind spot).
+        {"key": "RUNPOD_API_KEY", "value": cfg.runpod_api_key},
     ]
     for k, v in WORKER_STACK_ENV.items():
         env_vars.append({"key": k, "value": v})

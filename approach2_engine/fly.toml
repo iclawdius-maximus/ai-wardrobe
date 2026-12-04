@@ -19,7 +19,7 @@ primary_region = 'iad'
   force_https = true
   auto_stop_machines = 'stop'
   auto_start_machines = true
-  min_machines_running = 0
+  min_machines_running = 1  # J 2026-12-03: autoscaler must never sleep — it is the pod-kill enforcer
 
   [[http_service.checks]]
     interval = '30s'
