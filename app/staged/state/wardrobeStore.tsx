@@ -180,14 +180,10 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       const exists = prev.some((g) => g.garmentId === garment.garmentId);
       return exists ? prev : [garment, ...prev];
     });
-    // Replace any active layer in the same slot (e.g. new Top replaces prior Top) so layering stays clean
-    setActiveLayerIds((prev) => {
-      const kept = prev.filter((id) => {
-        const match = garments.find((g) => g.garmentId === id);
-        return !match || match.slot !== garment.slot;
-      });
-      return [...kept, garment.garmentId];
-    });
+    // J 2026-12-04: a freshly digitized garment becomes the ONLY active layer.
+    // The user just uploaded it to see it on the avatar in isolation — carrying
+    // over prior selections (e.g. outerwear) rendered stale combos behind it.
+    setActiveLayerIds([garment.garmentId]);
     setActiveRenderUri(null);
     setRenderTriggerKey((k) => k + 1);
   }, [garments]);
