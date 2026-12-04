@@ -526,6 +526,7 @@ export async function runOutfitRenderStage(
         aspect_fix: true,
         fit_mode: 'keyed',
         avatar_uri: avatar.avatarUri,
+        avatar_id: avatar.avatarId,
         styling,
         px_per_cm: avatar.pxPerCm || 4.8,
         seed: 43,

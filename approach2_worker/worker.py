@@ -640,12 +640,20 @@ class Approach2Worker:
 
         cache_key = payload.get("cache_key")
         outfit_id = payload.get("outfit_id")
+        # Cache MUST be written under the REQUESTED engine name (payload.engine,
+        # e.g. track2_vton) — the engine's cache lookup queries that exact name.
+        # engine_used (e.g. track2_vton_fashn15) here caused a permanent
+        # write/lookup mismatch: every garment cycle re-rendered instead of
+        # hitting the cache (J report 2026-12-03: 3-min waits cycling garments).
+        engine_for_cache = str(
+            payload.get("engine") or job.get("engine") or engine_used
+        )
         if self.supa is not None and cache_key and outfit_id:
             try:
                 self.supa.upsert_render_cache(
                     cache_key=str(cache_key),
                     outfit_id=str(outfit_id),
-                    engine=engine_used,
+                    engine=engine_for_cache,
                     render_uri=render_uri,
                     inter_pass_qa=out_qa,
                 )
