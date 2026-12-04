@@ -347,8 +347,9 @@ describe('MirrorStage', () => {
       await Promise.resolve();
     });
     expect(mockRunOutfitRenderStage).toHaveBeenCalledTimes(2);
+    // Render-first spec: the cached combo render displays instantly on cycle-back
     expect(getByTestId('mirror-stage-image').props.source).toEqual({
-      uri: BASE_AVATAR.avatarUri,
+      uri: 'https://cdn.example.com/render_top1.png',
     });
     expect(setActiveRender).toHaveBeenLastCalledWith(
       'out_subj1_g_top_1',
@@ -356,7 +357,7 @@ describe('MirrorStage', () => {
     );
   });
 
-  it('(g) composites cached layer assets synchronously in z-order with ZERO wait-state UI on every swipe', async () => {
+  it('(g) composites interim layer assets in z-order while the combo render pends; non-blocking spinner appears after 800ms', async () => {
     // Return layers intentionally out of z-order to verify z-stable stacking
     mockFetchAvatarLayerAssets.mockResolvedValue([
       {
@@ -420,7 +421,7 @@ describe('MirrorStage', () => {
       expect(child.props.contentFit).toBe('contain');
     }
 
-    // ZERO wait-state UI: no Styling label, no spinner, no elapsed timer, no preview pill, no cutout overlay
+    // Pre-debounce: no wait-state UI yet
     expect(queryByTestId('mirror-preview-overlay')).toBeNull();
     expect(queryByTestId('mirror-preview-pill')).toBeNull();
     expect(queryByTestId('mirror-render-spinner')).toBeNull();
@@ -428,14 +429,22 @@ describe('MirrorStage', () => {
     expect(queryByText(/Styling/i)).toBeNull();
     expect(queryByText(/preview refining/i)).toBeNull();
 
-    // Advance timers well past debounce while GPU refine is still pending -> STILL zero wait-state UI
+    // Fire the debounce; then let the elapsed ticker tick past the 800ms threshold ->
+    // non-blocking spinner shows; stage keeps the interim image (never blank)
     await act(async () => {
       jest.advanceTimersByTime(10_000);
+      await Promise.resolve();
     });
     expect(mockRunOutfitRenderStage).toHaveBeenCalledTimes(1);
-    expect(queryByTestId('mirror-render-spinner')).toBeNull();
+    await act(async () => {
+      jest.advanceTimersByTime(1_500);
+    });
+    expect(getByTestId('mirror-render-spinner')).toBeTruthy();
+    expect(queryByText(/Styling/i)).not.toBeNull();
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: BASE_AVATAR.avatarUri,
+    });
     expect(queryByTestId('mirror-preview-pill')).toBeNull();
-    expect(queryByText(/Styling/i)).toBeNull();
 
     // Swipe shirt to g_top_2 -> stacked layer swaps SYNCHRONOUSLY (zero timer advance, zero GPU wait)
     mockUseWardrobe.mockReturnValue(
@@ -453,11 +462,11 @@ describe('MirrorStage', () => {
     expect(swappedChildren[1].props.source).toEqual({
       uri: 'https://cdn.example.com/layer_20_inner_top_g_top_2.png',
     });
-    expect(queryByTestId('mirror-render-spinner')).toBeNull();
-    expect(queryByText(/Styling/i)).toBeNull();
+    // Render for the prior combo may still be pending; spinner stays non-blocking
+    expect(queryByTestId('mirror-preview-pill')).toBeNull();
   });
 
-  it('(h) silent background refine NEVER crossfades/swaps to full render, stores render for Reveal, and silently keeps layers on failure', async () => {
+  it('(h) spec: refine success swaps stage to the full-combo render (persisted for Reveal); failure keeps interim stack + inline tip', async () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const setActiveRender = jest.fn();
 
@@ -508,7 +517,7 @@ describe('MirrorStage', () => {
     mockUseWardrobe.mockReturnValue(
       makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_1'], setActiveRender }),
     );
-    const { getByTestId, queryByTestId, rerender } = await render(<MirrorStage />);
+    const { getByTestId, queryByTestId, queryByText, rerender } = await render(<MirrorStage />);
 
     // Layer stack displays immediately over base digital twin
     expect(getByTestId('mirror-layer-stack')).toBeTruthy();
@@ -530,19 +539,12 @@ describe('MirrorStage', () => {
       await Promise.resolve();
     });
 
-    // v46: Mirror MUST NOT swap to the full-combo render; base twin + asset stack stay displayed
+    // Spec (v48+): render-first display — the stage shows the rendered combo result
     expect(getByTestId('mirror-stage-image').props.source).toEqual({
-      uri: BASE_AVATAR.avatarUri,
+      uri: 'https://cdn.example.com/refined_bot1_top1.png',
     });
-    expect(getByTestId('mirror-stage-image').props.transition).toBe(0);
-    expect(getByTestId('mirror-layer-stack')).toBeTruthy();
-    expect(getByTestId('mirror-layer-asset-bottom-g_bot_1').props.source).toEqual({
-      uri: 'https://cdn.example.com/layer_10_bottom_g_bot_1.png',
-    });
-    expect(getByTestId('mirror-layer-asset-inner_top-g_top_1').props.source).toEqual({
-      uri: 'https://cdn.example.com/layer_20_inner_top_g_top_1.png',
-    });
-    // Full render is still persisted for RevealStage / outfit saving
+    expect(queryByTestId('mirror-layer-stack')).toBeNull();
+    // Full render is also persisted for RevealStage / outfit saving
     expect(setActiveRender).toHaveBeenCalledWith(
       'out_subj1_g_bot_1_g_top_1',
       'https://cdn.example.com/refined_bot1_top1.png',
@@ -563,7 +565,8 @@ describe('MirrorStage', () => {
       await Promise.resolve();
     });
 
-    expect(queryByTestId('mirror-render-error')).toBeNull();
+    expect(getByTestId('mirror-render-error')).toBeTruthy();
+    expect(queryByText(/fresh render/i)).not.toBeNull();
     expect(queryByTestId('mirror-render-spinner')).toBeNull();
     expect(getByTestId('mirror-layer-stack')).toBeTruthy();
     expect(warnSpy).toHaveBeenCalled();
@@ -641,17 +644,13 @@ describe('MirrorStage', () => {
       await Promise.resolve();
     });
 
-    // Base twin stays displayed (NOT render_bot1_top2.png); g_top_2 graduated into layer stack
+    // Render-first spec: the full-combo render is the primary display once it lands;
+    // accrued assets remain in memory only as the interim path for unrendered combos
     expect(getByTestId('mirror-stage-image').props.source).toEqual({
-      uri: BASE_AVATAR.avatarUri,
+      uri: 'https://cdn.example.com/render_bot1_top2.png',
     });
     expect(queryByTestId('mirror-preview-overlay')).toBeNull();
-    expect(getByTestId('mirror-layer-asset-bottom-g_bot_1').props.source).toEqual({
-      uri: 'https://cdn.example.com/layer_10_bottom_g_bot_1.png',
-    });
-    expect(getByTestId('mirror-layer-asset-inner_top-g_top_2').props.source).toEqual({
-      uri: 'https://cdn.example.com/layer_20_inner_top_g_top_2.png',
-    });
+    expect(queryByTestId('mirror-layer-stack')).toBeNull();
     expect(setActiveRender).toHaveBeenCalledWith(
       'out_subj1_g_bot_1_g_top_2',
       'https://cdn.example.com/render_bot1_top2.png',
@@ -705,13 +704,13 @@ describe('MirrorStage', () => {
       jest.advanceTimersByTime(MIRROR_DEBOUNCE_MS);
       await Promise.resolve();
     });
+    // Spec: rendered combo result is the primary display once the render lands
     expect(getByTestId('mirror-stage-image').props.source).toEqual({
-      uri: BASE_AVATAR.avatarUri,
+      uri: 'https://cdn.example.com/full_render_combo_A_tee_coat.png',
     });
-    const teeUriA = getByTestId('mirror-layer-asset-inner_top-g_top_1').props.source;
-    const coatUriA = getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source;
 
-    // Combo B: add jeans (jeans + tee + coat)
+    // Combo B: add jeans (jeans + tee + coat); interim stack keeps prior assets visible
+    // while combo B renders; the stage then swaps to combo B's full render
     mockUseWardrobe.mockReturnValue(
       makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_1', 'g_out_1'], setActiveRender }),
     );
@@ -722,12 +721,7 @@ describe('MirrorStage', () => {
       await Promise.resolve();
     });
     expect(getByTestId('mirror-stage-image').props.source).toEqual({
-      uri: BASE_AVATAR.avatarUri,
-    });
-    expect(getByTestId('mirror-layer-asset-inner_top-g_top_1').props.source).toEqual(teeUriA);
-    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual(coatUriA);
-    expect(getByTestId('mirror-layer-asset-bottom-g_bot_1').props.source).toEqual({
-      uri: 'https://cdn.example.com/layer_10_bottom_g_bot_1.png',
+      uri: 'https://cdn.example.com/full_render_combo_B_jeans_tee_coat.png',
     });
   });
 
@@ -959,25 +953,23 @@ describe('MirrorStage', () => {
       await Promise.resolve();
     });
 
-    // Base twin still displayed; layers silently upgraded to draped context URIs; still zero wait UI
-    expect(getByTestId('mirror-stage-image').props.source).toEqual({ uri: BASE_AVATAR.avatarUri });
-    expect(getByTestId('mirror-layer-asset-inner_top-g_top_2').props.source).toEqual({
-      uri: 'https://cdn.example.com/ctx_top2_over_bot1.png',
+    // Spec (v48+): rendered combo result is the primary display once refine lands;
+    // newly accrued context assets stay in memory as the interim path for future combos
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: 'https://cdn.example.com/full_combo2.png',
     });
-    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual({
-      uri: 'https://cdn.example.com/ctx_out1_over_bot1_top2.png',
-    });
-    expect(queryByText(/Styling/i)).toBeNull();
     expect(queryByTestId('mirror-render-spinner')).toBeNull();
 
-    // 4. Swipe back to top_1 -> immediately restores out_1's [bot_1, top_1] draped context URI
+    // 4. Swipe back to top_1 -> cached combo-1 render displays instantly (no GPU call);
+    //    the interim stack also restores out_1's [bot_1, top_1] context asset
     mockUseWardrobe.mockReturnValue(
       makeWardrobeMock({ activeLayerIds: ['g_bot_1', 'g_top_1', 'g_out_1'], setActiveRender }),
     );
     await rerender(<MirrorStage />);
-    expect(getByTestId('mirror-layer-asset-outerwear-g_out_1').props.source).toEqual({
-      uri: 'https://cdn.example.com/ctx_out1_over_bot1_top1.png',
+    expect(getByTestId('mirror-stage-image').props.source).toEqual({
+      uri: 'https://cdn.example.com/full_combo1.png',
     });
+    expect(mockRunOutfitRenderStage).toHaveBeenCalledTimes(2);
   });
 
   it('(m) picks maximal subset context asset (partial drape) over plain, rejecting mismatched contexts', async () => {

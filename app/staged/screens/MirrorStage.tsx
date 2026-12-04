@@ -568,22 +568,20 @@ function LayerSwiperRow({
 }
 
 /**
- * Mirror View (Post-onboarding — zero-wait context-pair layer compositing, v47):
+ * Mirror View (Post-onboarding — spec-restored render-first display, v48+):
  * - Fetches per-garment full-frame aligned RGBA layer asset variants (plain + context
  *   with `rendered_over` metadata) once per session (`GET /v2/avatar/{avatar_id}/layers`).
- * - For each selected garment (z ascending), picks the best available variant:
- *     1. Context asset with `rendered_over == exact set of selected garments beneath`
- *        (perfect drape, shadows, and overlap edges).
- *     2. Else context asset with maximal subset `rendered_over ⊆ beneath-set`.
- *     3. Else plain fallback asset.
- *   Always stacked full-frame in z order over the canonical base digital twin (never swaps
- *   to a full-combo render).
- * - Zero wait-state UI (no Styling pill, no elapsed timer, no spinner, no refining pill).
- * - Silent non-blocking background refine via `runOutfitRenderStage` warms and stores
- *   the full-combo render for Try-on/Reveal + outfit saving, and silently refreshes the
- *   in-memory variant map with newly accrued context assets returned by the worker.
- * - Uncached garments (no layer asset yet) fall back to cutout preview overlay until
- *   their layer asset arrives from refine.
+ * - PRIMARY DISPLAY CONTRACT (spec): the Mirror stage shows the RENDERED full-combo
+ *   result for the current selection. Cached combos swap in instantly (zero GPU wait);
+ *   uncached combos trigger the outfit render on swipe-settle (>=600ms debounce, pager
+ *   settled) and keep the previous image + interim preview visible while it runs —
+ *   never a blank frame. A non-blocking spinner + elapsed ticker appears only after
+ *   800ms; the stage dims slightly while rendering.
+ * - INTERIM PREVIEW ONLY: while a combo has no render yet, the best per-garment layer
+ *   asset variants (context-exact > context-subset > plain, z-stacked over the base
+ *   twin) or cutout fallback previews are shown so swiping always feels live.
+ * - Renders are cached per combo (session map + store activeRender), so cycling
+ *   previously rendered combos never re-hits the GPU (J: no 3-min waits).
  */
 export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
   const { width } = useWindowDimensions();
@@ -603,6 +601,10 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
 
   const [layerVariantsByGarmentId, setLayerVariantsByGarmentId] = useState<LayerVariantsMap>({});
   const [settlingCount, setSettlingCount] = useState(0);
+  const [comboRenderUri, setComboRenderUri] = useState<string | null>(null);
+  const [renderInProgress, setRenderInProgress] = useState(false);
+  const [lastFailedComboKey, setLastFailedComboKey] = useState<string | null>(null);
+  const [renderElapsedMs, setRenderElapsedMs] = useState(0);
 
   const settlingSlotsRef = useRef<Set<UiGarmentSlot>>(new Set());
   const comboCacheRef = useRef<Map<string, { outfitId: string; renderUri: string }>>(new Map());
@@ -654,6 +656,31 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     () => buildExpectedOutfitId(avatar, selectedGarments),
     [avatar, selectedGarments],
   );
+
+  // Keep the displayed render in sync with the current combo (cache hits swap instantly).
+  useEffect(() => {
+    if (!comboKey) {
+      setComboRenderUri(null);
+      setRenderInProgress(false);
+      setLastFailedComboKey(null);
+      return;
+    }
+    const cached = comboCacheRef.current.get(comboKey);
+    setComboRenderUri(cached?.renderUri ?? null);
+    setRenderInProgress(false);
+  }, [comboKey]);
+
+  // Elapsed ticker for the non-blocking render spinner (appears only after 800ms).
+  useEffect(() => {
+    if (!renderInProgress) {
+      setRenderElapsedMs(0);
+      return;
+    }
+    const started = Date.now();
+    setRenderElapsedMs(0);
+    const iv = setInterval(() => setRenderElapsedMs(Date.now() - started), 500);
+    return () => clearInterval(iv);
+  }, [renderInProgress]);
 
   const isPagerSettled = settlingCount === 0;
 
@@ -729,6 +756,8 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       abortRef.current?.abort();
       abortRef.current = null;
       lastTriggeredComboRef.current = comboKey;
+      setComboRenderUri(cached.renderUri);
+      setRenderInProgress(false);
       if (
         activeRenderRef.current.activeRenderUri !== cached.renderUri ||
         activeRenderRef.current.activeOutfitId !== cached.outfitId
@@ -744,6 +773,8 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     if (storeUri && storeOutfitId && expectedOutfitId && storeOutfitId === expectedOutfitId) {
       comboCacheRef.current.set(comboKey, { outfitId: storeOutfitId, renderUri: storeUri });
       lastTriggeredComboRef.current = comboKey;
+      setComboRenderUri(storeUri);
+      setRenderInProgress(false);
       return;
     }
 
@@ -762,6 +793,8 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       if (currentLayers.length === 0) return;
 
       lastTriggeredComboRef.current = comboKey;
+      setRenderInProgress(true);
+      setLastFailedComboKey(null);
 
       ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -777,6 +810,8 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
             renderUri: res.renderUri,
           });
           setActiveRender(res.outfitId, res.renderUri);
+          setComboRenderUri(res.renderUri);
+          setRenderInProgress(false);
           if (res.layerAssets && res.layerAssets.length > 0) {
             setLayerVariantsByGarmentId((prev) =>
               mergeLayerAssetsIntoVariantMap(prev, res.layerAssets!),
@@ -809,12 +844,15 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
           }
           // Silently keep stacked layers composite on background failure (log only)
           console.warn('[mirror] silent background refine failed:', err);
+          setRenderInProgress(false);
+          setLastFailedComboKey(comboKey);
         });
     }, MIRROR_DEBOUNCE_MS);
 
     return () => {
       active = false;
       clearTimeout(debounceTimer);
+      setRenderInProgress(false);
       if (ctrl && !finished) {
         ctrl.abort();
         if (lastTriggeredComboRef.current === comboKey) {
@@ -834,9 +872,11 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
 
   const hasLayerComposite = stackedLayerAssets.length > 0;
 
-  // Base image in Mirror is ALWAYS the canonical base digital twin (1:1 aligned framing
-  // for the RGBA layer stack). Full-combo renders are stored for Reveal & outfit saving only.
-  const displayedUri = avatar?.avatarUri ?? null;
+  // PRIMARY DISPLAY: the rendered full-combo result for the CURRENT selection when it
+  // exists (instant for cached combos). Interim path (asset stack / cutout previews over
+  // the base twin) only while the current combo has no render yet. Never a blank frame.
+  const displayedUri = comboRenderUri ?? avatar?.avatarUri ?? null;
+  const isInterimPreview = !comboRenderUri;
 
   // Fallback cutout preview overlay ONLY for selected garments that have NO layer asset yet
   // (never rendered on this avatar). Still displays zero pills or wait labels.
@@ -850,7 +890,14 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     );
   }, [selectedGarments, stackedLayerAssets]);
 
-  const isPreviewActive = previewOverlayGarments.length > 0 && Boolean(displayedUri);
+  const isPreviewActive =
+    previewOverlayGarments.length > 0 && Boolean(displayedUri) && isInterimPreview;
+
+  const isWaitingOnRender = renderInProgress && !comboRenderUri;
+  const showRenderSpinner = isWaitingOnRender && renderElapsedMs > 800;
+  const renderElapsedSec = Math.floor(renderElapsedMs / 1000);
+  const showRenderFailTip =
+    lastFailedComboKey === comboKey && Boolean(comboKey) && !comboRenderUri && !renderInProgress;
 
   const handleBack = onBackToCloset ?? returnToCloset;
 
@@ -886,7 +933,10 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
             <Image
               testID="mirror-stage-image"
               source={{ uri: displayedUri }}
-              style={styles.stageImage}
+              style={[
+                styles.stageImage,
+                isWaitingOnRender && styles.stageImageRendering,
+              ]}
               contentFit="contain"
               transition={0}
             />
@@ -896,7 +946,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
             </View>
           )}
 
-          {hasLayerComposite && Boolean(displayedUri) && (
+          {hasLayerComposite && isInterimPreview && Boolean(displayedUri) && (
             <View
               testID="mirror-layer-stack"
               style={StyleSheet.absoluteFill}
@@ -941,6 +991,21 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
                   />
                 );
               })}
+            </View>
+          )}
+
+          {showRenderSpinner && (
+            <View style={styles.renderStatusChip} pointerEvents="none">
+              <View testID="mirror-render-spinner" style={styles.renderSpinnerDot} />
+              <Text style={styles.renderStatusText}>Styling… {renderElapsedSec}s</Text>
+            </View>
+          )}
+
+          {showRenderFailTip && (
+            <View testID="mirror-render-error" style={styles.renderFailTip} pointerEvents="none">
+              <Text style={styles.renderFailTipText}>
+                That combo needs a fresh render — tap Try on
+              </Text>
             </View>
           )}
         </View>
@@ -1059,6 +1124,54 @@ const styles = StyleSheet.create({
   stageImage: {
     width: '100%',
     height: '100%',
+  },
+  stageImageRendering: {
+    opacity: 0.85,
+  },
+  renderStatusChip: {
+    position: 'absolute',
+    bottom: 12,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.surface,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  renderSpinnerDot: {
+    width: 8,
+    height: 8,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.accentLime,
+    borderWidth: 1,
+    borderColor: STUDIO.accentBorder,
+  },
+  renderStatusText: {
+    ...MONO_TEXT,
+    fontSize: 11,
+    fontWeight: '600',
+    color: STUDIO.inkSecondary,
+  },
+  renderFailTip: {
+    position: 'absolute',
+    bottom: 12,
+    left: 12,
+    right: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADIUS.sm,
+    backgroundColor: STUDIO.surface,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  renderFailTipText: {
+    fontSize: 12,
+    color: STUDIO.inkSecondary,
+    textAlign: 'center',
   },
   previewCutout: {
     position: 'absolute',
