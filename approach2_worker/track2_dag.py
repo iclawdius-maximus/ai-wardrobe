@@ -17,6 +17,7 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -71,7 +72,62 @@ from .zindex_compiler import CompiledOutfitPlan, CompiledPass, compile_outfit_pl
 Track2BackendName = str  # 'fitdit' | 'catvton' | 'fashn15'
 
 DEFAULT_ENGINE_VERSION: str = "a2-v2.0"
+LAYER_ASSET_ENGINE: str = "track2_vton"
 _PASS_CACHE_HEAD_NOT_DETECTED_MAX_PX: float = 2.0
+
+
+def compute_avatar_hash(avatar_id: str) -> str:
+    """Compute canonical 16-hex-char avatar hash matching `compute_outfit_cache_key`."""
+    return hashlib.sha256(str(avatar_id).encode("utf-8")).hexdigest()[:16]
+
+
+def compute_layer_asset_cache_key(
+    avatar_id: str,
+    garment_id: str,
+    z_index: int,
+) -> str:
+    """Compute deterministic per-garment layer asset cache key (v45).
+
+    Formula:
+        sha256(avatar_hash + ':' + garment_id + ':' + z_index) + '-layer'
+
+    Matches `approach2_engine/cache_key.py:compute_layer_asset_cache_key` byte-for-byte.
+    """
+    avatar_hash = compute_avatar_hash(avatar_id)
+    digest = hashlib.sha256(
+        f"{avatar_hash}:{str(garment_id)}:{int(z_index)}".encode("utf-8")
+    ).hexdigest()
+    return f"{digest}-layer"
+
+
+def extract_layer_asset_rgba(
+    composited_rgb: np.ndarray,
+    applied_slot_mask: np.ndarray,
+) -> Optional[np.ndarray]:
+    """Extract a full-frame aligned RGBA layer asset from a completed pass image.
+
+    Masks `composited_rgb` (H, W, 3) uint8 by `applied_slot_mask` (H, W) float32 in [0, 1].
+    Zeroes RGB outside the active mask so transparent regions stay clean for client-side
+    PNG stacking. Returns None if the mask has no active garment pixels.
+    """
+    if composited_rgb is None or applied_slot_mask is None:
+        return None
+    if composited_rgb.ndim != 3 or composited_rgb.shape[2] < 3:
+        return None
+    rgb = composited_rgb[:, :, :3].astype(np.uint8)
+    h, w = rgb.shape[:2]
+    mask_f = np.clip(applied_slot_mask.astype(np.float32), 0.0, 1.0)
+    if mask_f.shape[:2] != (h, w):
+        mask_pil = Image.fromarray(
+            np.clip(np.round(mask_f * 255.0), 0, 255).astype(np.uint8),
+            mode="L",
+        ).resize((w, h), Image.BILINEAR)
+        mask_f = np.array(mask_pil, dtype=np.float32) / 255.0
+    if not np.any(mask_f > 0.05):
+        return None
+    alpha = np.clip(np.round(mask_f * 255.0), 0, 255).astype(np.uint8)
+    cleaned_rgb = np.where(alpha[:, :, None] > 0, rgb, np.uint8(0))
+    return np.dstack([cleaned_rgb, alpha]).astype(np.uint8)
 
 
 def compute_outfit_cache_key(
@@ -105,7 +161,7 @@ def compute_outfit_cache_key(
         "sleeve_style": str(styling.get("sleeve_style") or styling.get("sleeveStyle") or "full"),
     }
     payload = {
-        "avatar_hash": hashlib.sha256(avatar_id.encode("utf-8")).hexdigest()[:16],
+        "avatar_hash": compute_avatar_hash(avatar_id),
         "layers": canonical_layers,
         "styling": canonical_styling,
         "engine_version": engine_version,
@@ -221,6 +277,7 @@ class Track2DAGResult:
     prefix_cache_hit: bool = False
     prefix_passes_skipped: int = 0
     prefix_cache_key: Optional[str] = None
+    layer_assets_written: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _has_nonempty_file(path: str) -> bool:
@@ -782,6 +839,11 @@ class Track2OcclusionDAG:
         prefix_cache_store: Optional[
             Callable[[int, str, str, np.ndarray, Dict[str, Any]], None]
         ] = None,
+        layer_asset_lookup: Optional[Callable[[str, str], Optional[Dict[str, Any]]]] = None,
+        layer_asset_store: Optional[
+            Callable[[int, str, str, str, str, np.ndarray, Dict[str, Any]], Optional[str]]
+        ] = None,
+        source_combo_key: Optional[str] = None,
     ) -> Track2DAGResult:
         t0 = time.time()
         avatar_meta: Optional[Dict[str, Any]] = None
@@ -945,6 +1007,17 @@ class Track2OcclusionDAG:
         matched_prefix_key: Optional[str] = None
         cached_prefix_qa: Optional[Dict[str, Any]] = None
         start_pass_pos = 0
+        layer_assets_written: List[Dict[str, Any]] = []
+        eff_source_combo_key = str(source_combo_key or "").strip() or (
+            compute_outfit_cache_key(
+                avatar_id=eff_avatar_id,
+                layers=[_layer_dict_for_pass(p) for p in executable_passes],
+                styling=raw_styling,
+                engine_version=engine_version,
+            )
+            if eff_avatar_id and executable_passes
+            else ""
+        )
 
         if (
             eff_avatar_id
@@ -1084,6 +1157,91 @@ class Track2OcclusionDAG:
                     f"[track2] WARN prefix cache store failed pass={cp.pass_index}: {store_exc}"
                 )
 
+        def _store_completed_pass_layer_asset(
+            cp: CompiledPass,
+            pass_qa_obj: Optional[InterPassQAReport],
+            retried_flag: bool,
+            pass_layer_mask: Optional[np.ndarray],
+        ) -> None:
+            if not eff_avatar_id or layer_asset_store is None or pass_layer_mask is None:
+                return
+            qa_metrics = (
+                pass_qa_obj.to_metrics_dict(retried=retried_flag, pass_count=cp.pass_index)
+                if pass_qa_obj is not None
+                else {"passed": True, "pass_count": cp.pass_index}
+            )
+            if not is_pass_qa_cacheable(qa_metrics):
+                print(
+                    f"[track2] LAYER ASSET SKIP WRITE pass={cp.pass_index} ({cp.garment_id}): "
+                    "pass failed QA cache policy"
+                )
+                return
+            layer_info = _layer_dict_for_pass(cp)
+            z_idx = int(layer_info["z_index"])
+            avatar_hash = compute_avatar_hash(eff_avatar_id)
+            lkey = compute_layer_asset_cache_key(
+                avatar_id=eff_avatar_id,
+                garment_id=cp.garment_id,
+                z_index=z_idx,
+            )
+            # Idempotent skip if an identical-keyed layer asset already exists
+            if layer_asset_lookup is not None:
+                try:
+                    existing = layer_asset_lookup(lkey, LAYER_ASSET_ENGINE)
+                    if isinstance(existing, dict) and str(existing.get("render_uri") or "").strip():
+                        print(
+                            f"[track2] LAYER ASSET EXISTS (idempotent skip) "
+                            f"garment={cp.garment_id} z={z_idx} key={lkey[:12]}"
+                        )
+                        return
+                except Exception as lookup_exc:
+                    print(
+                        f"[track2] WARN layer asset lookup failed ({cp.garment_id}): {lookup_exc}"
+                    )
+
+            rgba = extract_layer_asset_rgba(current_rgb, pass_layer_mask)
+            if rgba is None:
+                print(
+                    f"[track2] LAYER ASSET SKIP WRITE pass={cp.pass_index} ({cp.garment_id}): "
+                    "empty slot mask"
+                )
+                return
+
+            layer_meta: Dict[str, Any] = {
+                "asset_kind": "layer",
+                "avatar_hash": avatar_hash,
+                "avatar_id": eff_avatar_id,
+                "garment_id": cp.garment_id,
+                "slot": cp.slot,
+                "z_index": z_idx,
+                "source_combo_key": eff_source_combo_key,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            try:
+                uri = layer_asset_store(
+                    z_idx,
+                    cp.slot,
+                    cp.garment_id,
+                    lkey,
+                    LAYER_ASSET_ENGINE,
+                    rgba,
+                    layer_meta,
+                )
+                layer_assets_written.append(
+                    {
+                        "cache_key": lkey,
+                        "garment_id": cp.garment_id,
+                        "slot": cp.slot,
+                        "z_index": z_idx,
+                        "uri": uri,
+                    }
+                )
+            except Exception as store_exc:
+                print(
+                    f"[track2] WARN layer asset store failed pass={cp.pass_index} "
+                    f"({cp.garment_id}): {store_exc}"
+                )
+
         for pass_pos in range(start_pass_pos, len(executable_passes)):
             cpass = executable_passes[pass_pos]
             g_cutout_rgb = garment_images_by_id[cpass.garment_id]
@@ -1135,8 +1293,9 @@ class Track2OcclusionDAG:
             pass_ok = False
             pass_retried = False
             force_stronger_clamp = False
-            best_attempt: Optional[tuple] = None  # (score, locked_rgb, cand_rgb, qa, slot_mask)
+            best_attempt: Optional[tuple] = None  # (score, locked_rgb, cand_rgb, qa, slot_mask, layer_mask)
             chosen_slot_mask: Optional[np.ndarray] = None
+            chosen_layer_mask: Optional[np.ndarray] = None
 
             for attempt in (1, 2):
                 feather = cpass.feather_px if attempt == 1 else max(4, cpass.feather_px + 4)
@@ -1260,6 +1419,20 @@ class Track2OcclusionDAG:
                     lck_garm_clamped,
                     fallback_edit_mask=pass_mask.edit_mask,
                 )
+                # For layered open-outerwear passes, modulate the extracted layer mask
+                # by coat_alpha so the central open corridor stays transparent when
+                # client-side compositing stacks this coat over any inner shirt.
+                if is_layered_outer_pass and coat_alpha is not None:
+                    outer_only_mask = applied_slot_mask * np.clip(
+                        coat_alpha.astype(np.float32), 0.0, 1.0
+                    )
+                    candidate_layer_mask = (
+                        outer_only_mask
+                        if np.any(outer_only_mask > 0.5)
+                        else applied_slot_mask
+                    )
+                else:
+                    candidate_layer_mask = applied_slot_mask
 
                 # v38 Section B: Inner-layer presence gate after outerwear/layered passes
                 inner_qa: Optional[InnerLayerPreservationResult] = None
@@ -1362,7 +1535,14 @@ class Track2OcclusionDAG:
 
                 sc = _score_attempt(ip1, ip4, ip5) + (0.0 if inner_ok else 150.0)
                 if best_attempt is None or sc <= best_attempt[0]:
-                    best_attempt = (sc, locked.composited, cand_rgb, qa, applied_slot_mask)
+                    best_attempt = (
+                        sc,
+                        locked.composited,
+                        cand_rgb,
+                        qa,
+                        applied_slot_mask,
+                        candidate_layer_mask,
+                    )
 
                 telem = {
                     "pass_index": cpass.pass_index,
@@ -1392,6 +1572,7 @@ class Track2OcclusionDAG:
                 if inner_ok and (qa.recommended_action == "advance" or (ip4.passed and ip5.passed)):
                     current_rgb = locked.composited
                     chosen_slot_mask = applied_slot_mask
+                    chosen_layer_mask = candidate_layer_mask
                     debug_frames["debug_track2_raw.png"] = cand_rgb
                     last_qa = qa
                     pass_ok = True
@@ -1408,13 +1589,14 @@ class Track2OcclusionDAG:
 
             if not pass_ok:
                 if best_attempt is not None and not allow_track1_escalation:
-                    _, best_locked, best_raw, best_qa, best_slot_mask = best_attempt
+                    _, best_locked, best_raw, best_qa, best_slot_mask, _best_layer_mask = best_attempt
                     current_rgb = best_locked
                     chosen_slot_mask = best_slot_mask
                     debug_frames["debug_track2_raw.png"] = best_raw
                     last_qa = best_qa
                     _record_carried_mask(cpass.slot, chosen_slot_mask, cpass.pass_index)
                     _store_completed_pass_prefix(pass_pos, cpass, best_qa, retried_flag=True)
+                    # Never extract layer assets from failed passes (dossier §1)
                     continue
 
                 # Legacy Track 2 DAG escalation to Track 1 (when allow_track1_escalation=True)
@@ -1449,6 +1631,7 @@ class Track2OcclusionDAG:
                     prefix_cache_hit=prefix_cache_hit,
                     prefix_passes_skipped=prefix_passes_skipped,
                     prefix_cache_key=matched_prefix_key,
+                    layer_assets_written=layer_assets_written,
                 )
 
             _record_carried_mask(cpass.slot, chosen_slot_mask, cpass.pass_index)
@@ -1457,6 +1640,12 @@ class Track2OcclusionDAG:
                 cpass,
                 last_qa,
                 retried_flag=pass_retried,
+            )
+            _store_completed_pass_layer_asset(
+                cpass,
+                last_qa,
+                retried_flag=pass_retried,
+                pass_layer_mask=chosen_layer_mask,
             )
 
         if last_qa is not None:
@@ -1489,4 +1678,5 @@ class Track2OcclusionDAG:
             prefix_cache_hit=prefix_cache_hit,
             prefix_passes_skipped=prefix_passes_skipped,
             prefix_cache_key=matched_prefix_key,
+            layer_assets_written=layer_assets_written,
         )

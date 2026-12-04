@@ -598,6 +598,8 @@ class Approach2Worker:
             _prefix_lookup = None
             _prefix_load_image = None
             _prefix_store = None
+            _layer_lookup = None
+            _layer_store = None
             if self.supa is not None and avatar_id:
                 if not bool(payload.get("force_rerender", False)):
                     def _prefix_lookup(pkey: str, cache_eng: str) -> Optional[Dict[str, Any]]:
@@ -624,6 +626,33 @@ class Approach2Worker:
                         inter_pass_qa=meta,
                     )
 
+                def _layer_lookup(lkey: str, cache_eng: str) -> Optional[Dict[str, Any]]:
+                    return self.supa.get_render_cache(lkey, engine=cache_eng)
+
+                def _layer_store(
+                    z_index: int,
+                    slot: str,
+                    garment_id: str,
+                    lkey: str,
+                    cache_eng: str,
+                    rgba: np.ndarray,
+                    meta: Dict[str, Any],
+                ) -> str:
+                    safe_gid = re.sub(r"[^A-Za-z0-9._-]", "_", str(garment_id or "garment"))
+                    safe_slot = re.sub(r"[^A-Za-z0-9._-]", "_", str(slot or "layer"))
+                    layer_uri = self._save_and_upload_png(
+                        rgba, job_id, f"layer_{int(z_index)}_{safe_slot}_{safe_gid}.png"
+                    )
+                    av_hash = str(meta.get("avatar_hash") or "")
+                    self.supa.upsert_render_cache(
+                        cache_key=lkey,
+                        outfit_id=f"layer:{av_hash}:{garment_id}",
+                        engine=cache_eng,
+                        render_uri=layer_uri,
+                        inter_pass_qa=meta,
+                    )
+                    return layer_uri
+
             dag_res = dag.render_outfit(
                 avatar_rgb=avatar_rgb,
                 garment_images_by_id=garment_images,
@@ -643,6 +672,9 @@ class Approach2Worker:
                 prefix_cache_lookup=_prefix_lookup,
                 prefix_cache_load_image=_prefix_load_image,
                 prefix_cache_store=_prefix_store,
+                layer_asset_lookup=_layer_lookup,
+                layer_asset_store=_layer_store,
+                source_combo_key=str(payload.get("cache_key") or ""),
             )
             render_uri = self._save_and_upload_png(dag_res.render_rgb, job_id, "outfit_render.png")
             for _fname, _rgb in getattr(dag_res, "debug_frames", {}).items():
@@ -662,6 +694,7 @@ class Approach2Worker:
                 "prefix_cache_hit": dag_res.prefix_cache_hit,
                 "prefix_passes_skipped": dag_res.prefix_passes_skipped,
                 "prefix_cache_key": dag_res.prefix_cache_key,
+                "layer_assets_written": dag_res.layer_assets_written,
             }
         else:
             raise ValueError(f"Unknown engine track: {engine}")

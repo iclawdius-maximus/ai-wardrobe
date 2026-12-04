@@ -10,6 +10,8 @@
  * up to 2x invisibly within the owning stage.
  */
 
+import { parseAvatarLayersPayload } from '../../../lib/approach2/pipeline';
+import type { AvatarLayerAsset } from '../../../lib/approach2/types';
 import {
   enqueueJob,
   pollJobUntilDone,
@@ -189,6 +191,39 @@ export function prewarmOnboardingPod(): void {
   }).catch(() => {
     // Prewarm is best-effort only; job-time fallback autoscaling still exists.
   });
+}
+
+/**
+ * Fetch cached per-garment full-frame RGBA layer assets for an avatar once per
+ * Mirror session (`GET /v2/avatar/{avatar_id}/layers`). Returns `[]` on any error
+ * so Mirror degrades gracefully to cutout-preview fallback without blocking UX.
+ */
+export async function fetchAvatarLayerAssets(
+  avatarId: string,
+  signal?: AbortSignal,
+): Promise<AvatarLayerAsset[]> {
+  const cleanId = avatarId.trim();
+  if (!cleanId) return [];
+  try {
+    const res = await fetch(
+      `${ENGINE_BASE_URL}/v2/avatar/${encodeURIComponent(cleanId)}/layers`,
+      { signal: withPostTimeout(signal) },
+    );
+    if (!res.ok) {
+      console.warn(
+        `[staged] GET /v2/avatar/${cleanId}/layers failed (${res.status})`,
+      );
+      return [];
+    }
+    const data = (await res.json()) as unknown;
+    return parseAvatarLayersPayload(data);
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'AbortError' || err.message === 'CANCELLED')) {
+      return [];
+    }
+    console.warn('[staged] fetchAvatarLayerAssets failed:', err);
+    return [];
+  }
 }
 
 /**

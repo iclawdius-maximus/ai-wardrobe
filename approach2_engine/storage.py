@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
+from .cache_key import compute_avatar_hash
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -267,6 +269,71 @@ class Approach2Repository:
         if self.use_supabase:
             return self._select_many("approach2_render_cache", {"outfit_id": f"eq.{outfit_id}"})
         return [r for r in self._render_cache.values() if r.get("outfit_id") == outfit_id]
+
+    def list_layer_assets_for_avatar(self, avatar_id: str) -> List[Dict[str, Any]]:
+        """List per-garment RGBA layer assets strictly scoped to `avatar_id`'s avatar_hash."""
+        aid = (avatar_id or "").strip()
+        if not aid:
+            return []
+        avatar_hash = compute_avatar_hash(aid)
+
+        if self.use_supabase:
+            rows = self._select_many(
+                "approach2_render_cache",
+                {
+                    "cache_key": "like.*-layer",
+                    "inter_pass_qa->>asset_kind": "eq.layer",
+                    "inter_pass_qa->>avatar_hash": f"eq.{avatar_hash}",
+                    "order": "updated_at.desc",
+                },
+            )
+        else:
+            rows = sorted(
+                self._render_cache.values(),
+                key=lambda r: str(r.get("updated_at") or ""),
+                reverse=True,
+            )
+
+        by_garment: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            ck = str(row.get("cache_key") or "")
+            if not ck.endswith("-layer"):
+                continue
+            meta_raw = row.get("inter_pass_qa")
+            meta = meta_raw if isinstance(meta_raw, dict) else {}
+            if not meta and isinstance(row.get("payload"), dict):
+                meta = row["payload"]
+            if meta.get("asset_kind") != "layer":
+                continue
+            row_hash = str(meta.get("avatar_hash") or "").strip()
+            if not row_hash and meta.get("avatar_id"):
+                row_hash = compute_avatar_hash(str(meta["avatar_id"]))
+            if row_hash != avatar_hash:
+                continue
+            gid = str(meta.get("garment_id") or "").strip()
+            uri = str(row.get("render_uri") or "").strip()
+            if not gid or not uri:
+                continue
+            if gid in by_garment:
+                continue
+            try:
+                z_idx = int(meta.get("z_index", 20))
+            except (TypeError, ValueError):
+                z_idx = 20
+            by_garment[gid] = {
+                "garment_id": gid,
+                "slot": str(meta.get("slot") or ""),
+                "z_index": z_idx,
+                "uri": uri,
+                "cache_key": ck,
+                "avatar_hash": avatar_hash,
+                "source_combo_key": meta.get("source_combo_key"),
+                "created_at": meta.get("created_at") or row.get("created_at"),
+            }
+
+        layers = list(by_garment.values())
+        layers.sort(key=lambda item: (int(item["z_index"]), str(item["garment_id"])))
+        return layers
 
     def save_cached_render(
         self,

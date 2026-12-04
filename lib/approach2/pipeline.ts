@@ -15,6 +15,7 @@ import type {
   Approach2MeasureResult,
   Approach2StageState,
   Approach2TryOnResult,
+  AvatarLayerAsset,
   CaptureBundle,
   EngineTrack,
   FitVerdict,
@@ -40,6 +41,8 @@ export interface Approach2Pipeline {
     outfitSpec: OutfitSpec,
     engineOverride?: EngineTrack,
   ): Promise<Approach2TryOnResult>;
+  /** Fetch cached per-garment RGBA layer assets for an avatar (GET /v2/avatar/{id}/layers). */
+  fetchAvatarLayers(avatarId: string, signal?: AbortSignal): Promise<AvatarLayerAsset[]>;
   /** Backward-compatible wrapper that builds a default OutfitSpec and calls renderOutfit. */
   tryOn(
     avatar: Approach2AvatarResult,
@@ -540,6 +543,67 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
     });
     return this.renderOutfit(avatar, outfitSpec, 'track1_qwen');
   }
+
+  async fetchAvatarLayers(avatarId: string, signal?: AbortSignal): Promise<AvatarLayerAsset[]> {
+    const cleanId = avatarId.trim();
+    if (!cleanId || !this.engineBaseUrl) {
+      return [];
+    }
+    const res = await fetch(
+      `${this.engineBaseUrl}/v2/avatar/${encodeURIComponent(cleanId)}/layers`,
+      { signal },
+    );
+    if (!res.ok) {
+      throw new Error(`GET /v2/avatar/${cleanId}/layers failed (${res.status})`);
+    }
+    const data = (await res.json()) as unknown;
+    return parseAvatarLayersPayload(data);
+  }
+}
+
+const VALID_SLOTS = new Set<GarmentSlot>([
+  'bottom',
+  'inner_top',
+  'mid_layer',
+  'outerwear',
+  'one_piece',
+]);
+
+export function parseAvatarLayersPayload(data: unknown): AvatarLayerAsset[] {
+  const rawList: unknown[] = Array.isArray(data)
+    ? data
+    : data && typeof data === 'object' && Array.isArray((data as { layers?: unknown }).layers)
+      ? ((data as { layers: unknown[] }).layers)
+      : [];
+
+  const parsed: AvatarLayerAsset[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const garmentId = String(row.garment_id ?? row.garmentId ?? '').trim();
+    const uri = String(row.uri ?? row.render_uri ?? '').trim();
+    const rawSlot = String(row.slot ?? '').trim() as GarmentSlot;
+    if (!garmentId || !uri) continue;
+    const slot: GarmentSlot = VALID_SLOTS.has(rawSlot) ? rawSlot : 'inner_top';
+    const rawZ = row.z_index ?? row.zIndex;
+    const zIndex =
+      typeof rawZ === 'number' && Number.isFinite(rawZ)
+        ? rawZ
+        : DEFAULT_SLOT_Z_INDEX[slot] ?? 20;
+    parsed.push({
+      garmentId,
+      slot,
+      zIndex,
+      uri,
+      cacheKey: typeof row.cache_key === 'string' ? row.cache_key : undefined,
+      avatarHash: typeof row.avatar_hash === 'string' ? row.avatar_hash : undefined,
+      sourceComboKey:
+        typeof row.source_combo_key === 'string' ? row.source_combo_key : null,
+      createdAt: typeof row.created_at === 'string' ? row.created_at : null,
+    });
+  }
+  parsed.sort((a, b) => a.zIndex - b.zIndex || a.garmentId.localeCompare(b.garmentId));
+  return parsed;
 }
 
 class DefaultStageTracker {

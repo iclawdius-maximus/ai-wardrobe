@@ -20,10 +20,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from .autoscaler import RunPodAutoscaler
-from .cache_key import build_compiled_plan, compute_outfit_cache_key
+from .cache_key import build_compiled_plan, compute_avatar_hash, compute_outfit_cache_key
 from .config import EngineConfig, load_engine_config
 from .fit_engine import evaluate_stacked_fit
 from .models import (
+    AvatarLayerAsset,
+    AvatarLayersResponse,
     AvatarRequest,
     BodyMeasurementProfile,
     CanonicalPhotoTwin,
@@ -409,6 +411,31 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             compiled_plan=outfit.get("compiled_plan") or {},
             fit_report=StackedFitReportResponse(**outfit["fit_report"]),
             cached_renders=cached,
+        )
+
+    # 8) GET /v2/avatar/{avatar_id}/layers & POST /v2/avatar/{avatar_id}/layers/refresh
+    @app.get("/v2/avatar/{avatar_id}/layers", response_model=AvatarLayersResponse)
+    def get_avatar_layers(avatar_id: str) -> AvatarLayersResponse:
+        aid = avatar_id.strip()
+        if not aid:
+            raise HTTPException(status_code=400, detail="avatar_id is required")
+        rows = store.list_layer_assets_for_avatar(aid)
+        return AvatarLayersResponse(
+            avatar_id=aid,
+            avatar_hash=compute_avatar_hash(aid),
+            layers=[AvatarLayerAsset(**row) for row in rows],
+        )
+
+    @app.post("/v2/avatar/{avatar_id}/layers/refresh", response_model=AvatarLayersResponse)
+    def post_avatar_layers_refresh(avatar_id: str) -> AvatarLayersResponse:
+        aid = avatar_id.strip()
+        if not aid:
+            raise HTTPException(status_code=400, detail="avatar_id is required")
+        rows = store.list_layer_assets_for_avatar(aid)
+        return AvatarLayersResponse(
+            avatar_id=aid,
+            avatar_hash=compute_avatar_hash(aid),
+            layers=[AvatarLayerAsset(**row) for row in rows],
         )
 
     return app

@@ -13,6 +13,24 @@ from typing import Any, Dict, List
 from approach2_worker.zindex_compiler import compile_outfit_plan
 
 
+def compute_avatar_hash(avatar_id: str) -> str:
+    """Compute the canonical 16-hex-char avatar hash."""
+    return hashlib.sha256(str(avatar_id).encode("utf-8")).hexdigest()[:16]
+
+
+def compute_layer_asset_cache_key(
+    avatar_id: str,
+    garment_id: str,
+    z_index: int,
+) -> str:
+    """Compute deterministic per-garment layer asset cache key (matches worker)."""
+    avatar_hash = compute_avatar_hash(avatar_id)
+    digest = hashlib.sha256(
+        f"{avatar_hash}:{str(garment_id)}:{int(z_index)}".encode("utf-8")
+    ).hexdigest()
+    return f"{digest}-layer"
+
+
 def compute_outfit_cache_key(
     avatar_id: str,
     layers: List[Dict[str, Any]],
@@ -40,7 +58,7 @@ def compute_outfit_cache_key(
         "sleeve_style": str(styling.get("sleeve_style") or styling.get("sleeveStyle") or "full"),
     }
     payload = {
-        "avatar_hash": hashlib.sha256(avatar_id.encode("utf-8")).hexdigest()[:16],
+        "avatar_hash": compute_avatar_hash(avatar_id),
         "layers": canonical_layers,
         "styling": canonical_styling,
         "engine_version": engine_version,

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   NativeScrollEvent,
   NativeSyntheticEvent,
   ScrollView,
@@ -11,7 +10,11 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
-import { runOutfitRenderStage } from '../services/stagedPipeline';
+import type { AvatarLayerAsset } from '../../../lib/approach2/types';
+import {
+  fetchAvatarLayerAssets,
+  runOutfitRenderStage,
+} from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
 import { RADIUS, SPACING, STUDIO } from '../theme';
 import {
@@ -22,7 +25,7 @@ import {
 } from '../types';
 
 export const MIRROR_DEBOUNCE_MS = 600;
-export const MIRROR_SPINNER_DELAY_MS = 800;
+export const MIRROR_REFINE_CROSSFADE_MS = 200;
 
 export interface SlotPreviewBBox {
   topPct: number;
@@ -79,13 +82,6 @@ function buildExpectedOutfitId(
 ): string | null {
   if (!avatar || sortedGarments.length === 0) return null;
   return `out_${avatar.subjectId}_${sortedGarments.map((g) => g.garmentId).join('_')}`.slice(0, 64);
-}
-
-function formatElapsed(sec: number): string {
-  if (sec < 60) return `${sec}s`;
-  const mins = Math.floor(sec / 60);
-  const rem = sec % 60;
-  return `${mins}:${rem < 10 ? `0${rem}` : rem}`;
 }
 
 interface LayerSwiperRowProps {
@@ -348,12 +344,15 @@ function LayerSwiperRow({
 }
 
 /**
- * Mirror View (Post-onboarding):
- * - Default center stage: user's base digital twin (`avatar.avatarUri`) when no layers selected.
- * - Three independent horizontal layer swipers (Outerwear, Shirts, Pants) with None-clear
- *   option at left end and 44x56 edge peek previews of adjacent garments.
- * - Auto-renders debounced (>=600ms after pager settle) ONLY when combo actually changes;
- *   exploits render cache for instant image swap without spinner flash (<800ms).
+ * Mirror View (Post-onboarding — zero-wait client-side layer compositing):
+ * - Fetches per-garment full-frame aligned RGBA layer assets once per session
+ *   (`GET /v2/avatar/{avatar_id}/layers`).
+ * - Every swipe composites synchronously client-side by stacking cached RGBA layer
+ *   `<Image>`s over the base digital twin in z order (bottom < inner_top < outerwear).
+ * - Zero wait-state UI (no Styling pill, no elapsed timer, no spinner, no refining pill).
+ * - Silent non-blocking background refine via `runOutfitRenderStage` swaps to the
+ *   full-combo render with a subtle ~200ms crossfade when ready.
+ * - Uncached garments (no layer asset yet) fall back to cutout preview overlay + silent render.
  */
 export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
   const { width } = useWindowDimensions();
@@ -371,9 +370,9 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     returnToCloset,
   } = useWardrobe();
 
-  const [showSpinner, setShowSpinner] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [layerAssetsByGarmentId, setLayerAssetsByGarmentId] = useState<
+    Record<string, AvatarLayerAsset>
+  >({});
   const [lastVisibleUri, setLastVisibleUri] = useState<string | null>(null);
   const [settlingCount, setSettlingCount] = useState(0);
   const [cacheVersion, setCacheVersion] = useState(0);
@@ -386,6 +385,38 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
 
   const activeRenderRef = useRef({ activeRenderUri, activeOutfitId });
   activeRenderRef.current = { activeRenderUri, activeOutfitId };
+
+  // Fetch per-garment RGBA layer assets once per avatar session (never leak across avatars)
+  const avatarId = avatar?.avatarId ?? null;
+  useEffect(() => {
+    setLayerAssetsByGarmentId({});
+    if (!avatarId) {
+      return;
+    }
+    let cancelled = false;
+    const ctrl = new AbortController();
+    fetchAvatarLayerAssets(avatarId, ctrl.signal)
+      .then((assets) => {
+        if (cancelled || !Array.isArray(assets)) return;
+        const map: Record<string, AvatarLayerAsset> = {};
+        for (const asset of assets) {
+          if (asset.garmentId && asset.uri) {
+            map[asset.garmentId] = asset;
+          }
+        }
+        setLayerAssetsByGarmentId(map);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          console.warn('[mirror] layer assets fetch failed:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [avatarId]);
 
   const selectedGarments = useMemo(() => {
     const picked = garments.filter((g) => activeLayerIds.includes(g.garmentId));
@@ -456,17 +487,14 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     [garmentsBySlot, activeLayerIds, toggleActiveLayer],
   );
 
-  // Debounced auto-render effect gated on real combo change + settled pager (>=600ms)
+  // Silent non-blocking background refine gated on real combo change + settled pager (>=600ms)
   useEffect(() => {
-    // Base state: no garments selected -> show base twin, abort any pending render
+    // Base state: no garments selected -> show base twin, abort any pending refine
     if (!comboKey || !avatar) {
       abortRef.current?.abort();
       abortRef.current = null;
       lastTriggeredComboRef.current = null;
       renderedGarmentIdsRef.current = [];
-      setShowSpinner(false);
-      setElapsedSec(0);
-      setErrorMsg(null);
       setLastVisibleUri(null);
       return;
     }
@@ -475,15 +503,13 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       return;
     }
 
-    // 1. Instant local session cache hit (cycling back to previously rendered combo)
+    // 1. Instant local session cache hit (cycling back to previously refined combo)
     const cached = comboCacheRef.current.get(comboKey);
     if (cached) {
       abortRef.current?.abort();
       abortRef.current = null;
       lastTriggeredComboRef.current = comboKey;
       renderedGarmentIdsRef.current = selectedGarmentsRef.current.map((g) => g.garmentId);
-      setShowSpinner(false);
-      setErrorMsg(null);
       setLastVisibleUri(cached.renderUri);
       if (
         activeRenderRef.current.activeRenderUri !== cached.renderUri ||
@@ -501,8 +527,6 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       comboCacheRef.current.set(comboKey, { outfitId: storeOutfitId, renderUri: storeUri });
       renderedGarmentIdsRef.current = selectedGarmentsRef.current.map((g) => g.garmentId);
       lastTriggeredComboRef.current = comboKey;
-      setShowSpinner(false);
-      setErrorMsg(null);
       setLastVisibleUri(storeUri);
       setCacheVersion((v) => v + 1);
       return;
@@ -515,8 +539,6 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
 
     let active = true;
     let finished = false;
-    let spinnerTimer: ReturnType<typeof setTimeout> | null = null;
-    let clockTimer: ReturnType<typeof setInterval> | null = null;
     let ctrl: AbortController | null = null;
 
     const debounceTimer = setTimeout(() => {
@@ -525,41 +547,16 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       if (currentLayers.length === 0) return;
 
       lastTriggeredComboRef.current = comboKey;
-      setErrorMsg(null);
-      setElapsedSec(0);
-      setShowSpinner(false);
 
       ctrl = new AbortController();
       abortRef.current = ctrl;
 
-      // Only show spinner if render takes >800ms (fast cache hits swap cleanly with no flash)
-      spinnerTimer = setTimeout(() => {
-        if (active && !ctrl?.signal.aborted) {
-          setShowSpinner(true);
-        }
-      }, MIRROR_SPINNER_DELAY_MS);
-
-      clockTimer = setInterval(() => {
-        if (active && !ctrl?.signal.aborted) {
-          setElapsedSec((s) => s + 1);
-        }
-      }, 1000);
-
       runOutfitRenderStage(avatar, currentLayers, {
         signal: ctrl.signal,
-        onProgress: (_stage, sec) => {
-          if (active && !ctrl?.signal.aborted) {
-            setElapsedSec(sec);
-          }
-        },
       })
         .then((res) => {
           finished = true;
           if (!active || ctrl?.signal.aborted) return;
-          if (spinnerTimer) clearTimeout(spinnerTimer);
-          if (clockTimer) clearInterval(clockTimer);
-          setShowSpinner(false);
-          setErrorMsg(null);
           comboCacheRef.current.set(comboKey, {
             outfitId: res.outfitId,
             renderUri: res.renderUri,
@@ -578,18 +575,14 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
           ) {
             return;
           }
-          if (spinnerTimer) clearTimeout(spinnerTimer);
-          if (clockTimer) clearInterval(clockTimer);
-          setShowSpinner(false);
-          setErrorMsg('That combo needs a fresh render — tap Try on');
+          // Dossier §4: silently keep stacked layers composite on background failure (log only)
+          console.warn('[mirror] silent background refine failed:', err);
         });
     }, MIRROR_DEBOUNCE_MS);
 
     return () => {
       active = false;
       clearTimeout(debounceTimer);
-      if (spinnerTimer) clearTimeout(spinnerTimer);
-      if (clockTimer) clearInterval(clockTimer);
       if (ctrl && !finished) {
         ctrl.abort();
         if (lastTriggeredComboRef.current === comboKey) {
@@ -599,7 +592,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     };
   }, [avatar, comboKey, expectedOutfitId, isPagerSettled, setActiveRender]);
 
-  // Compute displayed image: never blank the avatar
+  // Exact full-combo render URI if already cached in session or store
   const currentComboUri = useMemo(() => {
     void cacheVersion;
     if (!comboKey) return null;
@@ -611,25 +604,71 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     return null;
   }, [comboKey, activeRenderUri, activeOutfitId, expectedOutfitId, cacheVersion]);
 
+  // Synchronous client-side layer stack (z-stable: bottom < inner_top < outerwear)
+  const stackedLayerAssets = useMemo(() => {
+    if (selectedGarments.length === 0 || currentComboUri !== null) {
+      return [];
+    }
+    const items: Array<{ garment: DigitizedGarment; asset: AvatarLayerAsset; zIndex: number }> = [];
+    for (const g of selectedGarments) {
+      const asset = layerAssetsByGarmentId[g.garmentId];
+      if (asset?.uri) {
+        items.push({
+          garment: g,
+          asset,
+          zIndex: asset.zIndex ?? SLOT_Z_INDEX[g.slot] ?? 20,
+        });
+      }
+    }
+    items.sort(
+      (a, b) => a.zIndex - b.zIndex || a.garment.garmentId.localeCompare(b.garment.garmentId),
+    );
+    return items;
+  }, [selectedGarments, currentComboUri, layerAssetsByGarmentId]);
+
+  const hasLayerComposite = stackedLayerAssets.length > 0;
+
+  // Base image:
+  // - No garments -> base digital twin
+  // - Exact full-combo render cached -> refined combo render
+  // - Stacking cached RGBA layer assets -> clean base digital twin (aligned 1:1 framing)
+  // - No layer assets for any selected garment -> continuity fallback (last render or base twin)
   const displayedUri = useMemo(() => {
     if (selectedGarments.length === 0) {
       return avatar?.avatarUri ?? null;
     }
-    return currentComboUri ?? lastVisibleUri ?? activeRenderUri ?? avatar?.avatarUri ?? null;
-  }, [selectedGarments.length, currentComboUri, lastVisibleUri, activeRenderUri, avatar?.avatarUri]);
+    if (currentComboUri) {
+      return currentComboUri;
+    }
+    if (hasLayerComposite) {
+      return avatar?.avatarUri ?? null;
+    }
+    return lastVisibleUri ?? activeRenderUri ?? avatar?.avatarUri ?? null;
+  }, [
+    selectedGarments.length,
+    currentComboUri,
+    hasLayerComposite,
+    lastVisibleUri,
+    activeRenderUri,
+    avatar?.avatarUri,
+  ]);
 
-  // Instant-preview tier: when user selects an uncached combo, overlay cutout(s) of
-  // newly-selected/swapped garment(s) at static slot bboxes over the last rendered image
-  // (or base twin) while the pass-level GPU render refines.
+  // Fallback cutout preview overlay ONLY for selected garments that have NO layer asset yet
+  // (never rendered on this avatar). Still displays zero pills or wait labels.
   const previewOverlayGarments = useMemo(() => {
-    if (selectedGarments.length === 0 || currentComboUri !== null || errorMsg) {
+    if (selectedGarments.length === 0 || currentComboUri !== null) {
       return [];
     }
-    const bakedIds = new Set(renderedGarmentIdsRef.current);
+    const bakedIds = hasLayerComposite
+      ? new Set<string>()
+      : new Set(renderedGarmentIdsRef.current);
     return selectedGarments.filter(
-      (g) => Boolean(g.cutoutUri) && !bakedIds.has(g.garmentId),
+      (g) =>
+        Boolean(g.cutoutUri) &&
+        !layerAssetsByGarmentId[g.garmentId]?.uri &&
+        !bakedIds.has(g.garmentId),
     );
-  }, [selectedGarments, currentComboUri, errorMsg]);
+  }, [selectedGarments, currentComboUri, hasLayerComposite, layerAssetsByGarmentId]);
 
   const isPreviewActive = previewOverlayGarments.length > 0 && Boolean(displayedUri);
 
@@ -652,20 +691,39 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
         <View style={styles.headerSpacer} />
       </View>
 
-      {/* b. Center stage: base twin default or active combo composite */}
+      {/* b. Center stage: base twin + z-ordered RGBA layer stack (or refined full render) */}
       <View style={styles.stageWrap}>
         <View style={styles.stageFrame}>
           {displayedUri ? (
             <Image
               testID="mirror-stage-image"
               source={{ uri: displayedUri }}
-              style={[styles.stageImage, showSpinner && styles.stageImageDimmed]}
+              style={styles.stageImage}
               contentFit="contain"
-              transition={150}
+              transition={MIRROR_REFINE_CROSSFADE_MS}
             />
           ) : (
             <View style={styles.stageEmpty}>
               <Text style={styles.stageEmptyText}>No avatar yet</Text>
+            </View>
+          )}
+
+          {hasLayerComposite && Boolean(displayedUri) && (
+            <View
+              testID="mirror-layer-stack"
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
+            >
+              {stackedLayerAssets.map(({ garment, asset }) => (
+                <Image
+                  key={garment.garmentId}
+                  testID={`mirror-layer-asset-${garment.slot}-${garment.garmentId}`}
+                  source={{ uri: asset.uri }}
+                  style={StyleSheet.absoluteFill}
+                  contentFit="contain"
+                  transition={0}
+                />
+              ))}
             </View>
           )}
 
@@ -695,35 +753,6 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
                   />
                 );
               })}
-            </View>
-          )}
-
-          {isPreviewActive && (
-            <View
-              testID="mirror-preview-pill"
-              style={styles.previewPill}
-              pointerEvents="none"
-            >
-              <Text style={styles.previewPillText}>preview refining…</Text>
-            </View>
-          )}
-
-          {showSpinner && (
-            <View
-              testID="mirror-render-spinner"
-              style={styles.spinnerPill}
-              pointerEvents="none"
-            >
-              <ActivityIndicator size="small" color={STUDIO.chipText} />
-              <Text style={styles.spinnerText}>
-                Styling · {formatElapsed(elapsedSec)}
-              </Text>
-            </View>
-          )}
-
-          {errorMsg && !showSpinner && (
-            <View testID="mirror-render-error" style={styles.errorBanner}>
-              <Text style={styles.errorBannerText}>{errorMsg}</Text>
             </View>
           )}
         </View>
@@ -832,27 +861,9 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
-  stageImageDimmed: {
-    opacity: 0.72,
-  },
   previewCutout: {
     position: 'absolute',
     opacity: 0.92,
-  },
-  previewPill: {
-    position: 'absolute',
-    top: 10,
-    right: 10,
-    backgroundColor: 'rgba(18, 18, 22, 0.72)',
-    borderRadius: RADIUS.pill,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  previewPillText: {
-    color: STUDIO.chipText,
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.2,
   },
   stageEmpty: {
     flex: 1,
@@ -862,40 +873,6 @@ const styles = StyleSheet.create({
   stageEmptyText: {
     fontSize: 14,
     color: STUDIO.inkMuted,
-  },
-  spinnerPill: {
-    position: 'absolute',
-    bottom: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: STUDIO.chipBg,
-    borderRadius: RADIUS.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-  },
-  spinnerText: {
-    color: STUDIO.chipText,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  errorBanner: {
-    position: 'absolute',
-    bottom: 10,
-    left: 10,
-    right: 10,
-    backgroundColor: STUDIO.dangerBg,
-    borderWidth: 1,
-    borderColor: STUDIO.dangerBorder,
-    borderRadius: RADIUS.sm,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  errorBannerText: {
-    color: STUDIO.danger,
-    fontSize: 12,
-    fontWeight: '600',
-    textAlign: 'center',
   },
   layersBlock: {
     gap: 6,

@@ -206,3 +206,20 @@ class JobStatusResponse(BaseModel):
     inter_pass_qa: Dict[str, Any] = Field(default_factory=dict)
     result: Dict[str, Any] = Field(default_factory=dict)
     error: Optional[str] = None
+
+
+class AvatarLayerAsset(BaseModel):
+    garment_id: str
+    slot: str
+    z_index: int
+    uri: str
+    cache_key: Optional[str] = None
+    avatar_hash: Optional[str] = None
+    source_combo_key: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class AvatarLayersResponse(BaseModel):
+    avatar_id: str
+    avatar_hash: str
+    layers: List[AvatarLayerAsset] = Field(default_factory=list)

@@ -212,6 +212,18 @@ export interface Approach2TryOnResult {
   raw?: unknown;
 }
 
+/** Per-garment full-frame aligned RGBA layer asset keyed to one avatar (v45). */
+export interface AvatarLayerAsset {
+  garmentId: string;
+  slot: GarmentSlot;
+  zIndex: number;
+  uri: string;
+  cacheKey?: string;
+  avatarHash?: string;
+  sourceComboKey?: string | null;
+  createdAt?: string | null;
+}
+
 /** Status of one pipeline stage for harness display. */
 export type StageStatus = 'idle' | 'running' | 'pass' | 'fail';
 
