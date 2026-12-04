@@ -107,7 +107,12 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
           setAvatarState(loadedAvatar);
           setGarments(loadedGarments);
           setSavedOutfits(loadedOutfits);
-          setActiveLayerIds(loadedLayers);
+          // Sanitize restored selection: IDs pointing at garments that no longer
+          // exist (deleted / replaced across sessions) must not inflate the count.
+          const validLayers = loadedLayers.filter((id) =>
+            loadedGarments.some((g) => g.garmentId === id),
+          );
+          setActiveLayerIds(validLayers);
 
           // Skip rule (Note #9): cached avatar + garments jump directly into S6 Closet
           if (parsed.graduated || (loadedAvatar && loadedGarments.length > 0)) {
@@ -127,6 +132,17 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       mounted = false;
     };
   }, []);
+
+  // Prune stale selection IDs whenever the closet contents change (delete /
+  // replace / hydration races) so the compose count always equals the true
+  // number of selected garments. J report 2026-12-03: "Try on (4)" with 3.
+  useEffect(() => {
+    if (!hydrated) return;
+    setActiveLayerIds((prev) => {
+      const valid = prev.filter((id) => garments.some((g) => g.garmentId === id));
+      return valid.length === prev.length ? prev : valid;
+    });
+  }, [hydrated, garments]);
 
   // Persist changes to AsyncStorage
   useEffect(() => {
