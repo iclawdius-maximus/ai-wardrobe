@@ -194,6 +194,23 @@ export function prewarmOnboardingPod(): void {
 }
 
 /**
+ * Pod keep-alive (J 2026-12-04): fire-and-forget POST /v2/prewarm on app launch
+ * AND on every foreground-refocus. Engine contract: no live worker pod -> spawn
+ * one (weights volume makes warm boots fast); one or more already live -> the
+ * request is a no-op server-side. Safe to call repeatedly; never throws; the
+ * engine also throttles duplicate spawns.
+ */
+export function sendPodKeepAlive(): void {
+  void fetch(`${ENGINE_BASE_URL}/v2/prewarm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  }).catch(() => {
+    // Keep-alive is best-effort only; job-time fallback autoscaling still exists.
+  });
+}
+
+/**
  * Fetch cached per-garment full-frame RGBA layer assets for an avatar once per
  * Mirror session (`GET /v2/avatar/{avatar_id}/layers`). Returns `[]` on any error
  * so Mirror degrades gracefully to cutout-preview fallback without blocking UX.

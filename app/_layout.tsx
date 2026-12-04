@@ -1,8 +1,8 @@
 // TODO:
 // AUTH FLOW PARKED 2026-12-02 (J directive): login disabled, straight to staged onboarding. Re-enable by uncommenting the auth block.
 
-import React from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { AppState, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
@@ -11,6 +11,7 @@ import { StagedFlowScreen } from './staged/StagedFlowScreen';
 import { WardrobeProvider } from './staged/state/wardrobeStore';
 import { STUDIO } from './staged/theme';
 import AutoUpdateOverlay from '../lib/ota/AutoUpdateOverlay';
+import { sendPodKeepAlive } from './staged/services/stagedPipeline';
 
 // --- PARKED AUTH IMPORTS (uncomment to re-enable login/signup flow) ---
 // import LoginScreen from './auth/LoginScreen';
@@ -30,6 +31,20 @@ const Stack = createNativeStackNavigator();
 // }
 
 function RootNavigator() {
+  // Pod keep-alive (J 2026-12-04): ping the engine on launch and on every
+  // foreground-refocus so a worker pod is always warm when the user acts.
+  // Engine contract: >=1 live pod -> no-op; 0 live pods -> spawn one.
+  // Fire-and-forget; never throws; throttled + idle-reaped server-side.
+  useEffect(() => {
+    sendPodKeepAlive();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        sendPodKeepAlive();
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
   // --- PARKED AUTH GATE (uncomment to re-enable session check) ---
   // const { session, loading } = useAuth();
   // if (loading) return null;
