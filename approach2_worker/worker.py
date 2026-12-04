@@ -670,7 +670,10 @@ class Approach2Worker:
         if recovered:
             log(f"Recovered {recovered} stale running job(s) back to pending.")
 
-        last_active_ts = 0.0
+        # Arm the idle clock at READY — a pod that never claims a job must also
+        # honor post_job_exit (v39 bug: last_active_ts stayed 0 forever and such
+        # pods idled for hours). J directive: job done (+60s) -> pod dies.
+        last_active_ts = time.time()
         log(
             f"BUNDLE {self.bundle_version} worker ready (active_poll={self.config.active_poll_sec}s, "
             f"idle_poll={self.config.idle_poll_sec}s, "
