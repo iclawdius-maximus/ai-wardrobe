@@ -11,12 +11,13 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import type { AvatarLayerAsset } from '../../../lib/approach2/types';
+import { TelemetryChip } from '../components/TelemetryChip';
 import {
   fetchAvatarLayerAssets,
   runOutfitRenderStage,
 } from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
-import { RADIUS, SPACING, STUDIO } from '../theme';
+import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
 import {
   SLOT_Z_INDEX,
   type AvatarProfile,
@@ -437,7 +438,9 @@ function LayerSwiperRow({
       <View style={styles.layerHeader}>
         <Text style={styles.layerLabel}>{label}</Text>
         <Text style={styles.layerCount}>
-          {garments.length === 0 ? 'None uploaded' : `${garments.length}`}
+          {garments.length === 0
+            ? 'None uploaded'
+            : `${garments.length} ${garments.length === 1 ? 'ITEM' : 'ITEMS'}`}
         </Text>
       </View>
 
@@ -509,6 +512,7 @@ function LayerSwiperRow({
                     </Text>
                     <Text style={styles.garmentSize}>{garment.size}</Text>
                   </View>
+                  {isSelected && <View style={styles.selectedDot} />}
                 </TouchableOpacity>
               </View>
             );
@@ -864,7 +868,15 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
           <Text style={styles.headerGhostText}>‹ Closet</Text>
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Mirror</Text>
-        <View style={styles.headerSpacer} />
+        <View style={styles.headerRight}>
+          {activeLayerIds.length > 0 && (
+            <TelemetryChip
+              label={`${activeLayerIds.length} ${activeLayerIds.length === 1 ? 'LAYER' : 'LAYERS'}`}
+              tone={activeLayerIds.length >= 3 ? 'accent' : 'mono'}
+              mono
+            />
+          )}
+        </View>
       </View>
 
       {/* b. Center stage: base twin + z-ordered RGBA layer stack ONLY (never swaps to full render) */}
@@ -968,7 +980,12 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
           onPress={() => openComposeReveal(activeLayerIds, null)}
           accessibilityRole="button"
         >
-          <Text style={styles.composeCtaText}>
+          <Text
+            style={[
+              styles.composeCtaText,
+              activeLayerIds.length === 0 && styles.composeCtaTextDisabled,
+            ]}
+          >
             {activeLayerIds.length > 0
               ? `Try on (${activeLayerIds.length})`
               : 'Swipe layers to try on'}
@@ -983,43 +1000,47 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: STUDIO.bg,
-    paddingTop: 54,
+    paddingTop: 58,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.page,
     paddingBottom: SPACING.sm,
   },
   headerGhost: {
     minWidth: 82,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    height: 36,
+    paddingHorizontal: 13,
     borderRadius: RADIUS.pill,
     borderWidth: 1,
-    borderColor: STUDIO.border,
+    borderColor: STUDIO.borderHairline,
     backgroundColor: STUDIO.surface,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   headerGhostText: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: STUDIO.inkSecondary,
-  },
-  headerTitle: {
-    fontSize: 20,
-    fontWeight: '700',
     color: STUDIO.ink,
   },
-  headerSpacer: {
+  headerTitle: {
+    fontSize: 19,
+    fontWeight: '700',
+    letterSpacing: -0.4,
+    color: STUDIO.ink,
+  },
+  headerRight: {
     minWidth: 82,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
   },
   stageWrap: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.page,
     paddingVertical: SPACING.xs,
     minHeight: 180,
   },
@@ -1027,8 +1048,10 @@ const styles = StyleSheet.create({
     height: '100%',
     aspectRatio: 3 / 4,
     maxWidth: '100%',
-    backgroundColor: STUDIO.bg,
-    borderRadius: RADIUS.md,
+    backgroundColor: STUDIO.backdropPlasterLight,
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1061,18 +1084,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.page,
   },
   layerLabel: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
     color: STUDIO.inkSecondary,
     textTransform: 'uppercase',
-    letterSpacing: 0.6,
+    letterSpacing: 0.9,
   },
   layerCount: {
-    fontSize: 11,
+    ...MONO_TEXT,
+    fontSize: 10.5,
     fontWeight: '600',
+    letterSpacing: 0.4,
     color: STUDIO.inkMuted,
   },
   swiperContainer: {
@@ -1085,25 +1110,34 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   garmentCard: {
-    height: 74,
+    height: 68,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: STUDIO.surface,
     borderRadius: RADIUS.md,
-    borderWidth: 1.5,
-    borderColor: STUDIO.border,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
     overflow: 'hidden',
-    paddingHorizontal: 8,
+    paddingLeft: 8,
+    paddingRight: 12,
     gap: 10,
   },
   garmentCardSelected: {
-    borderColor: STUDIO.ink,
+    borderWidth: 2,
+    borderColor: STUDIO.accentBorder,
+    shadowColor: STUDIO.accentBorder,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.24,
+    shadowRadius: 6,
+    elevation: 2,
   },
   garmentThumbWrap: {
-    width: 54,
-    height: 58,
+    width: 48,
+    height: 52,
     borderRadius: RADIUS.sm,
     backgroundColor: STUDIO.bg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
     padding: 4,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1115,32 +1149,43 @@ const styles = StyleSheet.create({
   garmentMeta: {
     flex: 1,
     justifyContent: 'center',
-    gap: 2,
+    gap: 3,
   },
   garmentName: {
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '600',
+    letterSpacing: -0.15,
     color: STUDIO.ink,
   },
   garmentSize: {
-    fontSize: 12,
+    ...MONO_TEXT,
+    fontSize: 11,
     fontWeight: '600',
     color: STUDIO.inkSecondary,
   },
+  selectedDot: {
+    width: 8,
+    height: 8,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.accentLime,
+    borderWidth: 1,
+    borderColor: STUDIO.accentBorder,
+  },
   noneCard: {
-    height: 74,
+    height: 68,
     borderRadius: RADIUS.md,
     borderWidth: 1.5,
     borderStyle: 'dashed',
-    borderColor: STUDIO.border,
+    borderColor: STUDIO.borderStrong,
     backgroundColor: STUDIO.bg,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 2,
   },
   noneCardSelected: {
-    borderColor: STUDIO.ink,
-    backgroundColor: STUDIO.surfaceSubtle,
+    borderStyle: 'solid',
+    borderColor: STUDIO.borderStrong,
+    backgroundColor: STUDIO.surface,
   },
   noneCardTitle: {
     fontSize: 14,
@@ -1152,7 +1197,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   noneCardSub: {
-    fontSize: 11,
+    fontSize: 11.5,
     color: STUDIO.inkMuted,
   },
   peekPill: {
@@ -1161,9 +1206,9 @@ const styles = StyleSheet.create({
     height: 56,
     borderRadius: RADIUS.sm,
     backgroundColor: STUDIO.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: STUDIO.border,
-    opacity: 0.9,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    opacity: 0.94,
     padding: 4,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1181,39 +1226,48 @@ const styles = StyleSheet.create({
   },
   peekChevronBadge: {
     position: 'absolute',
-    bottom: 2,
+    bottom: 3,
     right: 3,
-    backgroundColor: STUDIO.chipBg,
+    width: 16,
+    height: 16,
+    backgroundColor: STUDIO.ink,
     borderRadius: RADIUS.pill,
-    paddingHorizontal: 4,
-    paddingVertical: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   peekChevronText: {
     color: STUDIO.chipText,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     lineHeight: 13,
   },
   footerDock: {
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.page,
     paddingTop: SPACING.sm,
-    paddingBottom: 26,
+    paddingBottom: 28,
     backgroundColor: STUDIO.bg,
   },
   composeCta: {
     width: '100%',
-    height: 52,
+    height: 54,
     borderRadius: RADIUS.md,
     backgroundColor: STUDIO.ctaBg,
+    borderWidth: 1,
+    borderColor: STUDIO.ctaBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
   composeCtaDisabled: {
     backgroundColor: STUDIO.ctaDisabledBg,
+    borderColor: STUDIO.borderHairline,
   },
   composeCtaText: {
     color: STUDIO.ctaText,
     fontSize: 16,
     fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  composeCtaTextDisabled: {
+    color: STUDIO.ctaDisabledText,
   },
 });

@@ -222,7 +222,7 @@ const styles = StyleSheet.create({
   },
   dotsOverlay: {
     position: 'absolute',
-    top: 18,
+    top: 52,
     left: 0,
     right: 0,
     alignItems: 'center',

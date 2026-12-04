@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Image } from 'expo-image';
+import { DRAFTING_GRID_SVG_URI } from '../components/CameraOverlaySvg';
 import { ProcessingStage } from '../components/ProcessingStage';
+import { TelemetryChip } from '../components/TelemetryChip';
 import { runAvatarBuildStage } from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
 import { RADIUS, SPACING, STUDIO } from '../theme';
@@ -19,10 +21,10 @@ const AVATAR_TICKER = [
 ];
 
 /**
- * S2 — Building your body profile (Plan v1):
+ * S2 — Building your body profile (Monolith Studio):
  * Consumes Stage 1 front capture, runs `avatar` (mode3a) job with shared
- * ProcessingStage spinner + fact ticker (est. 60–90s), then presents the
- * studio twin matte cutout on #EEF0F3 with "This is you — Continue?".
+ * ProcessingStage spinner + fact ticker, then presents the studio twin matte
+ * cutout on a drafting-grid plaster card with "This is you — Continue?".
  */
 export function AvatarBuildStage({
   isActive,
@@ -98,11 +100,29 @@ export function AvatarBuildStage({
   if (!running && !errorMsg && readyProfile) {
     return (
       <View style={styles.confirmRoot}>
-        <View style={styles.chipWrap}>
-          <Text style={styles.chipText}>Step 2 of 5 · Your studio twin</Text>
+        <View style={styles.headerCenter}>
+          <TelemetryChip
+            label="Step 2 of 5 · Studio twin ready"
+            tone="step"
+            showDot
+            uppercase
+          />
         </View>
 
-        <View style={styles.previewWrap}>
+        <View style={styles.previewCard}>
+          <Image
+            source={{ uri: DRAFTING_GRID_SVG_URI }}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+          />
+
+          <View style={styles.previewBadges} pointerEvents="none">
+            <TelemetryChip label="Proportional lock" tone="success" leadingIcon="check" />
+            <TelemetryChip label="CALIBRATED" tone="mono" mono />
+          </View>
+
+          <View style={styles.contactShadow} pointerEvents="none" />
+
           <Image
             source={{ uri: readyProfile.avatarUri }}
             style={styles.twinImage}
@@ -112,6 +132,9 @@ export function AvatarBuildStage({
 
         <View style={styles.footer}>
           <Text style={styles.confirmPrompt}>This is you — Continue?</Text>
+          <Text style={styles.confirmSub}>
+            Your studio twin stays locked for every garment try-on.
+          </Text>
           <TouchableOpacity
             style={styles.primaryCta}
             onPress={onApproved}
@@ -131,6 +154,7 @@ export function AvatarBuildStage({
     <ProcessingStage
       stepChip="Step 2 of 5 · Body profile"
       title="Building your body profile"
+      errorTitle="Could not calibrate body"
       etaLabel="Usually under 2 minutes"
       etaSubLabel={!avatar ? 'First run may take up to 7 minutes' : undefined}
       tickerSteps={AVATAR_TICKER}
@@ -138,6 +162,7 @@ export function AvatarBuildStage({
       elapsedSec={elapsedSec}
       errorMessage={errorMsg}
       retakeLabel="Retake photo"
+      isOnboarding
       onCancel={handleCancel}
       onRetake={handleCancel}
     />
@@ -148,44 +173,65 @@ const styles = StyleSheet.create({
   confirmRoot: {
     flex: 1,
     backgroundColor: STUDIO.bg,
-    paddingTop: 64,
+    paddingTop: 94,
     paddingBottom: SPACING.xl,
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.page,
     justifyContent: 'space-between',
   },
-  chipWrap: {
-    alignSelf: 'center',
-    backgroundColor: STUDIO.surface,
-    borderWidth: 1,
-    borderColor: STUDIO.border,
-    borderRadius: RADIUS.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
+  headerCenter: {
+    alignItems: 'center',
   },
-  chipText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: STUDIO.inkSecondary,
-  },
-  previewWrap: {
+  previewCard: {
     flex: 1,
     marginVertical: SPACING.md,
+    borderRadius: RADIUS.xl,
+    backgroundColor: STUDIO.backdropPlasterLight,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
+    paddingTop: 48,
+    paddingBottom: 20,
+    paddingHorizontal: 14,
+  },
+  previewBadges: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    right: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    zIndex: 2,
+  },
+  contactShadow: {
+    position: 'absolute',
+    bottom: 20,
+    width: 156,
+    height: 16,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.contactShadow,
   },
   twinImage: {
     width: '100%',
     height: '100%',
-    borderRadius: RADIUS.lg,
   },
   footer: {
     alignItems: 'center',
     gap: 10,
   },
   confirmPrompt: {
-    fontSize: 18,
+    fontSize: 21,
     fontWeight: '700',
+    letterSpacing: -0.45,
     color: STUDIO.ink,
+    textAlign: 'center',
+  },
+  confirmSub: {
+    fontSize: 14,
+    color: STUDIO.inkSecondary,
+    textAlign: 'center',
     marginBottom: 4,
   },
   primaryCta: {
@@ -193,6 +239,8 @@ const styles = StyleSheet.create({
     height: 54,
     borderRadius: RADIUS.md,
     backgroundColor: STUDIO.ctaBg,
+    borderWidth: 1,
+    borderColor: STUDIO.ctaBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -200,6 +248,7 @@ const styles = StyleSheet.create({
     color: STUDIO.ctaText,
     fontSize: 16,
     fontWeight: '700',
+    letterSpacing: -0.2,
   },
   retakeLink: {
     paddingVertical: 6,

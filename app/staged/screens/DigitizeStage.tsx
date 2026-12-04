@@ -90,12 +90,14 @@ export function DigitizeStage({
     <ProcessingStage
       stepChip={graduated ? 'Adding to closet' : 'Step 4 of 5 · Adding to closet'}
       title="Adding to your closet"
+      errorTitle="Could not isolate garment"
       etaLabel="Usually under 2 minutes"
       tickerSteps={DIGITIZE_TICKER}
       visualKind="garment"
       elapsedSec={elapsedSec}
       errorMessage={errorMsg}
       retakeLabel="Retake garment photo"
+      isOnboarding={!graduated}
       onCancel={handleCancelOrRetake}
       onRetake={handleCancelOrRetake}
     />

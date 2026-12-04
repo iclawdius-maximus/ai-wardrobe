@@ -11,12 +11,15 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { Image } from 'expo-image';
+import { ReticleOverlay, type ReticleVariant } from '../components/ReticleOverlay';
 import {
-  GARMENT_BOTTOM_OUTLINE_SVG_URI,
-  GARMENT_TOP_OUTLINE_SVG_URI,
-} from '../components/CameraOverlaySvg';
+  ICON_ALERT_DANGER,
+  ICON_CAMERA_ON_LIME,
+  ICON_RETAKE_ON_LIME,
+} from '../components/StudioIcons';
+import { TelemetryChip } from '../components/TelemetryChip';
 import { useWardrobe } from '../state/wardrobeStore';
-import { RADIUS, SPACING, STUDIO } from '../theme';
+import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
 import {
   SLOT_DISPLAY_LABEL,
   type GarmentPhotoSource,
@@ -32,13 +35,30 @@ interface GarmentSnapStageProps {
 
 const SLOTS: UiGarmentSlot[] = ['inner_top', 'bottom', 'outerwear'];
 
+const SLOT_INSTRUCTION: Record<UiGarmentSlot, string> = {
+  inner_top: 'Lay it flat, fill the frame.',
+  bottom: 'Align waistband and legs inside outline.',
+  outerwear: 'Open front evenly, sleeves visible.',
+};
+
+const SLOT_SIZE_PLACEHOLDER: Record<UiGarmentSlot, string> = {
+  inner_top: 'L',
+  bottom: '32×30',
+  outerwear: 'XL',
+};
+
+const SLOT_RETICLE_VARIANT: Record<UiGarmentSlot, ReticleVariant> = {
+  inner_top: 'top',
+  bottom: 'bottom',
+  outerwear: 'outerwear',
+};
+
 /**
- * S3 — Garment Snap (Plan v1):
- * - Camera viewfinder with pre-baked garment SVG outline (Top/Outerwear vs Bottom)
- * - Top chip: `Step 3 of 5 · Your garment` (plan copy: `Lay it flat, fill the frame.`)
- * - Slot chips: Top | Bottom | Outerwear (auto-suggested, user-confirmable)
- * - Sub-field (collapsed by default): `Size (optional)` + `flat-lay | model`
- * - Primary CTA: `[ Snap ]` -> after snap, confirm thumb + `[ Continue ]`
+ * S3 — Garment Snap (Monolith Studio):
+ * - Camera viewfinder with slot-specific corner L-bracket reticle (Top / Bottom / Outerwear)
+ * - Top frosted telemetry chip + segmented slot selector (`Top | Bottom | Outerwear`)
+ * - Bottom Studio Plaster sheet with compact Size + `Flat-lay | Worn / model` row + Safety Lime CTA
+ * - Post-snap confirm view with SF Mono coverage pill, slot/size/source controls, and Continue CTA
  */
 export function GarmentSnapStage({
   isActive,
@@ -52,7 +72,6 @@ export function GarmentSnapStage({
   const [slot, setSlot] = useState<UiGarmentSlot>('inner_top');
   const [sizeText, setSizeText] = useState('');
   const [source, setSource] = useState<GarmentPhotoSource>('flat-lay');
-  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const [pendingPhoto, setPendingPhoto] = useState<{
     uri: string;
@@ -149,19 +168,61 @@ export function GarmentSnapStage({
     onGarmentConfirmed();
   };
 
-  // Post-snap confirm thumbnail view: confirm thumb + slot chips + optional Size + Continue
+  const renderSizeAndSourceRow = () => (
+    <View style={styles.metaControlRow}>
+      <View style={styles.sizeWell}>
+        <Text style={styles.sizeWellLabel}>SIZE</Text>
+        <TextInput
+          style={styles.sizeInput}
+          placeholder={SLOT_SIZE_PLACEHOLDER[slot]}
+          placeholderTextColor={STUDIO.inkMuted}
+          value={sizeText}
+          onChangeText={setSizeText}
+          autoCapitalize="characters"
+          returnKeyType="done"
+        />
+      </View>
+
+      <View style={styles.sourceTrack}>
+        {(['flat-lay', 'model'] as GarmentPhotoSource[]).map((src) => {
+          const active = source === src;
+          return (
+            <TouchableOpacity
+              key={src}
+              style={[styles.sourceTab, active && styles.sourceTabActive]}
+              onPress={() => setSource(src)}
+              accessibilityRole="button"
+            >
+              <Text
+                numberOfLines={1}
+                style={[styles.sourceTabText, active && styles.sourceTabTextActive]}
+              >
+                {src === 'flat-lay' ? 'Flat-lay' : 'Worn / model'}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    </View>
+  );
+
+  // Post-snap confirm thumbnail view: confirm thumb + slot chips + Size + Flat-lay/Worn + Continue
   if (pendingPhoto) {
     return (
-      <View style={styles.confirmRoot}>
+      <View style={[styles.confirmRoot, graduated && styles.confirmRootPostGrad]}>
         <View style={styles.confirmHeader}>
-          <View style={styles.lightChip}>
-            <Text style={styles.lightChipText}>
-              {graduated ? 'Add garment' : 'Step 3 of 5 · Your garment'}
-            </Text>
-          </View>
-          <Text style={styles.coverageBadge}>
-            Outline filled {pendingPhoto.coveragePct}% ✓
-          </Text>
+          <TelemetryChip
+            label={graduated ? 'Add garment · Confirm' : 'Step 3 of 5 · Confirm garment'}
+            tone="step"
+            showDot
+            uppercase
+          />
+          <TelemetryChip
+            label={`Outline filled ${pendingPhoto.coveragePct}%`}
+            tone="success"
+            leadingIcon="check"
+            mono
+          />
         </View>
 
         <View style={styles.thumbFrame}>
@@ -175,16 +236,21 @@ export function GarmentSnapStage({
         <View style={styles.confirmControls}>
           {tip && <Text style={styles.confirmTip}>{tip}</Text>}
 
-          <View style={styles.slotRow}>
+          <View style={styles.confirmSlotTrack}>
             {SLOTS.map((s) => {
               const selected = slot === s;
               return (
                 <TouchableOpacity
                   key={s}
-                  style={[styles.slotChip, selected && styles.slotChipActive]}
+                  style={[styles.confirmSlotChip, selected && styles.confirmSlotChipActive]}
                   onPress={() => setSlot(s)}
                 >
-                  <Text style={[styles.slotChipText, selected && styles.slotChipTextActive]}>
+                  <Text
+                    style={[
+                      styles.confirmSlotChipText,
+                      selected && styles.confirmSlotChipTextActive,
+                    ]}
+                  >
                     {SLOT_DISPLAY_LABEL[s]}
                   </Text>
                 </TouchableOpacity>
@@ -192,46 +258,7 @@ export function GarmentSnapStage({
             })}
           </View>
 
-          <TouchableOpacity
-            style={styles.detailsToggle}
-            onPress={() => setDetailsOpen((o) => !o)}
-          >
-            <Text style={styles.detailsToggleText}>
-              {detailsOpen ? 'Hide size (optional) ▴' : 'Size (optional) ▾'}
-            </Text>
-          </TouchableOpacity>
-
-          {detailsOpen && (
-            <View style={styles.optionalPanel}>
-              <TextInput
-                style={styles.sizeInput}
-                placeholder={slot === 'bottom' ? 'Size (e.g. 32x30)' : 'Size (e.g. M, L)'}
-                placeholderTextColor={STUDIO.inkMuted}
-                value={sizeText}
-                onChangeText={setSizeText}
-                autoCapitalize="characters"
-                returnKeyType="done"
-              />
-              <View style={styles.sourceRow}>
-                {(['flat-lay', 'model'] as GarmentPhotoSource[]).map((src) => (
-                  <TouchableOpacity
-                    key={src}
-                    style={[styles.sourcePill, source === src && styles.sourcePillActive]}
-                    onPress={() => setSource(src)}
-                  >
-                    <Text
-                      style={[
-                        styles.sourcePillText,
-                        source === src && styles.sourcePillTextActive,
-                      ]}
-                    >
-                      {src === 'flat-lay' ? 'Flat-lay' : 'Worn / model'}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          )}
+          {renderSizeAndSourceRow()}
 
           <TouchableOpacity
             style={styles.confirmCta}
@@ -248,16 +275,15 @@ export function GarmentSnapStage({
               setTip(null);
             }}
           >
-            <Text style={styles.retakeBtnText}>Retake</Text>
+            <Text style={styles.retakeBtnText}>Retake photo</Text>
           </TouchableOpacity>
         </View>
       </View>
     );
   }
 
-  const outlineUri =
-    slot === 'bottom' ? GARMENT_BOTTOM_OUTLINE_SVG_URI : GARMENT_TOP_OUTLINE_SVG_URI;
   const showLiveCamera = isActive && Platform.OS !== 'web' && Boolean(permission?.granted);
+  const hasError = Boolean(tip);
 
   return (
     <View style={styles.root}>
@@ -282,13 +308,15 @@ export function GarmentSnapStage({
         </View>
       )}
 
-      {/* Pre-baked garment SVG outline overlay */}
-      <View style={styles.overlayWrap} pointerEvents="none">
-        <Image source={{ uri: outlineUri }} style={styles.overlaySvg} contentFit="contain" />
-      </View>
+      {/* Precision slot-specific garment reticle overlay (Top / Bottom / Outerwear) */}
+      <ReticleOverlay
+        variant={SLOT_RETICLE_VARIANT[slot]}
+        isError={hasError}
+        style={styles.overlayWrap}
+      />
 
       {/* Top HUD */}
-      <View style={styles.topHud} pointerEvents="box-none">
+      <View style={[styles.topHud, graduated && styles.topHudPostGrad]} pointerEvents="box-none">
         <View style={styles.topRow}>
           {graduated && onBackToCloset ? (
             <TouchableOpacity style={styles.backChip} onPress={onBackToCloset}>
@@ -297,18 +325,21 @@ export function GarmentSnapStage({
           ) : (
             <View style={styles.spacer} />
           )}
-          <View style={styles.stepChip}>
-            <Text style={styles.stepChipText}>
-              {graduated ? 'Add garment' : 'Step 3 of 5 · Your garment'}
-            </Text>
-          </View>
+
+          <TelemetryChip
+            label={graduated ? 'Add garment' : 'Step 3 of 5 · Your garment'}
+            tone="step"
+            showDot
+            uppercase
+          />
+
           <View style={styles.spacer} />
         </View>
 
-        <Text style={styles.instruction}>Lay it flat, fill the frame.</Text>
+        <Text style={styles.instruction}>{SLOT_INSTRUCTION[slot]}</Text>
 
-        {/* Slot guide switcher chips (Top | Bottom | Outerwear) */}
-        <View style={styles.camSlotRow}>
+        {/* Slot guide segmented pill (Top | Bottom | Outerwear) with Safety Lime active state */}
+        <View style={styles.camSlotTrack}>
           {SLOTS.map((s) => {
             const active = slot === s;
             return (
@@ -326,39 +357,19 @@ export function GarmentSnapStage({
         </View>
       </View>
 
-      {/* Bottom HUD — collapsed optional size + single primary CTA `[ Snap ]` */}
+      {/* Bottom Studio Plaster sheet: Size + Flat-lay/Worn toggle + Safety Lime CTA */}
       <View style={styles.bottomHud}>
-        {tip && (
+        {tip ? (
           <View style={styles.tipBanner}>
+            <Image
+              source={{ uri: ICON_ALERT_DANGER }}
+              style={styles.tipIcon}
+              contentFit="contain"
+            />
             <Text style={styles.tipText}>{tip}</Text>
           </View>
-        )}
-
-        <TouchableOpacity
-          style={styles.camDetailsToggle}
-          onPress={() => setDetailsOpen((o) => !o)}
-        >
-          <Text style={styles.camDetailsToggleText}>
-            {detailsOpen
-              ? 'Hide size (optional) ▴'
-              : sizeText
-                ? `Size: ${sizeText} ▾`
-                : 'Size (optional) ▾'}
-          </Text>
-        </TouchableOpacity>
-
-        {detailsOpen && (
-          <View style={styles.camOptionalBox}>
-            <TextInput
-              style={styles.sizeInput}
-              placeholder={slot === 'bottom' ? 'Size (e.g. 32x30)' : 'Size (e.g. M, L)'}
-              placeholderTextColor={STUDIO.inkMuted}
-              value={sizeText}
-              onChangeText={setSizeText}
-              autoCapitalize="characters"
-              returnKeyType="done"
-            />
-          </View>
+        ) : (
+          renderSizeAndSourceRow()
         )}
 
         <TouchableOpacity
@@ -369,9 +380,18 @@ export function GarmentSnapStage({
           accessibilityLabel="Snap garment photo"
         >
           {busy ? (
-            <ActivityIndicator color={STUDIO.ink} />
+            <ActivityIndicator color={STUDIO.ctaText} />
           ) : (
-            <Text style={styles.primaryCtaText}>Snap</Text>
+            <>
+              <Image
+                source={{ uri: hasError ? ICON_RETAKE_ON_LIME : ICON_CAMERA_ON_LIME }}
+                style={styles.ctaIcon}
+                contentFit="contain"
+              />
+              <Text style={styles.primaryCtaText}>
+                {hasError ? 'Try snap again' : 'Snap garment'}
+              </Text>
+            </>
           )}
         </TouchableOpacity>
 
@@ -380,7 +400,7 @@ export function GarmentSnapStage({
           onPress={handlePickFromLibrary}
           disabled={busy}
         >
-          <Text style={styles.secondaryLinkText}>Use photo</Text>
+          <Text style={styles.secondaryLinkText}>Use photo from library</Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -390,61 +410,58 @@ export function GarmentSnapStage({
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#1B2028',
+    backgroundColor: STUDIO.cameraBackdrop,
   },
   cameraFallback: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#252C36',
+    backgroundColor: STUDIO.cameraFallbackBg,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: SPACING.xl,
     gap: 10,
   },
   fallbackTitle: {
-    color: '#FFFFFF',
+    color: STUDIO.cameraInk,
     fontSize: 18,
     fontWeight: '700',
+    letterSpacing: -0.3,
     textAlign: 'center',
   },
   fallbackSub: {
-    color: 'rgba(255,255,255,0.78)',
+    color: STUDIO.cameraInkMuted,
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 20,
   },
   permBtn: {
     marginTop: 8,
-    backgroundColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: STUDIO.cameraBtnBg,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.35)',
+    borderColor: STUDIO.cameraBtnBorder,
     borderRadius: RADIUS.pill,
     paddingHorizontal: 18,
     paddingVertical: 10,
   },
   permBtnText: {
-    color: '#FFFFFF',
+    color: STUDIO.cameraInk,
     fontWeight: '600',
     fontSize: 14,
   },
   overlayWrap: {
-    ...StyleSheet.absoluteFillObject,
-    paddingTop: 155,
-    paddingBottom: 170,
-    paddingHorizontal: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  overlaySvg: {
-    width: '100%',
-    height: '100%',
+    paddingTop: 198,
+    paddingBottom: 205,
+    paddingHorizontal: SPACING.page,
   },
   topHud: {
     position: 'absolute',
-    top: 64,
-    left: SPACING.md,
-    right: SPACING.md,
+    top: 94,
+    left: SPACING.page,
+    right: SPACING.page,
     alignItems: 'center',
-    gap: 8,
+    gap: 9,
+  },
+  topHudPostGrad: {
+    top: 58,
   },
   topRow: {
     width: '100%',
@@ -453,259 +470,288 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   spacer: {
-    width: 68,
+    width: 72,
   },
   backChip: {
-    backgroundColor: STUDIO.chipBg,
+    minWidth: 72,
+    height: 34,
+    backgroundColor: STUDIO.cameraGlassBg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
     borderRadius: RADIUS.pill,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   backChipText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  stepChip: {
-    backgroundColor: STUDIO.chipBg,
-    borderRadius: RADIUS.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-  },
-  stepChipText: {
-    color: STUDIO.chipText,
+    color: STUDIO.ink,
     fontSize: 13,
     fontWeight: '600',
   },
   instruction: {
-    color: '#FFFFFF',
-    fontSize: 16,
+    color: STUDIO.cameraInk,
+    fontSize: 15,
     fontWeight: '600',
+    letterSpacing: -0.15,
     textAlign: 'center',
-    textShadowColor: 'rgba(0,0,0,0.55)',
+    textShadowColor: STUDIO.cameraTextShadow,
     textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
+    textShadowRadius: 5,
   },
-  camSlotRow: {
+  camSlotTrack: {
     flexDirection: 'row',
-    gap: 8,
-    marginTop: 2,
+    alignItems: 'center',
+    backgroundColor: STUDIO.cameraGlassBg,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    padding: 4,
+    gap: 2,
   },
   camSlotChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 7,
     borderRadius: RADIUS.pill,
-    backgroundColor: 'rgba(21, 25, 32, 0.55)',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.28)',
   },
   camSlotChipActive: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#FFFFFF',
+    backgroundColor: STUDIO.accentLime,
   },
   camSlotText: {
-    color: '#FFFFFF',
-    fontSize: 13,
+    color: STUDIO.inkSecondary,
+    fontSize: 13.5,
     fontWeight: '600',
   },
   camSlotTextActive: {
-    color: STUDIO.ink,
+    color: STUDIO.accentContrastOnLime,
+    fontWeight: '700',
   },
   bottomHud: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
-    paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.sm,
+    paddingHorizontal: SPACING.page,
+    paddingTop: SPACING.md,
     paddingBottom: SPACING.xl,
-    backgroundColor: 'rgba(21, 25, 32, 0.62)',
-    gap: 10,
+    backgroundColor: STUDIO.cameraSheetBg,
+    borderTopLeftRadius: RADIUS.xl,
+    borderTopRightRadius: RADIUS.xl,
+    borderTopWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    gap: 12,
     alignItems: 'center',
   },
   tipBanner: {
     width: '100%',
-    backgroundColor: 'rgba(254, 243, 242, 0.96)',
-    borderRadius: RADIUS.sm,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: STUDIO.dangerBg,
+    borderWidth: 1,
+    borderColor: STUDIO.dangerBorder,
+    borderRadius: RADIUS.md,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  tipIcon: {
+    width: 17,
+    height: 17,
+    marginTop: 1,
   },
   tipText: {
+    flex: 1,
     color: STUDIO.danger,
-    fontSize: 13,
-    textAlign: 'center',
+    fontSize: 13.5,
+    lineHeight: 19,
     fontWeight: '500',
   },
-  camDetailsToggle: {
-    paddingVertical: 4,
-    paddingHorizontal: 12,
-  },
-  camDetailsToggleText: {
-    color: 'rgba(255,255,255,0.88)',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  camOptionalBox: {
+  metaControlRow: {
     width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sizeWell: {
+    flex: 0.92,
+    height: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: STUDIO.surface,
+    borderRadius: RADIUS.sm,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    paddingHorizontal: 12,
+    gap: 6,
+  },
+  sizeWellLabel: {
+    ...MONO_TEXT,
+    fontSize: 10.5,
+    fontWeight: '600',
+    letterSpacing: 0.6,
+    color: STUDIO.inkMuted,
+  },
+  sizeInput: {
+    ...MONO_TEXT,
+    flex: 1,
+    height: '100%',
+    fontSize: 14,
+    fontWeight: '700',
+    color: STUDIO.ink,
+    textAlign: 'right',
+    padding: 0,
+  },
+  sourceTrack: {
+    flex: 1.38,
+    height: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: STUDIO.surfaceSubtle,
+    borderRadius: RADIUS.sm,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    padding: 3,
+    gap: 3,
+  },
+  sourceTab: {
+    flex: 1,
+    height: '100%',
+    borderRadius: RADIUS.xs,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  sourceTabActive: {
+    backgroundColor: STUDIO.surface,
+    shadowColor: STUDIO.shadowColor,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
+    elevation: 1,
+  },
+  sourceTabText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: STUDIO.inkSecondary,
+  },
+  sourceTabTextActive: {
+    color: STUDIO.ink,
+    fontWeight: '700',
   },
   primaryCta: {
     width: '100%',
     height: 54,
     borderRadius: RADIUS.md,
-    backgroundColor: STUDIO.surface,
+    backgroundColor: STUDIO.ctaBg,
+    borderWidth: 1,
+    borderColor: STUDIO.ctaBorder,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 8,
   },
   primaryCtaDisabled: {
     opacity: 0.65,
   },
+  ctaIcon: {
+    width: 18,
+    height: 18,
+  },
   primaryCtaText: {
-    color: STUDIO.ink,
+    color: STUDIO.ctaText,
     fontSize: 16,
     fontWeight: '700',
+    letterSpacing: -0.2,
   },
   secondaryLink: {
     paddingVertical: 4,
     paddingHorizontal: 14,
   },
   secondaryLinkText: {
-    color: '#FFFFFF',
+    color: STUDIO.inkSecondary,
     fontSize: 14,
     fontWeight: '600',
-    opacity: 0.9,
   },
-  // Post-snap confirm view on #EEF0F3 studio grey
+  // Post-snap confirm view on #EEF0F3 Studio Plaster
   confirmRoot: {
     flex: 1,
     backgroundColor: STUDIO.bg,
-    paddingTop: 64,
+    paddingTop: 94,
     paddingBottom: SPACING.xl,
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.page,
     justifyContent: 'space-between',
+  },
+  confirmRootPostGrad: {
+    paddingTop: 58,
   },
   confirmHeader: {
     alignItems: 'center',
-    gap: 6,
-  },
-  lightChip: {
-    backgroundColor: STUDIO.surface,
-    borderWidth: 1,
-    borderColor: STUDIO.border,
-    borderRadius: RADIUS.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-  },
-  lightChipText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: STUDIO.inkSecondary,
-  },
-  coverageBadge: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: STUDIO.success,
+    gap: 8,
   },
   thumbFrame: {
     flex: 1,
     marginVertical: SPACING.md,
     backgroundColor: STUDIO.surface,
-    borderRadius: RADIUS.lg,
+    borderRadius: RADIUS.xl,
     borderWidth: 1,
-    borderColor: STUDIO.border,
+    borderColor: STUDIO.borderHairline,
     padding: SPACING.md,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: STUDIO.shadowColor,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.04,
+    shadowRadius: 12,
+    elevation: 1,
   },
   thumbImg: {
     width: '100%',
     height: '100%',
   },
   confirmControls: {
-    gap: 10,
+    gap: 11,
     alignItems: 'center',
   },
   confirmTip: {
     fontSize: 13,
     color: STUDIO.warn,
     textAlign: 'center',
+    fontWeight: '500',
   },
-  slotRow: {
+  confirmSlotTrack: {
     flexDirection: 'row',
-    gap: 8,
-  },
-  slotChip: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+    alignItems: 'center',
+    backgroundColor: STUDIO.surface,
     borderRadius: RADIUS.pill,
     borderWidth: 1,
-    borderColor: STUDIO.border,
-    backgroundColor: STUDIO.surface,
+    borderColor: STUDIO.borderHairline,
+    padding: 4,
+    gap: 2,
   },
-  slotChipActive: {
+  confirmSlotChip: {
+    paddingHorizontal: 18,
+    paddingVertical: 7,
+    borderRadius: RADIUS.pill,
+  },
+  confirmSlotChipActive: {
     backgroundColor: STUDIO.ink,
-    borderColor: STUDIO.ink,
   },
-  slotChipText: {
-    fontSize: 14,
+  confirmSlotChipText: {
+    fontSize: 13.5,
     fontWeight: '600',
     color: STUDIO.inkSecondary,
   },
-  slotChipTextActive: {
-    color: '#FFFFFF',
-  },
-  detailsToggle: {
-    paddingVertical: 4,
-  },
-  detailsToggleText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: STUDIO.inkSecondary,
-  },
-  optionalPanel: {
-    width: '100%',
-    gap: 8,
-  },
-  sizeInput: {
-    width: '100%',
-    height: 44,
-    borderRadius: RADIUS.sm,
-    borderWidth: 1,
-    borderColor: STUDIO.border,
-    backgroundColor: STUDIO.surface,
-    paddingHorizontal: 14,
-    fontSize: 15,
-    color: STUDIO.ink,
-  },
-  sourceRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  sourcePill: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: RADIUS.sm,
-    borderWidth: 1,
-    borderColor: STUDIO.border,
-    backgroundColor: STUDIO.surface,
-    alignItems: 'center',
-  },
-  sourcePillActive: {
-    borderColor: STUDIO.ink,
-    backgroundColor: STUDIO.surfaceSubtle,
-  },
-  sourcePillText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: STUDIO.inkSecondary,
-  },
-  sourcePillTextActive: {
-    color: STUDIO.ink,
+  confirmSlotChipTextActive: {
+    color: STUDIO.surface,
+    fontWeight: '700',
   },
   confirmCta: {
     width: '100%',
     height: 54,
     borderRadius: RADIUS.md,
     backgroundColor: STUDIO.ctaBg,
+    borderWidth: 1,
+    borderColor: STUDIO.ctaBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -713,6 +759,7 @@ const styles = StyleSheet.create({
     color: STUDIO.ctaText,
     fontSize: 16,
     fontWeight: '700',
+    letterSpacing: -0.2,
   },
   retakeBtn: {
     paddingVertical: 6,

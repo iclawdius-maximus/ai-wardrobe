@@ -10,7 +10,13 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { Image } from 'expo-image';
-import { BODY_OUTLINE_SVG_URI } from '../components/CameraOverlaySvg';
+import { ReticleOverlay } from '../components/ReticleOverlay';
+import {
+  ICON_ALERT_DANGER,
+  ICON_CAMERA_ON_LIME,
+  ICON_RETAKE_ON_LIME,
+} from '../components/StudioIcons';
+import { TelemetryChip } from '../components/TelemetryChip';
 import { useWardrobe } from '../state/wardrobeStore';
 import { RADIUS, SPACING, STUDIO } from '../theme';
 import { checkBodyCaptureFrame } from '../utils/frameCoverage';
@@ -21,11 +27,11 @@ interface BodyCaptureStageProps {
 }
 
 /**
- * S1 — Body Capture (Plan v1):
- * - Full-bleed camera viewfinder with translucent full-body SVG outline guide
- * - Top chip: `Step 1 of 5 · Body`
+ * S1 — Body Capture (Monolith Studio):
+ * - Full-bleed camera viewfinder with precision corner L-bracket reticle + HEAD/FEET datum lines
+ * - Top frosted telemetry chip: `STEP 1 OF 5 · BODY`
  * - One line: `Stand 6–8 ft back. Whole body in frame.`
- * - Primary CTA: `[ Capture ]` — secondary: `[ Use photo ]` (gallery)
+ * - Bottom Studio Plaster sheet with Safety Lime CTA `[ Capture ]` + `Use photo from library`
  */
 export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageProps) {
   const { setBodyDraft } = useWardrobe();
@@ -141,6 +147,7 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
   };
 
   const showLiveCamera = isActive && Platform.OS !== 'web' && Boolean(permission?.granted);
+  const hasError = Boolean(tip);
 
   return (
     <View style={styles.root}>
@@ -171,29 +178,30 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
         </View>
       )}
 
-      {/* Pre-baked full-body SVG outline guide */}
-      <View style={styles.overlayWrap} pointerEvents="none">
-        <Image
-          source={{ uri: BODY_OUTLINE_SVG_URI }}
-          style={styles.overlaySvg}
-          contentFit="contain"
-        />
-      </View>
+      {/* Precision corner L-bracket reticle + HEAD/FEET datum lines + continuous body outline */}
+      <ReticleOverlay
+        variant="body"
+        isError={hasError}
+        style={styles.overlayWrap}
+      />
 
       {/* Top instruction header */}
       <View style={styles.topHud} pointerEvents="box-none">
-        <View style={styles.stepChip}>
-          <Text style={styles.stepChipText}>Step 1 of 5 · Body</Text>
-        </View>
+        <TelemetryChip label="Step 1 of 5 · Body" tone="step" showDot uppercase />
         <Text style={styles.instruction}>
           Stand 6–8 ft back. Whole body in frame.
         </Text>
       </View>
 
-      {/* Bottom CTA dock — one primary CTA + subtle gallery option */}
+      {/* Bottom Studio Plaster sheet — one Safety Lime primary CTA + library link */}
       <View style={styles.bottomHud}>
         {tip && (
           <View style={styles.tipBanner}>
+            <Image
+              source={{ uri: ICON_ALERT_DANGER }}
+              style={styles.tipIcon}
+              contentFit="contain"
+            />
             <Text style={styles.tipText}>{tip}</Text>
           </View>
         )}
@@ -208,7 +216,16 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
           {busy ? (
             <ActivityIndicator color={STUDIO.ctaText} />
           ) : (
-            <Text style={styles.primaryCtaText}>Capture</Text>
+            <>
+              <Image
+                source={{ uri: hasError ? ICON_RETAKE_ON_LIME : ICON_CAMERA_ON_LIME }}
+                style={styles.ctaIcon}
+                contentFit="contain"
+              />
+              <Text style={styles.primaryCtaText}>
+                {hasError ? 'Retake capture' : 'Capture'}
+              </Text>
+            </>
           )}
         </TouchableOpacity>
 
@@ -218,7 +235,7 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
           disabled={busy}
           accessibilityRole="button"
         >
-          <Text style={styles.secondaryLinkText}>Use photo</Text>
+          <Text style={styles.secondaryLinkText}>Use photo from library</Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -228,132 +245,138 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#1B2028',
+    backgroundColor: STUDIO.cameraBackdrop,
   },
   cameraFallback: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#252C36',
+    backgroundColor: STUDIO.cameraFallbackBg,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: SPACING.xl,
     gap: 10,
   },
   fallbackTitle: {
-    color: '#FFFFFF',
+    color: STUDIO.cameraInk,
     fontSize: 18,
     fontWeight: '700',
+    letterSpacing: -0.3,
     textAlign: 'center',
   },
   fallbackSub: {
-    color: 'rgba(255,255,255,0.78)',
+    color: STUDIO.cameraInkMuted,
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 20,
   },
   permBtn: {
     marginTop: 8,
-    backgroundColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: STUDIO.cameraBtnBg,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.35)',
+    borderColor: STUDIO.cameraBtnBorder,
     borderRadius: RADIUS.pill,
     paddingHorizontal: 18,
     paddingVertical: 10,
   },
   permBtnText: {
-    color: '#FFFFFF',
+    color: STUDIO.cameraInk,
     fontWeight: '600',
     fontSize: 14,
   },
   overlayWrap: {
-    ...StyleSheet.absoluteFillObject,
-    paddingTop: 120,
-    paddingBottom: 150,
-    paddingHorizontal: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  overlaySvg: {
-    width: '100%',
-    height: '100%',
+    paddingTop: 148,
+    paddingBottom: 158,
+    paddingHorizontal: SPACING.page,
   },
   topHud: {
     position: 'absolute',
-    top: 64,
-    left: SPACING.lg,
-    right: SPACING.lg,
+    top: 94,
+    left: SPACING.page,
+    right: SPACING.page,
     alignItems: 'center',
     gap: 10,
   },
-  stepChip: {
-    backgroundColor: STUDIO.chipBg,
-    borderRadius: RADIUS.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-  },
-  stepChipText: {
-    color: STUDIO.chipText,
-    fontSize: 13,
-    fontWeight: '600',
-    letterSpacing: 0.2,
-  },
   instruction: {
-    color: '#FFFFFF',
-    fontSize: 16,
+    color: STUDIO.cameraInk,
+    fontSize: 15,
     fontWeight: '600',
+    letterSpacing: -0.15,
     textAlign: 'center',
-    textShadowColor: 'rgba(0,0,0,0.55)',
+    textShadowColor: STUDIO.cameraTextShadow,
     textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
+    textShadowRadius: 5,
   },
   bottomHud: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
-    paddingHorizontal: SPACING.lg,
+    paddingHorizontal: SPACING.page,
     paddingTop: SPACING.md,
     paddingBottom: SPACING.xl,
-    backgroundColor: 'rgba(21, 25, 32, 0.56)',
-    gap: 10,
+    backgroundColor: STUDIO.cameraSheetBg,
+    borderTopLeftRadius: RADIUS.xl,
+    borderTopRightRadius: RADIUS.xl,
+    borderTopWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    gap: 12,
     alignItems: 'center',
   },
   tipBanner: {
     width: '100%',
-    backgroundColor: 'rgba(254, 243, 242, 0.96)',
-    borderRadius: RADIUS.sm,
-    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: STUDIO.dangerBg,
+    borderWidth: 1,
+    borderColor: STUDIO.dangerBorder,
+    borderRadius: RADIUS.md,
+    paddingVertical: 12,
     paddingHorizontal: 14,
   },
+  tipIcon: {
+    width: 17,
+    height: 17,
+    marginTop: 1,
+  },
   tipText: {
+    flex: 1,
     color: STUDIO.danger,
-    fontSize: 13,
+    fontSize: 13.5,
+    lineHeight: 19,
     fontWeight: '500',
-    textAlign: 'center',
   },
   primaryCta: {
     width: '100%',
     height: 54,
     borderRadius: RADIUS.md,
-    backgroundColor: STUDIO.surface,
+    backgroundColor: STUDIO.ctaBg,
+    borderWidth: 1,
+    borderColor: STUDIO.ctaBorder,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 8,
   },
   primaryCtaDisabled: {
     opacity: 0.65,
   },
+  ctaIcon: {
+    width: 18,
+    height: 18,
+  },
   primaryCtaText: {
-    color: STUDIO.ink,
+    color: STUDIO.ctaText,
     fontSize: 16,
     fontWeight: '700',
+    letterSpacing: -0.2,
   },
   secondaryLink: {
-    paddingVertical: 6,
+    paddingVertical: 4,
     paddingHorizontal: 14,
   },
   secondaryLinkText: {
-    color: '#FFFFFF',
+    color: STUDIO.inkSecondary,
     fontSize: 14,
     fontWeight: '600',
-    opacity: 0.9,
   },
 });

@@ -1,21 +1,23 @@
 import React from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
-import { STUDIO } from '../theme';
+import { RADIUS, STUDIO } from '../theme';
 import type { OnboardingStageIndex } from '../types';
 
 interface StageDotsProps {
   currentStage: OnboardingStageIndex;
   maxUnlockedStage: OnboardingStageIndex;
   onSelectStage?: (index: OnboardingStageIndex) => void;
-  /** Light variant sits cleanly over dark camera viewfinders (S1/S3). */
+  /** Frosted plaster capsule sits cleanly over both dark viewfinders (S1/S3) and light stages. */
   overCamera?: boolean;
 }
 
 const STAGES: OnboardingStageIndex[] = [0, 1, 2, 3, 4];
 
 /**
- * Top-center 5-stage progress indicator: `●○○○○`
- * Filled = complete, Ring = current, Hollow = locked (plan v1 Global Design Rules).
+ * Top-center 5-stage progress indicator (Monolith Studio):
+ * - Completed: 7×7pt solid ink circle
+ * - Active: 22×7pt elongated Safety Lime pill (#C8FF2E) with subtle stroke
+ * - Locked/Upcoming: 7×7pt hollow circle
  */
 export function StageDots({
   currentStage,
@@ -23,12 +25,9 @@ export function StageDots({
   onSelectStage,
   overCamera = false,
 }: StageDotsProps) {
-  const activeColor = overCamera ? '#FFFFFF' : STUDIO.ink;
-  const mutedBorder = overCamera ? 'rgba(255,255,255,0.45)' : STUDIO.inkMuted;
-
   return (
     <View
-      style={[styles.row, overCamera && styles.rowOverCamera]}
+      style={[styles.row, overCamera ? styles.rowOverCamera : styles.rowOnPlaster]}
       accessibilityRole="progressbar"
       accessibilityValue={{ min: 1, max: 5, now: currentStage + 1 }}
     >
@@ -41,18 +40,9 @@ export function StageDots({
           <View
             style={[
               styles.dotBase,
-              isComplete && { backgroundColor: activeColor, borderColor: activeColor },
-              isCurrent && [
-                styles.dotCurrent,
-                {
-                  borderColor: activeColor,
-                  backgroundColor: overCamera ? 'rgba(255,255,255,0.22)' : STUDIO.bg,
-                },
-              ],
-              !isComplete && !isCurrent && {
-                borderColor: mutedBorder,
-                backgroundColor: 'transparent',
-              },
+              isComplete && styles.dotComplete,
+              isCurrent && styles.dotCurrent,
+              !isComplete && !isCurrent && styles.dotLocked,
             ]}
           />
         );
@@ -85,26 +75,47 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 999,
+    gap: 5,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    shadowColor: STUDIO.shadowColor,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 2,
   },
   rowOverCamera: {
-    backgroundColor: 'rgba(21, 25, 32, 0.38)',
+    backgroundColor: STUDIO.cameraGlassBg,
+  },
+  rowOnPlaster: {
+    backgroundColor: STUDIO.surface,
   },
   hit: {
-    padding: 3,
+    padding: 2,
   },
   dotBase: {
-    width: 9,
-    height: 9,
-    borderRadius: 999,
+    width: 7,
+    height: 7,
+    borderRadius: RADIUS.pill,
     borderWidth: 1.5,
   },
+  dotComplete: {
+    backgroundColor: STUDIO.ink,
+    borderColor: STUDIO.ink,
+  },
   dotCurrent: {
-    width: 11,
-    height: 11,
-    borderWidth: 2.2,
+    width: 22,
+    height: 7,
+    borderWidth: 1,
+    backgroundColor: STUDIO.accentLime,
+    borderColor: STUDIO.accentStroke,
+  },
+  dotLocked: {
+    borderColor: STUDIO.inkMuted,
+    backgroundColor: 'transparent',
+    opacity: 0.65,
   },
 });
