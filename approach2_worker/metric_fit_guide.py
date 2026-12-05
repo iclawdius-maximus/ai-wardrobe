@@ -630,9 +630,53 @@ def _lookup_garment_specs_cm(slot: str, size_label: str, explicit_specs: Optiona
     return specs
 
 
-def _classify_keyed_fit_verdict(ease_cm: float, slot: str) -> Tuple[str, str]:
+def _resolve_layer_category(layer: Optional[Dict[str, Any]]) -> str:
+    """Resolve optional garment category hint (e.g. 'skirt', 'midi_skirt', 'jeans') from layer or nested garment dict."""
+    if not isinstance(layer, dict):
+        return ""
+    garment = layer.get("garment")
+    garment_dict = garment if isinstance(garment, dict) else {}
+    for candidate in (layer.get("category"), garment_dict.get("category")):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip().lower()
+    return ""
+
+
+def _is_skirt_category(category: str) -> bool:
+    """Return True when a garment category hint denotes a skirt subtype."""
+    return "skirt" in (category or "").strip().lower()
+
+
+def _skirt_length_descriptor(category: str) -> str:
+    """Map a skirt category hint (e.g. 'midi_skirt', 'pencil skirt') to concise natural phrasing."""
+    c = (category or "").strip().lower()
+    for token, label in (
+        ("mini", "mini skirt"),
+        ("midi", "midi skirt"),
+        ("maxi", "maxi skirt"),
+        ("pencil", "pencil skirt"),
+        ("pleated", "pleated skirt"),
+        ("a-line", "A-line skirt"),
+        ("a_line", "A-line skirt"),
+    ):
+        if token in c:
+            return label
+    return "skirt"
+
+
+def _classify_keyed_fit_verdict(ease_cm: float, slot: str, category: str = "") -> Tuple[str, str]:
     """Map net ease (cm) to (FitVerdict, concise drape cue) matching fit_engine.py thresholds."""
     if slot == "bottom":
+        if _is_skirt_category(category):
+            if ease_cm < 0.5:
+                return "Fitted", "snug fitted waistband with smooth skirt fall and clean even skirt hem"
+            if ease_cm < 3.5:
+                return "Fitted", "close fitted waist with clean natural skirt drape"
+            if ease_cm < 7.0:
+                return "Tailored", "tailored waist with natural skirt sweep and even hem"
+            if ease_cm < 12.0:
+                return "Relaxed", "relaxed skirt drape with gentle volume"
+            return "Oversized", "full flowing skirt drape"
         if ease_cm < 0.5:
             return "Fitted", "snug fitted cut through waist and thighs with clean straight leg, not baggy"
         if ease_cm < 3.5:
@@ -802,28 +846,38 @@ def derive_keyed_fit_deltas(
             )
             cumulative_chest_loft += 0.3
         elif slot == "bottom":
+            category = _resolve_layer_category(layer)
             g_waist = g_specs.get("waist_cm", 81.3)
             g_inseam = g_specs.get("inseam_cm", 76.2)
             waist_ease = round(g_waist - body_waist_cm, 1)
-            verdict, drape_cue = _classify_keyed_fit_verdict(waist_ease, slot)
-            directive = (
-                f"waist {g_waist:.0f}cm vs {body_waist_cm:.0f}cm ({waist_ease:+.1f}cm ease), "
-                f"waistband at natural waist (~{waist_pct}%), slim-straight thigh with zero bagging, "
-                f"single-break hem on shoes at ankle (~{ankle_pct}%) with no stacking"
-            )
-            results.append(
-                {
-                    "garment_id": gid,
-                    "slot": slot,
-                    "size": size,
-                    "verdict": verdict,
-                    "primary_ease_cm": waist_ease,
-                    "fit_directive": directive,
-                    "landmark_pcts": landmark_pcts,
-                    "body_measurements_cm": body_meas,
-                    "garment_measurements_cm": g_specs,
-                }
-            )
+            verdict, drape_cue = _classify_keyed_fit_verdict(waist_ease, slot, category=category)
+            if _is_skirt_category(category):
+                skirt_desc = _skirt_length_descriptor(category)
+                directive = (
+                    f"waist {g_waist:.0f}cm vs {body_waist_cm:.0f}cm ({waist_ease:+.1f}cm ease), "
+                    f"waistband at natural waist (~{waist_pct}%), natural {skirt_desc} drape "
+                    "with a clean even skirt hem (no pant-cuff break or trouser stacking)"
+                )
+            else:
+                directive = (
+                    f"waist {g_waist:.0f}cm vs {body_waist_cm:.0f}cm ({waist_ease:+.1f}cm ease), "
+                    f"waistband at natural waist (~{waist_pct}%), slim-straight thigh with zero bagging, "
+                    f"single-break hem on shoes at ankle (~{ankle_pct}%) with no stacking"
+                )
+            delta_row: Dict[str, Any] = {
+                "garment_id": gid,
+                "slot": slot,
+                "size": size,
+                "verdict": verdict,
+                "primary_ease_cm": waist_ease,
+                "fit_directive": directive,
+                "landmark_pcts": landmark_pcts,
+                "body_measurements_cm": body_meas,
+                "garment_measurements_cm": g_specs,
+            }
+            if category:
+                delta_row["category"] = category
+            results.append(delta_row)
         else:
             g_shoulder = g_specs.get("shoulder_cm", 46.0)
             g_chest = g_specs.get("chest_cm", 102.0)
@@ -909,7 +963,15 @@ def build_spatial_drape_prompt(
                 "providing a smooth close silhouette and clean neckline/straps under sheer tops with no bulk."
             )
         elif slot == "bottom":
-            parts.append(f"Wearing jeans/bottom from Picture {idx} size {size}{fit_clause}.")
+            category = _resolve_layer_category(layer) or str(finfo.get("category") or "").strip().lower()
+            if _is_skirt_category(category):
+                skirt_desc = _skirt_length_descriptor(category)
+                parts.append(
+                    f"Wearing {skirt_desc} from Picture {idx} size {size}{fit_clause}, "
+                    "draping naturally from waist to a clean even skirt hem (no trouser legs or ankle cuffs)."
+                )
+            else:
+                parts.append(f"Wearing jeans/bottom from Picture {idx} size {size}{fit_clause}.")
         elif slot == "inner_top":
             tuck_txt = (
                 "tucked into waistband"
@@ -932,6 +994,21 @@ def build_spatial_drape_prompt(
     has_inner_top = "inner_top" in present_slots
     has_one_piece = "one_piece" in present_slots
     has_bottom = "bottom" in present_slots
+    bottom_layers = [l for l in layers if str(l.get("slot", "")) == "bottom"]
+    has_skirt_bottom = any(
+        _is_skirt_category(
+            _resolve_layer_category(l)
+            or str(fit_by_id.get(str(l.get("garment_id", "")), {}).get("category") or "")
+        )
+        for l in bottom_layers
+    )
+    has_non_skirt_bottom = any(
+        not _is_skirt_category(
+            _resolve_layer_category(l)
+            or str(fit_by_id.get(str(l.get("garment_id", "")), {}).get("category") or "")
+        )
+        for l in bottom_layers
+    )
     has_shoes = "shoes" in present_slots
     has_legwear = "legwear" in present_slots
     has_base_layer = "base_layer" in present_slots
@@ -969,7 +1046,12 @@ def build_spatial_drape_prompt(
             )
             repeat_clauses.append("smooth base layer")
 
-        if has_bottom:
+        if has_skirt_bottom:
+            anchor_clauses.append(
+                f"skirt waistband at natural waist (~{waist_p}%) with natural drape and clean even skirt hem (no trouser cuffs)"
+            )
+            repeat_clauses.extend([f"waist ~{waist_p}%", "even skirt hem"])
+        if has_non_skirt_bottom:
             anchor_clauses.append(
                 f"jeans at natural waist (~{waist_p}%) with zero thigh bagging and single-break ankle hems (~{ankle_p}%, no stacking)"
             )
@@ -1008,7 +1090,9 @@ def build_spatial_drape_prompt(
             fallback_clauses.append("tee hem at hip bone")
         if has_base_layer:
             fallback_clauses.append("smooth base layer silhouette and neckline under sheer tops")
-        if has_bottom:
+        if has_skirt_bottom:
+            fallback_clauses.append("clean even skirt hem and natural skirt drape")
+        if has_non_skirt_bottom:
             fallback_clauses.append("zero thigh bagging")
         if has_legwear:
             fallback_clauses.append("skin-tight legwear with no fabric drape")

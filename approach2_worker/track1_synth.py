@@ -88,12 +88,21 @@ def build_retry_amendment(
         if not ip5_res.width_ok and has_upper:
             fit_fixes.append("tailor chest/waist close (<2cm gap, zero boxy width)")
         if not ip5_res.pant_hem_ok and has_bottom:
-            fit_fixes.append("slim-straight jeans, single-break ankle hem")
+            bottom_layers = [l for l in (stage_layers or []) if str(l.get("slot", "")) == "bottom"]
+            is_skirt_only = bool(bottom_layers) and all(
+                _is_skirt_category(_resolve_layer_category(l)) for l in bottom_layers
+            )
+            if is_skirt_only:
+                fit_fixes.append("clean even skirt hem at natural skirt length")
+            else:
+                fit_fixes.append("slim-straight jeans, single-break ankle hem")
         if fit_fixes:
             amend_parts.append("FIX FIT: " + ", ".join(fit_fixes) + ".")
 
     return " ".join(amend_parts)
 from .metric_fit_guide import (
+    _is_skirt_category,
+    _resolve_layer_category,
     build_spatial_drape_prompt,
     derive_keyed_fit_deltas,
     landmarks_from_keypoints,
@@ -924,7 +933,10 @@ class _BaseTrack1Engine:
                     elif sl == "base_layer":
                         wear_items.append(f"the fitted base layer from Picture {p_idx}")
                     elif sl == "bottom":
-                        wear_items.append(f"the jeans from Picture {p_idx}")
+                        if _is_skirt_category(_resolve_layer_category(lyr)):
+                            wear_items.append(f"the skirt from Picture {p_idx}")
+                        else:
+                            wear_items.append(f"the jeans from Picture {p_idx}")
                     elif sl == "inner_top":
                         wear_items.append(f"the graphic t-shirt from Picture {p_idx} worn untucked")
                     elif sl == "outerwear":

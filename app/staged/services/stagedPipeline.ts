@@ -524,6 +524,7 @@ export async function runOutfitRenderStage(
         slot: g.slot,
         z_index: SLOT_Z_INDEX[g.slot] ?? 20,
         size: g.size,
+        ...(g.category ? { category: g.category } : {}),
         image_uri: g.cutoutUri,
         garment_photo_type: photoType,
         garment_source_image_uri: g.originalImageUri || g.cutoutUri,

@@ -34,6 +34,8 @@ export interface DigitizedGarment {
   name: string;
   slot: UiGarmentSlot;
   size: string;
+  /** Optional garment category hint (e.g. 'skirt', 'midi_skirt', 'jeans', 'shorts'). */
+  category?: string;
   source: GarmentPhotoSource;
   /** Resolved photo type returned by `garment_digitize` (falls back to `source`). */
   garmentPhotoType?: GarmentPhotoSource;
