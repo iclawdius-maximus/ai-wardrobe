@@ -100,14 +100,18 @@ export function computeOfflineFitPreview(
   for (const layer of sorted) {
     const g = layer.garment;
     const specs = g?.specsCm;
-    const isTorso = layer.slot !== 'bottom' && layer.slot !== 'shoes' && layer.slot !== 'legwear';
+    const isTorso =
+      layer.slot !== 'bottom' &&
+      layer.slot !== 'shoes' &&
+      layer.slot !== 'legwear' &&
+      layer.slot !== 'accessories';
     const loftUnder = isTorso ? cumulativeTorsoLoftCm : 0;
     const deltas: Record<string, number> = {};
     const notes: string[] = [];
     let primaryEase: number | null = null;
 
-    if (layer.slot === 'shoes') {
-      // Footwear sizing is evaluated by shoe size, not chest/waist circumference.
+    if (layer.slot === 'shoes' || layer.slot === 'accessories') {
+      // Footwear & accessories are not evaluated by chest/waist circumference.
     } else if (layer.slot === 'bottom' || layer.slot === 'legwear') {
       if (specs?.waistCm != null) {
         primaryEase = Number((specs.waistCm - waistCm).toFixed(1));
@@ -432,6 +436,19 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
             garment: l.garment,
           };
         }),
+        ...(outfitSpec.accessories && outfitSpec.accessories.length > 0
+          ? {
+              accessories: outfitSpec.accessories.map((a) => ({
+                garment_id: a.garment_id,
+                slot: 'accessories' as const,
+                z_index: a.z_index ?? 40,
+                size: a.size || 'OS',
+                ...(a.garment?.imageUri ? { image_uri: a.garment.imageUri } : {}),
+                ...(a.garment?.category ? { category: a.garment.category } : {}),
+                garment: a.garment,
+              })),
+            }
+          : {}),
         body_measurements_cm: avatar.measurements,
       }),
     });
@@ -574,6 +591,7 @@ const VALID_SLOTS = new Set<GarmentSlot>([
   'mid_layer',
   'outerwear',
   'one_piece',
+  'accessories',
 ]);
 
 export function parseAvatarLayersPayload(data: unknown): AvatarLayerAsset[] {

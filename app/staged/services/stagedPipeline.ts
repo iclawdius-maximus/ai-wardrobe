@@ -24,6 +24,7 @@ import {
   type AvatarProfile,
   type DigitizedGarment,
   type GarmentPhotoSource,
+  type SavedOutfitAccessory,
   type UiGarmentSlot,
 } from '../types';
 
@@ -66,6 +67,8 @@ class NonRetryableStageError extends Error {
 export interface StageJobCallbacks {
   onProgress?: (stageLabel: string, elapsedSec: number) => void;
   signal?: AbortSignal;
+  /** Optional P4 accessories applied in a single combined post-pass (not individual layers). */
+  accessories?: SavedOutfitAccessory[];
 }
 
 interface EngineJobStatus {
@@ -531,6 +534,18 @@ export async function runOutfitRenderStage(
       };
     });
 
+    const accessoriesPayload = (callbacks.accessories ?? [])
+      .filter((a) => Boolean(a?.garmentId))
+      .map((a) => ({
+        garment_id: a.garmentId,
+        slot: 'accessories' as const,
+        z_index: SLOT_Z_INDEX.accessories,
+        size: 'OS',
+        ...(a.name ? { name: a.name } : {}),
+        ...(a.category ? { category: a.category } : {}),
+        ...(a.imageUri ? { image_uri: a.imageUri } : {}),
+      }));
+
     // 1. Try Fly Engine /v2/outfits + /render for instant cache hit
     let jobId: string | null = null;
     try {
@@ -542,6 +557,7 @@ export async function runOutfitRenderStage(
           avatar_id: avatar.avatarId,
           styling,
           layers: layersPayload,
+          ...(accessoriesPayload.length > 0 ? { accessories: accessoriesPayload } : {}),
           body_measurements_cm: avatar.measurementsCm ?? {},
         }),
         signal: callbacks.signal,
@@ -594,6 +610,7 @@ export async function runOutfitRenderStage(
         px_per_cm: avatar.pxPerCm || 4.8,
         seed: 43,
         layers: layersPayload,
+        ...(accessoriesPayload.length > 0 ? { accessories: accessoriesPayload } : {}),
       };
 
       jobId = await enqueueJob('outfit_render', workerPayload, outfitId);

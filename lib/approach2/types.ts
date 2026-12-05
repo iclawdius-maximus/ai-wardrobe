@@ -46,7 +46,8 @@ export type GarmentSlot =
   | 'inner_top'
   | 'mid_layer'
   | 'outerwear'
-  | 'one_piece';
+  | 'one_piece'
+  | 'accessories';
 
 export type FabricStretchClass = 'rigid' | 'low' | 'medium' | 'high';
 
@@ -109,6 +110,8 @@ export interface OutfitSpec {
   outfit_id: string;
   avatar_id: string;
   layers: OutfitLayerSpec[];
+  /** Optional P4 accessories applied via a single combined Qwen post-pass (not individual layers). */
+  accessories?: OutfitLayerSpec[];
   styling: OutfitStylingFlags;
   cache_key: string;
 }

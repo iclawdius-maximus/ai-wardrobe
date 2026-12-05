@@ -47,11 +47,21 @@ export interface DigitizedGarment {
   createdAt: string;
 }
 
+export interface SavedOutfitAccessory {
+  garmentId: string;
+  slot: 'accessories';
+  name?: string;
+  category?: string;
+  imageUri?: string;
+}
+
 export interface SavedOutfit {
   outfitId: string;
   avatarUri: string;
   renderUri: string;
   layerIds: string[];
+  /** Optional P4 accessories applied via the single combined post-pass (not S3 garment chips). */
+  accessories?: SavedOutfitAccessory[];
   engineUsed?: string;
   createdAt: string;
 }
@@ -89,4 +99,5 @@ export const SLOT_Z_INDEX: Record<GarmentSlot, number> = {
   mid_layer: 25,
   outerwear: 30,
   one_piece: 20,
+  accessories: 40,
 };
