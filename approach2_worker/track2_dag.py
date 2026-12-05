@@ -1108,6 +1108,157 @@ class Track2OcclusionDAG:
             if cache_key:
                 entry["cache_key"] = cache_key
             layer_assets.append(entry)
+
+        def _store_layer_asset_for_skipped_pass(
+            *,
+            garment_id: str,
+            slot: str,
+            pass_index: int,
+            z_idx: int,
+            rgb_frame: np.ndarray,
+            pass_mask: Optional[np.ndarray],
+            rendered_over: List[str],
+        ) -> None:
+            """v49 fix (J 2026-12-04): extract per-garment layer assets for passes
+            skipped via the prefix cache. Previously the skip path returned before
+            _store_completed_pass_layer_asset, so garments whose passes only ever
+            executed inside cached prefixes (bottom/outerwear rendered pre-v44, or
+            under warm prefixes) never got draped RGBA assets and Mirror fell back
+            to raw cutout paste for exactly those slots."""
+            if layer_asset_store is None or pass_mask is None:
+                return
+            avatar_hash = compute_avatar_hash(eff_avatar_id)
+            ctx_hash = compute_context_hash(rendered_over)
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            # --- plain variant (idempotent) ---
+            plain_key = compute_layer_asset_cache_key(
+                avatar_id=eff_avatar_id,
+                garment_id=garment_id,
+                z_index=z_idx,
+            )
+            plain_existing_uri = ""
+            if layer_asset_lookup is not None:
+                try:
+                    existing = layer_asset_lookup(plain_key, LAYER_ASSET_ENGINE)
+                    plain_existing_uri = (
+                        str(existing.get("render_uri") or "").strip()
+                        if isinstance(existing, dict)
+                        else ""
+                    )
+                except Exception as lookup_exc:
+                    print(f"[track2] WARN layer asset lookup failed ({garment_id}): {lookup_exc}")
+            if plain_existing_uri:
+                _record_layer_asset(
+                    garment_id, slot, z_idx, plain_existing_uri,
+                    variant="plain", rendered_over=[], cache_key=plain_key,
+                )
+            else:
+                plain_rgba = extract_layer_asset_rgba(rgb_frame, pass_mask)
+                if plain_rgba is not None:
+                    plain_meta: Dict[str, Any] = {
+                        "asset_kind": "layer",
+                        "variant": "plain",
+                        "avatar_hash": avatar_hash,
+                        "avatar_id": eff_avatar_id,
+                        "garment_id": garment_id,
+                        "slot": slot,
+                        "z_index": z_idx,
+                        "rendered_over": [],
+                        "source_combo_key": eff_source_combo_key,
+                        "created_at": now_iso,
+                        "extracted_via": "prefix_cache_skip",
+                    }
+                    try:
+                        plain_uri = layer_asset_store(
+                            z_idx, slot, garment_id, plain_key, LAYER_ASSET_ENGINE,
+                            plain_rgba, plain_meta,
+                        )
+                        layer_assets_written.append({
+                            "cache_key": plain_key,
+                            "garment_id": garment_id,
+                            "slot": slot,
+                            "z_index": z_idx,
+                            "variant": "plain",
+                            "rendered_over": [],
+                            "uri": plain_uri,
+                        })
+                        _record_layer_asset(
+                            garment_id, slot, z_idx, plain_uri,
+                            variant="plain", rendered_over=[], cache_key=plain_key,
+                        )
+                        print(
+                            f"[track2] LAYER ASSET WRITTEN (prefix-skip) variant=plain "
+                            f"garment={garment_id} z={z_idx} key={plain_key[:12]}"
+                        )
+                    except Exception as store_exc:
+                        print(f"[track2] WARN plain layer asset store failed ({garment_id}): {store_exc}")
+
+            # --- context variant (idempotent) ---
+            ctx_key = compute_layer_context_cache_key(
+                avatar_hash=avatar_hash,
+                garment_id=garment_id,
+                z_index=z_idx,
+                context_garment_ids=rendered_over,
+            )
+            ctx_existing_uri = ""
+            if layer_asset_lookup is not None:
+                try:
+                    existing_ctx = layer_asset_lookup(ctx_key, LAYER_ASSET_ENGINE)
+                    ctx_existing_uri = (
+                        str(existing_ctx.get("render_uri") or "").strip()
+                        if isinstance(existing_ctx, dict)
+                        else ""
+                    )
+                except Exception as lookup_exc:
+                    print(f"[track2] WARN context layer asset lookup failed ({garment_id}): {lookup_exc}")
+            if ctx_existing_uri:
+                _record_layer_asset(
+                    garment_id, slot, z_idx, ctx_existing_uri,
+                    variant="context", rendered_over=rendered_over, cache_key=ctx_key,
+                )
+            else:
+                ctx_rgba = extract_context_layer_asset_rgba(rgb_frame, pass_mask)
+                if ctx_rgba is not None:
+                    ctx_meta: Dict[str, Any] = {
+                        "asset_kind": "layer",
+                        "variant": "context",
+                        "avatar_hash": avatar_hash,
+                        "avatar_id": eff_avatar_id,
+                        "garment_id": garment_id,
+                        "slot": slot,
+                        "z_index": z_idx,
+                        "rendered_over": rendered_over,
+                        "context_hash": ctx_hash,
+                        "source_combo_key": eff_source_combo_key,
+                        "created_at": now_iso,
+                        "extracted_via": "prefix_cache_skip",
+                    }
+                    try:
+                        ctx_uri = layer_asset_store(
+                            z_idx, slot, garment_id, ctx_key, LAYER_ASSET_ENGINE,
+                            ctx_rgba, ctx_meta,
+                        )
+                        layer_assets_written.append({
+                            "cache_key": ctx_key,
+                            "garment_id": garment_id,
+                            "slot": slot,
+                            "z_index": z_idx,
+                            "variant": "context",
+                            "rendered_over": rendered_over,
+                            "uri": ctx_uri,
+                        })
+                        _record_layer_asset(
+                            garment_id, slot, z_idx, ctx_uri,
+                            variant="context", rendered_over=rendered_over, cache_key=ctx_key,
+                        )
+                        print(
+                            f"[track2] CONTEXT LAYER ASSET WRITTEN (prefix-skip) garment={garment_id} "
+                            f"rendered_over={rendered_over} key={ctx_key[:12]}"
+                        )
+                    except Exception as store_exc:
+                        print(f"[track2] WARN context layer asset store failed ({garment_id}): {store_exc}")
+
         eff_source_combo_key = str(source_combo_key or "").strip() or (
             compute_outfit_cache_key(
                 avatar_id=eff_avatar_id,
@@ -1176,13 +1327,36 @@ class Track2OcclusionDAG:
                 loaded_garm_clamped, _ = _clamp_garment_mask_to_avatar(
                     loaded_perc.garment_mask, ref_perc.foreground_matte, radius_px=45
                 )
-                for sp in prefix_passes:
+                for idx_sp, sp in enumerate(prefix_passes):
                     rebuilt_mask = _extract_slot_garment_mask(
                         loaded_perc,
                         sp.slot,
                         loaded_garm_clamped,
                     )
                     _record_carried_mask(sp.slot, rebuilt_mask, sp.pass_index)
+                    # v49 fix: layer assets for prefix-skipped passes (see helper docstring)
+                    sp_layer_info = _layer_dict_for_pass(sp)
+                    sp_rendered_over = normalize_rendered_over(
+                        p.garment_id
+                        for idx_p, p in enumerate(prefix_passes)
+                        if p.garment_id != sp.garment_id
+                        and (
+                            int(_layer_dict_for_pass(p)["z_index"]) < int(sp_layer_info["z_index"])
+                            or (
+                                int(_layer_dict_for_pass(p)["z_index"]) == int(sp_layer_info["z_index"])
+                                and idx_p < idx_sp
+                            )
+                        )
+                    )
+                    _store_layer_asset_for_skipped_pass(
+                        garment_id=sp.garment_id,
+                        slot=sp.slot,
+                        pass_index=sp.pass_index,
+                        z_idx=int(sp_layer_info["z_index"]),
+                        rgb_frame=current_rgb,
+                        pass_mask=rebuilt_mask,
+                        rendered_over=sp_rendered_over,
+                    )
                     pass_telemetry.append(
                         {
                             "pass_index": sp.pass_index,
