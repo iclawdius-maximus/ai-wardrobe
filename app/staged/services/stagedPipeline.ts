@@ -67,7 +67,7 @@ export const STAGE_JOB_TIMEOUT_MS = {
 export const RENDER_JOB_TIMEOUT_MS = STAGE_JOB_TIMEOUT_MS.render;
 export const MAX_TRANSIENT_RETRIES = 1;
 
-class NonRetryableStageError extends Error {
+export class NonRetryableStageError extends Error {
   readonly nonRetryable = true;
   constructor(message: string) {
     super(message);
@@ -240,7 +240,10 @@ async function pollEngineOrSupabaseJob(
         continue;
       }
     } catch (err) {
-      if (err instanceof Error && (err.name === 'AbortError' || err.message === 'CANCELLED')) {
+      if (
+        err instanceof Error &&
+        (err.message === 'CANCELLED' || (err.name === 'AbortError' && callbacks.signal?.aborted))
+      ) {
         throw new Error('CANCELLED');
       }
       // Fall through to Supabase job poll
@@ -543,7 +546,13 @@ async function runWithSilentRetry<T>(
       }
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error('STAGE_FAILED');
+  if (
+    lastErr instanceof Error ||
+    (typeof DOMException !== 'undefined' && lastErr instanceof DOMException)
+  ) {
+    throw lastErr;
+  }
+  throw new Error('STAGE_FAILED');
 }
 
 /**
@@ -607,7 +616,10 @@ export async function runAvatarBuildStage(
     } catch (err) {
       if (err instanceof DOMException && err.name === 'TimeoutError') {
         console.warn('[staged] engine POST timed out after', ENGINE_POST_TIMEOUT_MS, 'ms — falling back to direct Supabase enqueue');
-      } else if (err instanceof Error && (err.name === 'AbortError' || err.message === 'CANCELLED')) {
+      } else if (
+        err instanceof Error &&
+        (err.message === 'CANCELLED' || (err.name === 'AbortError' && callbacks.signal?.aborted))
+      ) {
         throw new Error('CANCELLED');
       }
       // Non-timeout errors still fall through to the direct enqueue fallback (logged for surfacing)
@@ -752,7 +764,10 @@ export async function runGarmentDigitizeStage(
       }
     } catch (err) {
       if (err instanceof NonRetryableStageError) throw err;
-      if (err instanceof Error && (err.name === 'AbortError' || err.message === 'CANCELLED')) {
+      if (
+        err instanceof Error &&
+        (err.message === 'CANCELLED' || (err.name === 'AbortError' && callbacks.signal?.aborted))
+      ) {
         throw new Error('CANCELLED');
       }
       // Transient 5xx/network failure falls through to Supabase direct enqueue fallback

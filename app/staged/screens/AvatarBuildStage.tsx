@@ -13,6 +13,11 @@ import {
   DEFAULT_AVATAR_STAGE_ESTIMATES,
   avatarStageToTickerIndex,
 } from '../utils/jobStages';
+import {
+  AVATAR_COACH_TITLE,
+  resolveStageErrorPresentation,
+  type StageErrorPresentation,
+} from '../utils/stageErrors';
 
 interface AvatarBuildStageProps {
   isActive: boolean;
@@ -39,8 +44,9 @@ export function AvatarBuildStage({
 }: AvatarBuildStageProps) {
   const { subjectId, bodyDraft, avatar, graduated, setAvatar, setBodyDraft } = useWardrobe();
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [stageError, setStageError] = useState<StageErrorPresentation | null>(null);
   const [running, setRunning] = useState(false);
+  const [retrySeed, setRetrySeed] = useState(0);
   const [jobProgress, setJobProgress] = useState<LiveJobProgress>({
     jobId: '',
     status: 'pending',
@@ -59,13 +65,14 @@ export function AvatarBuildStage({
     if (!isActive || !bodyDraft?.localUri) return;
     // Skip re-running if we already built an avatar for this exact capture
     if (avatar && avatar.localFrontUri === bodyDraft.localUri) return;
-    if (startedUriRef.current === bodyDraft.localUri) return;
+    const runKey = `${bodyDraft.localUri}|${retrySeed}`;
+    if (startedUriRef.current === runKey) return;
 
-    startedUriRef.current = bodyDraft.localUri;
+    startedUriRef.current = runKey;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setRunning(true);
-    setErrorMsg(null);
+    setStageError(null);
     setElapsedSec(0);
     setJobProgress({
       jobId: '',
@@ -104,14 +111,16 @@ export function AvatarBuildStage({
         setRunning(false);
       })
       .catch((err: unknown) => {
-        if (ctrl.signal.aborted || (err instanceof Error && err.message === 'CANCELLED')) {
+        if (ctrl.signal.aborted) {
+          return;
+        }
+        const resolved = resolveStageErrorPresentation('avatar', err);
+        if (!resolved) {
           return;
         }
         startedUriRef.current = null;
         setRunning(false);
-        setErrorMsg(
-          "Let's try that again — we weren't able to see your full body clearly. Step back so head and shoes fit in frame.",
-        );
+        setStageError(resolved);
       })
       .finally(() => {
         clearInterval(clock);
@@ -121,14 +130,22 @@ export function AvatarBuildStage({
       clearInterval(clock);
       ctrl.abort();
     };
-  }, [isActive, bodyDraft?.localUri, avatar, subjectId, setAvatar]);
+  }, [isActive, bodyDraft?.localUri, avatar, subjectId, setAvatar, retrySeed]);
 
   const handleCancel = () => {
     abortRef.current?.abort();
     startedUriRef.current = null;
     setRunning(false);
+    setStageError(null);
     setBodyDraft(null);
     onCancelToCapture();
+  };
+
+  const handleRetry = () => {
+    abortRef.current?.abort();
+    startedUriRef.current = null;
+    setStageError(null);
+    setRetrySeed((n) => n + 1);
   };
 
   // Success gate shown to user (Plan v1 contract table row 1):
@@ -136,7 +153,7 @@ export function AvatarBuildStage({
   const readyProfile =
     avatar && (!bodyDraft || avatar.localFrontUri === bodyDraft.localUri) ? avatar : null;
 
-  if (!running && !errorMsg && readyProfile) {
+  if (!running && !stageError && readyProfile) {
     return (
       <View style={[styles.confirmRoot, graduated && styles.confirmRootPostGrad]}>
         <View style={styles.headerCenter}>
@@ -193,7 +210,7 @@ export function AvatarBuildStage({
     <ProcessingStage
       stepChip={graduated ? 'Updating body profile' : 'Step 2 of 5 · Body profile'}
       title="Building your body profile"
-      errorTitle="Could not calibrate body"
+      errorTitle={stageError?.title ?? AVATAR_COACH_TITLE}
       etaLabel="Usually under 2 minutes"
       etaSubLabel={!avatar ? 'First run may take up to 7 minutes' : undefined}
       tickerSteps={AVATAR_TICKER}
@@ -210,11 +227,14 @@ export function AvatarBuildStage({
       jobId={jobProgress.jobId || null}
       previewImageUri={bodyDraft?.localUri ?? null}
       previewOverlayLabel={bodyDraft?.localUri ? 'Building studio twin…' : null}
-      errorMessage={errorMsg}
+      errorMessage={stageError?.body ?? null}
+      preferRetry={stageError?.preferRetry ?? false}
+      retryLabel="Try again"
       retakeLabel="Retake photo"
       isOnboarding={!graduated}
       onCancel={handleCancel}
       onRetake={handleCancel}
+      onRetry={handleRetry}
     />
   );
 }

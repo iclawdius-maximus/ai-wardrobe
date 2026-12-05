@@ -14,6 +14,10 @@ import { runOutfitRenderStage } from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
 import { RADIUS, SPACING, STUDIO } from '../theme';
 import { SLOT_DISPLAY_LABEL, type DigitizedGarment } from '../types';
+import {
+  resolveStageErrorPresentation,
+  type StageErrorPresentation,
+} from '../utils/stageErrors';
 
 interface RevealStageProps {
   isActive: boolean;
@@ -53,7 +57,7 @@ export function RevealStage({
   } = useWardrobe();
 
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [stageError, setStageError] = useState<StageErrorPresentation | null>(null);
   const [engineUsed, setEngineUsed] = useState<string | undefined>(undefined);
   const [retrySeed, setRetrySeed] = useState(0);
 
@@ -78,7 +82,7 @@ export function RevealStage({
     startedKeyRef.current = requestKey;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    setErrorMsg(null);
+    setStageError(null);
     setElapsedSec(0);
 
     const clock = setInterval(() => {
@@ -95,13 +99,17 @@ export function RevealStage({
         setActiveRender(res.outfitId, res.renderUri);
       })
       .catch((err: unknown) => {
-        if (ctrl.signal.aborted || (err instanceof Error && err.message === 'CANCELLED')) {
+        if (ctrl.signal.aborted) {
+          return;
+        }
+        const resolved = resolveStageErrorPresentation('reveal', err, {
+          defaultTitle: graduated ? 'Could not finish render' : 'Styling interrupted',
+        });
+        if (!resolved) {
           return;
         }
         startedKeyRef.current = null;
-        setErrorMsg(
-          "Let's try that again — styling took a little longer than expected.",
-        );
+        setStageError(resolved);
       })
       .finally(() => {
         clearInterval(clock);
@@ -111,7 +119,7 @@ export function RevealStage({
       clearInterval(clock);
       ctrl.abort();
     };
-  }, [isActive, avatar, activeLayers, requestKey, activeRenderUri, setActiveRender]);
+  }, [isActive, avatar, activeLayers, requestKey, activeRenderUri, setActiveRender, graduated]);
 
   const handleCancel = () => {
     abortRef.current?.abort();
@@ -124,8 +132,9 @@ export function RevealStage({
   };
 
   const handleRetry = () => {
+    abortRef.current?.abort();
     startedKeyRef.current = null;
-    setErrorMsg(null);
+    setStageError(null);
     setRetrySeed((n) => n + 1);
   };
 
@@ -180,19 +189,22 @@ export function RevealStage({
       <ProcessingStage
         stepChip={graduated ? postGradChip : 'Step 5 of 5 · The Reveal'}
         title="Dressing your studio twin"
-        errorTitle={graduated ? 'Could not finish render' : 'Styling interrupted'}
+        errorTitle={
+          stageError?.title ?? (graduated ? 'Could not finish render' : 'Styling interrupted')
+        }
         etaLabel="About 3–4 minutes"
         etaSubLabel={layeringSub}
         tickerSteps={REVEAL_TICKER}
         visualKind="outfit"
         elapsedSec={elapsedSec}
-        errorMessage={errorMsg}
-        retakeLabel="Try again"
+        errorMessage={stageError?.body ?? null}
+        preferRetry={stageError?.preferRetry ?? true}
+        retryLabel="Try again"
         backLabel={graduated && onBackToCloset ? '‹ Closet' : undefined}
         onBack={graduated && onBackToCloset ? handleCancel : undefined}
         isOnboarding={!graduated}
         onCancel={handleCancel}
-        onRetake={handleRetry}
+        onRetry={handleRetry}
       />
     );
   }

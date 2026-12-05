@@ -12,6 +12,11 @@ import {
   DIGITIZE_STAGE_ORDER,
   digitizeStageToTickerIndex,
 } from '../utils/jobStages';
+import {
+  DIGITIZE_COACH_TITLE,
+  resolveStageErrorPresentation,
+  type StageErrorPresentation,
+} from '../utils/stageErrors';
 
 interface DigitizeStageProps {
   isActive: boolean;
@@ -50,7 +55,8 @@ export function DigitizeStage({
     returnToCloset,
   } = useWardrobe();
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [stageError, setStageError] = useState<StageErrorPresentation | null>(null);
+  const [retrySeed, setRetrySeed] = useState(0);
   const [jobProgress, setJobProgress] = useState<LiveJobProgress>({
     jobId: '',
     status: 'pending',
@@ -69,14 +75,14 @@ export function DigitizeStage({
 
   useEffect(() => {
     if (!isActive || !garmentDraft?.localUri) return;
-    const draftKey = `${garmentDraft.localUri}|${garmentDraft.slot}|${garmentDraft.size}`;
+    const draftKey = `${garmentDraft.localUri}|${garmentDraft.slot}|${garmentDraft.size}|${retrySeed}`;
     if (startedKeyRef.current === draftKey) return;
 
     startedKeyRef.current = draftKey;
     leftEarlyRef.current = false;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    setErrorMsg(null);
+    setStageError(null);
     setElapsedSec(0);
     setJobProgress({
       jobId: '',
@@ -119,17 +125,15 @@ export function DigitizeStage({
         onDigitized();
       })
       .catch((err: unknown) => {
-        if (
-          ctrl.signal.aborted ||
-          leftEarlyRef.current ||
-          (err instanceof Error && err.message === 'CANCELLED')
-        ) {
+        if (ctrl.signal.aborted || leftEarlyRef.current) {
+          return;
+        }
+        const resolved = resolveStageErrorPresentation('digitize', err);
+        if (!resolved) {
           return;
         }
         startedKeyRef.current = null;
-        setErrorMsg(
-          "Let's try that again — lay the garment flat on a plain surface with even light.",
-        );
+        setStageError(resolved);
       })
       .finally(() => {
         clearInterval(clock);
@@ -139,17 +143,25 @@ export function DigitizeStage({
       clearInterval(clock);
       ctrl.abort();
     };
-  }, [isActive, garmentDraft, subjectId, addDigitizedGarment, setGarmentDraft, onDigitized]);
+  }, [isActive, garmentDraft, subjectId, addDigitizedGarment, setGarmentDraft, onDigitized, retrySeed]);
 
   const handleCancelOrRetake = () => {
     abortRef.current?.abort();
     startedKeyRef.current = null;
+    setStageError(null);
     setGarmentDraft(null);
     onCancelToSnap();
   };
 
+  const handleRetry = () => {
+    abortRef.current?.abort();
+    startedKeyRef.current = null;
+    setStageError(null);
+    setRetrySeed((n) => n + 1);
+  };
+
   const hasProgressiveReveal = Boolean(
-    !errorMsg &&
+    !stageError &&
       jobProgress.cutoutUri &&
       (jobProgress.stage === 'usable' ||
         jobProgress.stage === 'enrich' ||
@@ -195,7 +207,7 @@ export function DigitizeStage({
     <ProcessingStage
       stepChip={graduated ? 'Adding to closet' : 'Step 4 of 5 · Adding to closet'}
       title={hasProgressiveReveal ? 'Enhancing your garment' : 'Adding to your closet'}
-      errorTitle="Could not isolate garment"
+      errorTitle={stageError?.title ?? DIGITIZE_COACH_TITLE}
       etaLabel="Usually under 2 minutes"
       tickerSteps={DIGITIZE_TICKER}
       visualKind="garment"
@@ -218,11 +230,14 @@ export function DigitizeStage({
       secondaryActionLabel={hasProgressiveReveal ? 'Go to Closet' : undefined}
       secondaryActionTestID={hasProgressiveReveal ? 'digitize-leave-to-closet-btn' : undefined}
       onSecondaryAction={hasProgressiveReveal ? handleLeaveToCloset : undefined}
-      errorMessage={errorMsg}
+      errorMessage={stageError?.body ?? null}
+      preferRetry={stageError?.preferRetry ?? false}
+      retryLabel="Try again"
       retakeLabel="Retake garment photo"
       isOnboarding={!graduated}
       onCancel={handleCancelOrRetake}
       onRetake={handleCancelOrRetake}
+      onRetry={handleRetry}
     />
   );
 }

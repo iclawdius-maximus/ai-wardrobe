@@ -85,6 +85,14 @@ export interface ProcessingStageProps {
   onCancel: () => void;
   /** One-tap retake action when failed. */
   onRetake?: () => void;
+  /** In-place retry action when failed (re-runs same stage without discarding captured draft). */
+  onRetry?: () => void;
+  /** Label for in-place retry CTA (defaults to "Try again"). */
+  retryLabel?: string;
+  /** TestID for in-place retry CTA (defaults to "processing-retry-btn"). */
+  retryTestID?: string;
+  /** When true and onRetry is supplied, promotes "Try again" to the primary CTA. */
+  preferRetry?: boolean;
 }
 
 function formatElapsed(sec: number): string {
@@ -135,6 +143,10 @@ export function ProcessingStage({
   isOnboarding = true,
   onCancel,
   onRetake,
+  onRetry,
+  retryLabel = 'Try again',
+  retryTestID = 'processing-retry-btn',
+  preferRetry = false,
 }: ProcessingStageProps) {
   const pulse = useRef(new Animated.Value(0.45)).current;
   const [tickIndex, setTickIndex] = useState(0);
@@ -270,7 +282,12 @@ export function ProcessingStage({
           )}
         </View>
 
-        <Text style={styles.title}>{errorMessage && errorTitle ? errorTitle : title}</Text>
+        <Text
+          testID={errorMessage ? 'processing-error-title' : undefined}
+          style={styles.title}
+        >
+          {errorMessage && errorTitle ? errorTitle : title}
+        </Text>
 
         {!errorMessage ? (
           <>
@@ -350,34 +367,87 @@ export function ProcessingStage({
               style={styles.errorCardIcon}
               contentFit="contain"
             />
-            <Text style={styles.errorText}>{errorMessage}</Text>
+            <Text testID="processing-error-message" style={styles.errorText}>
+              {errorMessage}
+            </Text>
           </View>
         )}
       </View>
 
       <View style={styles.footer}>
-        {errorMessage && onRetake ? (
-          <>
-            <TouchableOpacity
-              style={styles.primaryBtn}
-              onPress={onRetake}
-              accessibilityRole="button"
-            >
-              <Image
-                source={{ uri: ICON_RETAKE_ON_LIME }}
-                style={styles.ctaIcon}
-                contentFit="contain"
-              />
-              <Text style={styles.primaryBtnText}>{retakeLabel}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.tertiaryLink}
-              onPress={onCancel}
-              accessibilityRole="button"
-            >
-              <Text style={styles.tertiaryLinkText}>Cancel</Text>
-            </TouchableOpacity>
-          </>
+        {errorMessage && (onRetry || onRetake) ? (
+          preferRetry && onRetry ? (
+            <>
+              <TouchableOpacity
+                testID={retryTestID}
+                style={styles.primaryBtn}
+                onPress={onRetry}
+                accessibilityRole="button"
+                accessibilityLabel={retryLabel}
+              >
+                <Image
+                  source={{ uri: ICON_RETAKE_ON_LIME }}
+                  style={styles.ctaIcon}
+                  contentFit="contain"
+                />
+                <Text style={styles.primaryBtnText}>{retryLabel}</Text>
+              </TouchableOpacity>
+              {onRetake && onRetake !== onRetry ? (
+                <TouchableOpacity
+                  style={styles.tertiaryLink}
+                  onPress={onRetake}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.tertiaryLinkText}>{retakeLabel}</Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  style={styles.tertiaryLink}
+                  onPress={onCancel}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.tertiaryLinkText}>Cancel</Text>
+                </TouchableOpacity>
+              )}
+            </>
+          ) : (
+            <>
+              {onRetake ? (
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  onPress={onRetake}
+                  accessibilityRole="button"
+                >
+                  <Image
+                    source={{ uri: ICON_RETAKE_ON_LIME }}
+                    style={styles.ctaIcon}
+                    contentFit="contain"
+                  />
+                  <Text style={styles.primaryBtnText}>{retakeLabel}</Text>
+                </TouchableOpacity>
+              ) : null}
+              {onRetry ? (
+                <TouchableOpacity
+                  testID={retryTestID}
+                  style={onRetake ? styles.secondaryRetryBtn : styles.primaryBtn}
+                  onPress={onRetry}
+                  accessibilityRole="button"
+                  accessibilityLabel={retryLabel}
+                >
+                  <Text style={onRetake ? styles.secondaryRetryBtnText : styles.primaryBtnText}>
+                    {retryLabel}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                style={styles.tertiaryLink}
+                onPress={onCancel}
+                accessibilityRole="button"
+              >
+                <Text style={styles.tertiaryLinkText}>Cancel</Text>
+              </TouchableOpacity>
+            </>
+          )
         ) : (
           <>
             {secondaryActionLabel && onSecondaryAction ? (
@@ -726,6 +796,22 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: -0.2,
     color: STUDIO.ctaText,
+  },
+  secondaryRetryBtn: {
+    width: '100%',
+    height: 48,
+    borderRadius: RADIUS.md,
+    backgroundColor: STUDIO.surface,
+    borderWidth: 1,
+    borderColor: STUDIO.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryRetryBtnText: {
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    color: STUDIO.ink,
   },
   tertiaryLink: {
     paddingVertical: 6,
