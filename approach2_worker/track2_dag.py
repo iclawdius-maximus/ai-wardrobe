@@ -1550,6 +1550,7 @@ class Track2OcclusionDAG:
                 layers=[_layer_dict_for_pass(p) for p in executable_passes],
                 styling=raw_styling,
                 engine_version=engine_version,
+                pose_id=eff_pose_id,
             )
             if eff_avatar_id and executable_passes
             else ""
@@ -2129,8 +2130,17 @@ class Track2OcclusionDAG:
                     neck_band_mask=ref_perc.neck_mask,
                 )
                 lck_perc = self.perception.analyze_person(locked.composited)
+                lck_garm_for_clamp = lck_perc.garment_mask
+                if cpass.slot == "shoes":
+                    lck_shoe_slot_m = _extract_slot_garment_mask(
+                        lck_perc,
+                        "shoes",
+                        np.ones_like(lck_perc.garment_mask, dtype=np.float32),
+                        fallback_edit_mask=pass_mask.edit_mask,
+                    )
+                    lck_garm_for_clamp = np.maximum(lck_garm_for_clamp, lck_shoe_slot_m)
                 lck_garm_clamped, _ = _clamp_garment_mask_to_avatar(
-                    lck_perc.garment_mask, ref_perc.foreground_matte, radius_px=45
+                    lck_garm_for_clamp, ref_perc.foreground_matte, radius_px=45
                 )
                 applied_slot_mask = _extract_slot_garment_mask(
                     lck_perc,
@@ -2310,14 +2320,26 @@ class Track2OcclusionDAG:
 
             if not pass_ok:
                 if best_attempt is not None and not allow_track1_escalation:
-                    _, best_locked, best_raw, best_qa, best_slot_mask, _best_layer_mask = best_attempt
+                    _, best_locked, best_raw, best_qa, best_slot_mask, best_layer_mask = best_attempt
                     current_rgb = best_locked
                     chosen_slot_mask = best_slot_mask
+                    chosen_layer_mask = best_layer_mask
                     debug_frames["debug_track2_raw.png"] = best_raw
                     last_qa = best_qa
                     _record_carried_mask(cpass.slot, chosen_slot_mask, cpass.pass_index)
                     _store_completed_pass_prefix(pass_pos, cpass, best_qa, retried_flag=True)
-                    # Never extract layer assets from failed passes (dossier §1)
+                    # Extract layer assets when a soft-failed pass still satisfies the
+                    # cacheable QA policy (face/head intact with soft warnings, e.g.
+                    # non-neutral poses failing standing IP-3/IP-5 checks). Catastrophic
+                    # QA failures are rejected inside _store_completed_pass_layer_asset()
+                    # via is_pass_qa_cacheable().
+                    _store_completed_pass_layer_asset(
+                        pass_pos,
+                        cpass,
+                        best_qa,
+                        retried_flag=True,
+                        pass_layer_mask=chosen_layer_mask,
+                    )
                     continue
 
                 # Legacy Track 2 DAG escalation to Track 1 (when allow_track1_escalation=True)

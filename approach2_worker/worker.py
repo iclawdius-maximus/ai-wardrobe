@@ -1222,9 +1222,11 @@ class Approach2Worker:
             )
 
             stored_plain_uri: Optional[str] = None
+            plain_cache_upserted: bool = False
             stored_remote_path = pose_layer_storage_path(
                 subject_id, pose_id, garment_id, z_index, slot=slot
             )
+            av_hash = compute_avatar_hash(avatar_id)
 
             def _pose_layer_store(
                 z_idx: int,
@@ -1235,35 +1237,53 @@ class Approach2Worker:
                 rgba: np.ndarray,
                 meta: Dict[str, Any],
             ) -> str:
-                nonlocal stored_plain_uri
-                variant = str(meta.get("variant") or "plain").strip().lower()
-                av_hash = str(meta.get("avatar_hash") or compute_avatar_hash(avatar_id))
+                nonlocal stored_plain_uri, plain_cache_upserted
+                raw_variant = str(meta.get("variant") or "plain").strip().lower()
+                variant = "context" if raw_variant == "context" else "plain"
+                row_av_hash = str(meta.get("avatar_hash") or av_hash)
+                rendered_over = (
+                    list(meta.get("rendered_over") or []) if variant == "context" else []
+                )
                 if variant == "context":
                     ctx_hash = str(
                         meta.get("context_hash")
-                        or compute_context_hash(meta.get("rendered_over") or [])
+                        or compute_context_hash(rendered_over)
                     ).strip()
                     rpath = (
                         f"captures/{subject_id}/poses/{pose_id}/"
                         f"layer_{int(z_idx)}_{s_slot}_{gid}_ctx_{ctx_hash}.png"
                     )
-                    layer_outfit_id = f"layer:{av_hash}:{gid}:{pose_id}:ctx:{ctx_hash}"
+                    layer_outfit_id = f"layer:{row_av_hash}:{gid}:{pose_id}:ctx:{ctx_hash}"
                     fname = f"layer_{int(z_idx)}_{s_slot}_{gid}_{pose_id}_ctx_{ctx_hash}.png"
                 else:
                     rpath = pose_layer_storage_path(subject_id, pose_id, gid, z_idx, slot=s_slot)
-                    layer_outfit_id = f"layer:{av_hash}:{gid}:{pose_id}"
+                    layer_outfit_id = f"layer:{row_av_hash}:{gid}:{pose_id}"
                     fname = f"layer_{int(z_idx)}_{s_slot}_{gid}_{pose_id}.png"
                 uri = self._save_and_upload_png_at_path(rgba, job_id, fname, rpath)
                 if variant == "plain":
                     stored_plain_uri = uri
+                row_qa: Dict[str, Any] = {
+                    **meta,
+                    "asset_kind": "layer",
+                    "variant": variant,
+                    "pose_id": pose_id,
+                    "avatar_hash": row_av_hash,
+                    "avatar_id": str(meta.get("avatar_id") or avatar_id),
+                    "garment_id": str(gid),
+                    "slot": str(s_slot),
+                    "z_index": int(z_idx),
+                    "rendered_over": rendered_over,
+                }
                 if self.supa is not None:
                     self.supa.upsert_render_cache(
                         cache_key=lkey,
                         outfit_id=layer_outfit_id,
                         engine=cache_eng,
                         render_uri=uri,
-                        inter_pass_qa={**meta, "pose_id": pose_id},
+                        inter_pass_qa=row_qa,
                     )
+                    if variant == "plain" and lkey == layer_key:
+                        plain_cache_upserted = True
                 return uri
 
             def _pose_layer_lookup(lkey: str, cache_eng: str) -> Optional[Dict[str, Any]]:
@@ -1336,6 +1356,64 @@ class Approach2Worker:
             render_uri = stored_plain_uri or self._save_and_upload_png_at_path(
                 dag_res.render_rgb, job_id, f"pose_render_{pose_id}_{garment_id}.png", stored_remote_path
             )
+            layer_assets_written = list(dag_res.layer_assets_written or [])
+            layer_assets = list(dag_res.layer_assets or [])
+            # Belt-and-suspenders write: guarantee every successful garment_pose_render
+            # persists its plain pose-scoped layer row in approach2_render_cache (ON CONFLICT
+            # merge-duplicates), even when the DAG skipped layer_asset_store (e.g. empty slot
+            # mask, accessories post-pass, or transient store callback failure).
+            if self.supa is not None and not plain_cache_upserted:
+                plain_outfit_id = f"layer:{av_hash}:{garment_id}:{pose_id}"
+                plain_meta: Dict[str, Any] = {
+                    "asset_kind": "layer",
+                    "variant": "plain",
+                    "pose_id": pose_id,
+                    "avatar_hash": av_hash,
+                    "avatar_id": avatar_id,
+                    "garment_id": garment_id,
+                    "slot": slot,
+                    "z_index": z_index,
+                    "rendered_over": [],
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+                self.supa.upsert_render_cache(
+                    cache_key=layer_key,
+                    outfit_id=plain_outfit_id,
+                    engine=LAYER_ASSET_ENGINE,
+                    render_uri=render_uri,
+                    inter_pass_qa=plain_meta,
+                )
+                plain_cache_upserted = True
+                if not any(
+                    a.get("cache_key") == layer_key and a.get("variant") == "plain"
+                    for a in layer_assets_written
+                ):
+                    layer_assets_written.append(
+                        {
+                            "cache_key": layer_key,
+                            "garment_id": garment_id,
+                            "slot": slot,
+                            "z_index": z_index,
+                            "variant": "plain",
+                            "rendered_over": [],
+                            "uri": render_uri,
+                        }
+                    )
+                if not any(
+                    a.get("cache_key") == layer_key and a.get("variant") == "plain"
+                    for a in layer_assets
+                ):
+                    layer_assets.append(
+                        {
+                            "garment_id": garment_id,
+                            "slot": slot,
+                            "z_index": z_index,
+                            "uri": render_uri,
+                            "variant": "plain",
+                            "rendered_over": [],
+                            "cache_key": layer_key,
+                        }
+                    )
             return {
                 "status": "complete",
                 "stage": "complete",
@@ -1350,8 +1428,8 @@ class Approach2Worker:
                     "layer_cache_key": layer_key,
                     "layer_uri": render_uri,
                     "storage_path": stored_remote_path,
-                    "layer_assets_written": dag_res.layer_assets_written,
-                    "layer_assets": dag_res.layer_assets,
+                    "layer_assets_written": layer_assets_written,
+                    "layer_assets": layer_assets,
                     "latency_sec": dag_res.latency_sec,
                     "vram": self.vram.telemetry(),
                 },

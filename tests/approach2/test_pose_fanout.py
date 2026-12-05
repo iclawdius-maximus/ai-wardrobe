@@ -2355,3 +2355,556 @@ def test_worker_pose_path_fails_fast_with_pose_requires_l40_below_int8(
     assert out_gpr["result"]["error_code"] == "pose_requires_l40"
 
 
+# ---------------------------------------------------------------------------
+# 9. Pose-scoped `garment_pose_render` cache-write guarantees (plain + context)
+# ---------------------------------------------------------------------------
+
+
+def test_worker_garment_pose_render_caches_plain_and_context_on_soft_qa_fail_and_shoes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Reproduces the prod bug: a pose-scoped garment render (e.g. hand_on_hip + shoes)
+    that soft-fails neutral IP-3/IP-5 geometry QA on both attempts (pass_ok=False,
+    allow_track1_escalation=False, face/head intact) completes and MUST write BOTH plain
+    and context rows to approach2_render_cache with the exact schema GET /v2/avatar/{id}/layers
+    filters on. Also verifies shoes post-lock mask extraction includes SegFormer shoe classes.
+    """
+    from PIL import Image
+    from approach2_engine.cache_key import compute_context_hash
+    from approach2_worker import track2_dag as dag_mod
+    from approach2_worker.inter_pass_qa import (
+        IP1Result,
+        IP2Result,
+        IP3Result,
+        IP4Result,
+        IP5Result,
+        InterPassQAReport,
+        VerticalProportions,
+    )
+    from approach2_worker.perception import SEGFORMER_LEFT_SHOE, SEGFORMER_RIGHT_SHOE
+
+    avatar_id = "av_subj_shoes_mode3a"
+    subject_id = "subj_shoes"
+    pose_id = "hand_on_hip"
+    garment_id = "g_shoes_5"
+    av_hash = compute_avatar_hash(avatar_id)
+
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="",
+        supabase_service_key="",
+        synthetic_mode=True,
+    )
+    uploaded: Dict[str, bytes] = {}
+    cached_rows: Dict[str, Dict[str, Any]] = {}
+
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.side_effect = lambda ck, engine=None: cached_rows.get(ck)
+
+    def _upload(local_path: Path, remote_path: str) -> str:
+        uploaded[remote_path] = local_path.read_bytes()
+        return f"https://cdn.example.com/{remote_path}"
+
+    def _upsert(
+        cache_key: str,
+        outfit_id: str,
+        engine: str,
+        render_uri: str,
+        inter_pass_qa: Dict[str, Any],
+    ) -> None:
+        cached_rows[cache_key] = {
+            "cache_key": cache_key,
+            "outfit_id": outfit_id,
+            "engine": engine,
+            "render_uri": render_uri,
+            "inter_pass_qa": inter_pass_qa,
+        }
+
+    fake_supa.upload_file.side_effect = _upload
+    fake_supa.upsert_render_cache.side_effect = _upsert
+
+    worker = Approach2Worker(cfg, supa=fake_supa)
+
+    # Simulate real SegFormer perception where garment_mask omits shoes (GARMENT_CLASSES
+    # excludes SEGFORMER_LEFT_SHOE=9 / SEGFORMER_RIGHT_SHOE=10), while parsing_map marks shoes.
+    orig_analyze = worker.perception.analyze_person
+
+    def _shoes_analyze(rgb: np.ndarray) -> PerceptionBundle:
+        base = orig_analyze(rgb)
+        h, w = base.parsing_map.shape[:2]
+        parsing = np.zeros((h, w), dtype=np.uint8)
+        parsing[int(h * 0.86) : int(h * 0.96), int(w * 0.35) : int(w * 0.48)] = SEGFORMER_LEFT_SHOE
+        parsing[int(h * 0.86) : int(h * 0.96), int(w * 0.52) : int(w * 0.65)] = SEGFORMER_RIGHT_SHOE
+        return PerceptionBundle(
+            foreground_matte=base.foreground_matte,
+            parsing_map=parsing,
+            identity_lock_mask=base.identity_lock_mask,
+            garment_mask=np.zeros((h, w), dtype=np.float32),
+            keypoints=base.keypoints,
+            face_embedding=base.face_embedding,
+            body_height_px=base.body_height_px,
+            silhouette_widths_px=base.silhouette_widths_px,
+            neck_mask=base.neck_mask,
+            face_bbox=base.face_bbox,
+        )
+
+    worker.perception.analyze_person = _shoes_analyze  # type: ignore[method-assign]
+
+    # Force soft QA failure (face/head intact, IP-5 fails on posed arm/foot geometry ->
+    # pass_ok=False on both attempts, yet evaluate_qa_job_outcome == 'complete').
+    ok_ip1 = IP1Result(arcface_cosine=0.91, keypoint_drift_pct=0.4, anatomy_ok=True, passed=True)
+    ok_ip2 = IP2Result(psnr_db=45.0, l1_error=0.004, protected_pixel_count=500, passed=True)
+    soft_ip3 = IP3Result(
+        metric_boundary_err_pct=11.5,
+        seam_halo_score=0.05,
+        passed=False,
+        reason="metric boundary err 11.50% > 4.0%",
+    )
+    ok_vp = VerticalProportions(
+        body_height_px=110.0,
+        head_top_y=8.0,
+        chin_y=24.0,
+        shoulder_line_y=32.0,
+        hip_y=64.0,
+        head_height_px=16.0,
+        head_height_ratio_pct=14.5,
+        neck_visible_px=8.0,
+        neck_visible_pct=7.3,
+        shoulder_line_pct=21.8,
+        leg_vs_torso_split_pct=50.9,
+    )
+    ok_ip4 = IP4Result(
+        ref=ok_vp,
+        cand=ok_vp,
+        head_drift_pct=0.5,
+        neck_drift_pct=0.5,
+        shoulder_drift_pct=0.5,
+        hip_split_drift_pct=0.5,
+        max_drift_pct=0.5,
+        passed=True,
+    )
+    soft_ip5 = IP5Result(
+        jacket_hem_y=60.0,
+        target_hem_y=62.0,
+        hem_err_px=2.0,
+        hem_ok=True,
+        sleeve_end_y=55.0,
+        wrist_y=40.0,
+        sleeve_err_px=15.0,
+        sleeve_ok=False,
+        chest_w_px=30.0,
+        max_chest_w_px=40.0,
+        waist_w_px=28.0,
+        max_waist_w_px=38.0,
+        width_ok=True,
+        pant_hem_y=105.0,
+        ankle_y=112.0,
+        pant_hem_err_px=7.0,
+        pant_hem_ok=False,
+        passed=False,
+        reason="sleeve end y=55 vs wrist 40 (hand on hip)",
+    )
+    soft_report = InterPassQAReport(
+        ip1=ok_ip1,
+        ip2=ok_ip2,
+        ip3=soft_ip3,
+        ip4=ok_ip4,
+        ip5=soft_ip5,
+        passed=False,
+        warnings=["IP-3 failed: metric boundary err 11.50% > 4.0%", "IP-5 failed: sleeve end"],
+        recommended_action="escalate_track1",
+    )
+    monkeypatch.setattr(dag_mod, "evaluate_ip4_vertical_proportions", lambda *_a, **_kw: ok_ip4)
+    monkeypatch.setattr(dag_mod, "evaluate_ip5_garment_fit", lambda *_a, **_kw: soft_ip5)
+    monkeypatch.setattr(dag_mod, "evaluate_inter_pass_gates", lambda **_kw: soft_report)
+
+    pose_twin_path = tmp_path / "pose_hip.png"
+    shoes_path = tmp_path / "shoes.png"
+    Image.fromarray(np.full((128, 96, 3), (210, 200, 195), dtype=np.uint8)).save(pose_twin_path)
+    Image.fromarray(np.full((64, 64, 3), (35, 35, 45), dtype=np.uint8)).save(shoes_path)
+
+    out = worker.process_job(
+        {
+            "id": "job_gpr_shoes_soft",
+            "job_type": "garment_pose_render",
+            "payload": {
+                "avatar_id": avatar_id,
+                "subject_id": subject_id,
+                "pose_id": pose_id,
+                "pose_avatar_uri": str(pose_twin_path),
+                "garment_id": garment_id,
+                "slot": "shoes",
+                "z_index": 5,
+                "size": "10",
+                "image_uri": str(shoes_path),
+                "garment_photo_type": "flat-lay",
+            },
+        }
+    )
+
+    assert out["status"] == "complete"
+    assert out["stage"] == "complete"
+
+    plain_key = engine_layer_key(avatar_id, garment_id, 5, pose_id)
+    ctx_key = engine_ctx_key(av_hash, garment_id, 5, [], pose_id)
+    ctx_hash = compute_context_hash([])
+
+    assert plain_key in cached_rows, "plain pose-scoped layer row MUST be written on soft QA fail"
+    assert ctx_key in cached_rows, "context pose-scoped layer row MUST be written on soft QA fail"
+
+    plain_row = cached_rows[plain_key]
+    assert plain_row["outfit_id"] == f"layer:{av_hash}:{garment_id}:{pose_id}"
+    assert plain_row["engine"] == LAYER_ASSET_ENGINE
+    assert (
+        plain_row["render_uri"]
+        == f"https://cdn.example.com/captures/{subject_id}/poses/{pose_id}/layer_5_shoes_{garment_id}.png"
+    )
+    plain_qa = plain_row["inter_pass_qa"]
+    assert plain_qa["asset_kind"] == "layer"
+    assert plain_qa["variant"] == "plain"
+    assert plain_qa["pose_id"] == pose_id
+    assert plain_qa["avatar_hash"] == av_hash
+    assert plain_qa["avatar_id"] == avatar_id
+    assert plain_qa["garment_id"] == garment_id
+    assert plain_qa["slot"] == "shoes"
+    assert plain_qa["z_index"] == 5
+    assert plain_qa["rendered_over"] == []
+
+    ctx_row = cached_rows[ctx_key]
+    assert ctx_row["outfit_id"] == f"layer:{av_hash}:{garment_id}:{pose_id}:ctx:{ctx_hash}"
+    assert ctx_row["engine"] == LAYER_ASSET_ENGINE
+    ctx_qa = ctx_row["inter_pass_qa"]
+    assert ctx_qa["asset_kind"] == "layer"
+    assert ctx_qa["variant"] == "context"
+    assert ctx_qa["pose_id"] == pose_id
+    assert ctx_qa["avatar_hash"] == av_hash
+    assert ctx_qa["avatar_id"] == avatar_id
+    assert ctx_qa["garment_id"] == garment_id
+    assert ctx_qa["slot"] == "shoes"
+    assert ctx_qa["z_index"] == 5
+    assert ctx_qa["rendered_over"] == []
+
+    # Verify uploaded plain PNG is a real RGBA layer asset (transparent outside shoe pixels)
+    import io
+
+    plain_rpath = f"captures/{subject_id}/poses/{pose_id}/layer_5_shoes_{garment_id}.png"
+    assert plain_rpath in uploaded
+    uploaded_img = Image.open(io.BytesIO(uploaded[plain_rpath]))
+    assert uploaded_img.mode == "RGBA"
+    alpha_arr = np.array(uploaded_img)[:, :, 3]
+    assert np.any(alpha_arr > 0) and np.any(alpha_arr == 0)
+
+    # End-to-end verification against GET /v2/avatar/{avatar_id}/layers?pose_id=hand_on_hip
+    repo = Approach2Repository()
+    for row in cached_rows.values():
+        repo.save_cached_render(
+            cache_key=row["cache_key"],
+            outfit_id=row["outfit_id"],
+            engine=row["engine"],
+            render_uri=row["render_uri"],
+            inter_pass_qa=row["inter_pass_qa"],
+        )
+    app_mod = _load_engine_app(monkeypatch)
+    app = app_mod.create_app(
+        config=EngineConfig(
+            supabase_url="",
+            supabase_service_key="",
+            gemini_api_key="",
+            vlm_provider="none",
+        ),
+        repo=repo,
+    )
+    get_layers = app.routes_map[("GET", "/v2/avatar/{avatar_id}/layers")]
+    resp = get_layers(avatar_id, pose_id=pose_id)
+    assert resp.avatar_hash == av_hash
+    assert resp.pose_id == pose_id
+    assert len(resp.layers) == 2
+    by_var = {item.variant: item for item in resp.layers}
+    assert set(by_var.keys()) == {"plain", "context"}
+    assert by_var["plain"].cache_key == plain_key
+    assert by_var["plain"].garment_id == garment_id
+    assert by_var["plain"].slot == "shoes"
+    assert by_var["plain"].z_index == 5
+    assert by_var["plain"].pose_id == pose_id
+    assert by_var["context"].cache_key == ctx_key
+    assert by_var["context"].rendered_over == []
+
+    # Neutral pose route remains isolated and returns []
+    neutral_resp = get_layers(avatar_id)
+    assert neutral_resp.layers == []
+
+
+def test_worker_garment_pose_render_belt_and_suspenders_upsert_and_catastrophic_qa_guard(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Belt-and-suspenders post-render upsert guarantees every completed garment_pose_render
+    lands a plain layer row in approach2_render_cache even if:
+      A) extract_layer_asset_rgba returns None (empty slot mask -> DAG skips store callback)
+      B) slot == 'accessories' (compiled into accessories_post_pass -> 0 DAG passes)
+      C) transient upsert_render_cache error inside _pose_layer_store is swallowed by DAG
+    While catastrophic QA failures (face + head lost) MUST NOT write any cache rows.
+    """
+    from PIL import Image
+    from approach2_worker import track2_dag as dag_mod
+    from approach2_worker.inter_pass_qa import (
+        IP1Result,
+        IP2Result,
+        IP3Result,
+        IP4Result,
+        IP5Result,
+        InterPassQAReport,
+        VerticalProportions,
+    )
+
+    avatar_id = "av_subj_belt_mode3a"
+    subject_id = "subj_belt"
+    pose_id = "hand_on_hip"
+    av_hash = compute_avatar_hash(avatar_id)
+
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="",
+        supabase_service_key="",
+        synthetic_mode=True,
+    )
+    cached_rows: Dict[str, Dict[str, Any]] = {}
+    upsert_attempts = {"count": 0, "fail_first": False}
+
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.side_effect = lambda ck, engine=None: cached_rows.get(ck)
+    fake_supa.upload_file.side_effect = lambda _p, remote: f"https://cdn.example.com/{remote}"
+
+    def _upsert(
+        cache_key: str,
+        outfit_id: str,
+        engine: str,
+        render_uri: str,
+        inter_pass_qa: Dict[str, Any],
+    ) -> None:
+        upsert_attempts["count"] += 1
+        if upsert_attempts["fail_first"] and upsert_attempts["count"] == 1:
+            raise RuntimeError("transient PostgREST 502")
+        cached_rows[cache_key] = {
+            "cache_key": cache_key,
+            "outfit_id": outfit_id,
+            "engine": engine,
+            "render_uri": render_uri,
+            "inter_pass_qa": inter_pass_qa,
+        }
+
+    fake_supa.upsert_render_cache.side_effect = _upsert
+    worker = Approach2Worker(cfg, supa=fake_supa)
+
+    pose_twin_path = tmp_path / "pose_belt.png"
+    garment_path = tmp_path / "garm_belt.png"
+    Image.fromarray(np.full((128, 96, 3), (215, 210, 205), dtype=np.uint8)).save(pose_twin_path)
+    Image.fromarray(np.full((64, 64, 3), (60, 80, 120), dtype=np.uint8)).save(garment_path)
+
+    # --- Case A: extract_layer_asset_rgba returns None (empty slot mask) ---
+    orig_extract = dag_mod.extract_layer_asset_rgba
+    monkeypatch.setattr(dag_mod, "extract_layer_asset_rgba", lambda *_a, **_kw: None)
+    out_empty = worker.process_job(
+        {
+            "id": "job_gpr_empty_mask",
+            "job_type": "garment_pose_render",
+            "payload": {
+                "avatar_id": avatar_id,
+                "subject_id": subject_id,
+                "pose_id": pose_id,
+                "pose_avatar_uri": str(pose_twin_path),
+                "garment_id": "g_shoes_empty",
+                "slot": "shoes",
+                "z_index": 5,
+                "size": "10",
+                "image_uri": str(garment_path),
+                "garment_photo_type": "flat-lay",
+            },
+        }
+    )
+    monkeypatch.setattr(dag_mod, "extract_layer_asset_rgba", orig_extract)
+
+    assert out_empty["status"] == "complete"
+    key_a = engine_layer_key(avatar_id, "g_shoes_empty", 5, pose_id)
+    assert key_a in cached_rows
+    row_a = cached_rows[key_a]
+    assert row_a["outfit_id"] == f"layer:{av_hash}:g_shoes_empty:{pose_id}"
+    assert row_a["engine"] == LAYER_ASSET_ENGINE
+    assert row_a["render_uri"] == out_empty["render_uri"]
+    assert row_a["inter_pass_qa"]["asset_kind"] == "layer"
+    assert row_a["inter_pass_qa"]["variant"] == "plain"
+    assert row_a["inter_pass_qa"]["pose_id"] == pose_id
+    assert row_a["inter_pass_qa"]["avatar_hash"] == av_hash
+    assert row_a["inter_pass_qa"]["avatar_id"] == avatar_id
+    assert row_a["inter_pass_qa"]["garment_id"] == "g_shoes_empty"
+    assert row_a["inter_pass_qa"]["slot"] == "shoes"
+    assert row_a["inter_pass_qa"]["z_index"] == 5
+    assert row_a["inter_pass_qa"]["rendered_over"] == []
+
+    # --- Case B: slot == 'accessories' (runs accessories_post_pass with 0 regular passes) ---
+    out_acc = worker.process_job(
+        {
+            "id": "job_gpr_acc",
+            "job_type": "garment_pose_render",
+            "payload": {
+                "avatar_id": avatar_id,
+                "subject_id": subject_id,
+                "pose_id": pose_id,
+                "pose_avatar_uri": str(pose_twin_path),
+                "garment_id": "g_hat_1",
+                "slot": "accessories",
+                "z_index": 40,
+                "size": "OS",
+                "image_uri": str(garment_path),
+                "garment_photo_type": "flat-lay",
+            },
+        }
+    )
+    assert out_acc["status"] == "complete"
+    key_b = engine_layer_key(avatar_id, "g_hat_1", 40, pose_id)
+    assert key_b in cached_rows
+    assert cached_rows[key_b]["outfit_id"] == f"layer:{av_hash}:g_hat_1:{pose_id}"
+    assert cached_rows[key_b]["inter_pass_qa"]["asset_kind"] == "layer"
+    assert cached_rows[key_b]["inter_pass_qa"]["pose_id"] == pose_id
+    assert cached_rows[key_b]["inter_pass_qa"]["avatar_hash"] == av_hash
+
+    # --- Case C: transient failure on first upsert inside _pose_layer_store ---
+    upsert_attempts["count"] = 0
+    upsert_attempts["fail_first"] = True
+    out_retry = worker.process_job(
+        {
+            "id": "job_gpr_transient_err",
+            "job_type": "garment_pose_render",
+            "payload": {
+                "avatar_id": avatar_id,
+                "subject_id": subject_id,
+                "pose_id": "three_quarter_turn",
+                "pose_avatar_uri": str(pose_twin_path),
+                "garment_id": "g_tee_retry",
+                "slot": "inner_top",
+                "z_index": 20,
+                "size": "M",
+                "image_uri": str(garment_path),
+                "garment_photo_type": "flat-lay",
+            },
+        }
+    )
+    upsert_attempts["fail_first"] = False
+    assert out_retry["status"] == "complete"
+    key_c = engine_layer_key(avatar_id, "g_tee_retry", 20, "three_quarter_turn")
+    assert key_c in cached_rows
+    assert cached_rows[key_c]["outfit_id"] == f"layer:{av_hash}:g_tee_retry:three_quarter_turn"
+    assert cached_rows[key_c]["inter_pass_qa"]["asset_kind"] == "layer"
+    assert cached_rows[key_c]["inter_pass_qa"]["pose_id"] == "three_quarter_turn"
+    assert cached_rows[key_c]["inter_pass_qa"]["avatar_hash"] == av_hash
+
+    # Verify engine read route returns Case A + Case B for hand_on_hip and Case C for 3/4 turn
+    repo = Approach2Repository()
+    for row in cached_rows.values():
+        repo.save_cached_render(
+            cache_key=row["cache_key"],
+            outfit_id=row["outfit_id"],
+            engine=row["engine"],
+            render_uri=row["render_uri"],
+            inter_pass_qa=row["inter_pass_qa"],
+        )
+    app_mod = _load_engine_app(monkeypatch)
+    app = app_mod.create_app(
+        config=EngineConfig(
+            supabase_url="",
+            supabase_service_key="",
+            gemini_api_key="",
+            vlm_provider="none",
+        ),
+        repo=repo,
+    )
+    get_layers = app.routes_map[("GET", "/v2/avatar/{avatar_id}/layers")]
+    hip_layers = get_layers(avatar_id, pose_id=pose_id).layers
+    assert {l.garment_id for l in hip_layers} == {"g_shoes_empty", "g_hat_1"}
+    tq_layers = get_layers(avatar_id, pose_id="three_quarter_turn").layers
+    assert any(l.garment_id == "g_tee_retry" and l.variant == "plain" for l in tq_layers)
+
+    # --- Case D: Catastrophic QA failure (face + head lost) MUST NOT write any cache row ---
+    bad_ip1 = IP1Result(arcface_cosine=0.12, keypoint_drift_pct=12.0, anatomy_ok=False, passed=False)
+    bad_ip2 = IP2Result(psnr_db=20.0, l1_error=0.2, protected_pixel_count=100, passed=False)
+    bad_ip3 = IP3Result(metric_boundary_err_pct=15.0, seam_halo_score=0.9, passed=False)
+    zero_vp = VerticalProportions(
+        body_height_px=100.0,
+        head_top_y=0.0,
+        chin_y=0.0,
+        shoulder_line_y=20.0,
+        hip_y=55.0,
+        head_height_px=0.0,
+        head_height_ratio_pct=0.0,
+        neck_visible_px=0.0,
+        neck_visible_pct=0.0,
+        shoulder_line_pct=0.0,
+        leg_vs_torso_split_pct=0.0,
+    )
+    bad_ip4 = IP4Result(
+        ref=zero_vp,
+        cand=zero_vp,
+        head_drift_pct=99.0,
+        neck_drift_pct=99.0,
+        shoulder_drift_pct=99.0,
+        hip_split_drift_pct=99.0,
+        max_drift_pct=99.0,
+        passed=False,
+    )
+    bad_ip5 = IP5Result(
+        jacket_hem_y=0.0,
+        target_hem_y=0.0,
+        hem_err_px=50.0,
+        hem_ok=False,
+        sleeve_end_y=0.0,
+        wrist_y=0.0,
+        sleeve_err_px=50.0,
+        sleeve_ok=False,
+        chest_w_px=0.0,
+        max_chest_w_px=10.0,
+        waist_w_px=0.0,
+        max_waist_w_px=10.0,
+        width_ok=False,
+        pant_hem_y=0.0,
+        ankle_y=0.0,
+        pant_hem_err_px=50.0,
+        pant_hem_ok=False,
+        passed=False,
+    )
+    catastrophic_report = InterPassQAReport(
+        ip1=bad_ip1,
+        ip2=bad_ip2,
+        ip3=bad_ip3,
+        ip4=bad_ip4,
+        ip5=bad_ip5,
+        passed=False,
+        warnings=["face missing"],
+        recommended_action="escalate_track1",
+    )
+    monkeypatch.setattr(dag_mod, "evaluate_ip4_vertical_proportions", lambda *_a, **_kw: bad_ip4)
+    monkeypatch.setattr(dag_mod, "evaluate_ip5_garment_fit", lambda *_a, **_kw: bad_ip5)
+    monkeypatch.setattr(dag_mod, "evaluate_inter_pass_gates", lambda **_kw: catastrophic_report)
+
+    out_cat = worker.process_job(
+        {
+            "id": "job_gpr_catastrophic_qa",
+            "job_type": "garment_pose_render",
+            "payload": {
+                "avatar_id": avatar_id,
+                "subject_id": subject_id,
+                "pose_id": pose_id,
+                "pose_avatar_uri": str(pose_twin_path),
+                "garment_id": "g_cat_fail",
+                "slot": "inner_top",
+                "z_index": 20,
+                "size": "M",
+                "image_uri": str(garment_path),
+                "garment_photo_type": "flat-lay",
+            },
+        }
+    )
+    assert out_cat["status"] == "failed"
+    assert out_cat["stage"] == "failed_qa"
+    assert engine_layer_key(avatar_id, "g_cat_fail", 20, pose_id) not in cached_rows
+
+
+
