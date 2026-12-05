@@ -103,6 +103,7 @@ def build_retry_amendment(
 from .metric_fit_guide import (
     _is_skirt_category,
     _resolve_layer_category,
+    build_accessories_post_pass_prompt,
     build_spatial_drape_prompt,
     derive_keyed_fit_deltas,
     landmarks_from_keypoints,
@@ -655,6 +656,76 @@ class _BaseTrack1Engine:
             "preserving exact color, fabric weave, logos, stripes, seams, and buttons."
         )
         return self._run_multiref_edit([_resize_pil(garment_rgb, w, h)], prompt, seed=seed, width=w, height=h)
+
+    def apply_accessories_post_pass(
+        self,
+        compiled_rgb: np.ndarray,
+        accessory_images_by_id: Dict[str, np.ndarray],
+        accessory_items: List[Dict[str, Any]],
+        *,
+        seed: int = 42,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+    ) -> Tuple[np.ndarray, Dict[str, Any]]:
+        """Run ONE combined non-destructive Qwen edit pass adding all accessories onto `compiled_rgb` (P4)."""
+        h, w = compiled_rgb.shape[:2]
+        out_w = int(width or w)
+        out_h = int(height or h)
+
+        valid_items: List[Tuple[str, Dict[str, Any], np.ndarray]] = []
+        for idx, item in enumerate(accessory_items or []):
+            gid = str(item.get("garment_id") or f"acc_{idx}")
+            acc_rgb = accessory_images_by_id.get(gid)
+            if acc_rgb is not None:
+                valid_items.append((gid, item, acc_rgb))
+
+        if not valid_items:
+            return compiled_rgb, {"ran": False, "pass_count": 0, "garment_ids": []}
+
+        prompt = build_accessories_post_pass_prompt([it for _, it, _ in valid_items])
+        gids = [gid for gid, _, _ in valid_items]
+
+        if self.synthetic_mode:
+            base = np.array(_resize_pil(compiled_rgb, out_w, out_h), dtype=np.float32)
+            # Subtle deterministic accessory highlight band (1 combined pass)
+            mean_col = np.mean(
+                [np.mean(rgb[:, :, :3].reshape(-1, 3), axis=0) for _, _, rgb in valid_items],
+                axis=0,
+            )
+            y0, y1 = int(out_h * 0.22), int(out_h * 0.30)
+            x0, x1 = int(out_w * 0.42), int(out_w * 0.58)
+            base[y0:y1, x0:x1] = base[y0:y1, x0:x1] * 0.85 + mean_col * 0.15
+            out_rgb = np.clip(np.round(base), 0, 255).astype(np.uint8)
+        else:
+            base_pil = _resize_pil(compiled_rgb, out_w, out_h)
+            ref_pils = [
+                _letterbox_reference(acc_rgb, out_w, out_h) for _, _, acc_rgb in valid_items
+            ]
+            out_rgb = self._run_multiref_edit(
+                [base_pil] + ref_pils,
+                prompt,
+                seed=seed,
+                width=out_w,
+                height=out_h,
+            )
+            if out_rgb.shape[:2] != (h, w):
+                out_rgb = np.array(
+                    Image.fromarray(out_rgb).convert("RGB").resize((w, h), Image.LANCZOS),
+                    dtype=np.uint8,
+                )
+
+        print(
+            f"[track1A] ACCESSORIES POST-PASS: 1 combined Qwen edit pass for "
+            f"{len(valid_items)} item(s) ({gids})"
+        )
+        return out_rgb, {
+            "ran": True,
+            "pass_count": 1,
+            "backend": self.group_name,
+            "garment_ids": gids,
+            "item_count": len(valid_items),
+            "prompt_used": prompt,
+        }
 
     def render_outfit(
         self,
@@ -1209,6 +1280,27 @@ class _BaseTrack1Engine:
             # H4 debug: stash the winning raw pre-pixel-lock candidate frame.
             self.last_debug_frames["debug_cand_raw.png"] = cand_rgb
             current_rgb = locked.composited
+
+        if plan.accessories_post_pass and plan.accessories_post_pass.items:
+            acc_dicts = [
+                {
+                    "garment_id": it.garment_id,
+                    "slot": "accessories",
+                    "category": it.category,
+                    "size": it.size,
+                }
+                for it in plan.accessories_post_pass.items
+            ]
+            current_rgb, acc_meta = self.apply_accessories_post_pass(
+                current_rgb,
+                garment_images_by_id,
+                acc_dicts,
+                seed=seed + 777,
+                width=render_width,
+                height=render_height,
+            )
+            if acc_meta.get("prompt_used"):
+                prompts_used.append(str(acc_meta["prompt_used"]))
 
         qa_dict = (
             last_qa.to_metrics_dict(retried=stage_retried if plan.track1_stages else False, pass_count=len(plan.track1_stages))

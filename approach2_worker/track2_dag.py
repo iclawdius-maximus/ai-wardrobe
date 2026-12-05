@@ -357,6 +357,7 @@ class Track2DAGResult:
     prefix_cache_key: Optional[str] = None
     layer_assets_written: List[Dict[str, Any]] = field(default_factory=list)
     layer_assets: List[Dict[str, Any]] = field(default_factory=list)
+    accessories_post_pass: Optional[Dict[str, Any]] = None
 
 
 def _has_nonempty_file(path: str) -> bool:
@@ -1165,6 +1166,7 @@ class Track2OcclusionDAG:
             Callable[[int, str, str, str, str, np.ndarray, Dict[str, Any]], Optional[str]]
         ] = None,
         source_combo_key: Optional[str] = None,
+        raw_accessories: Optional[List[Dict[str, Any]]] = None,
     ) -> Track2DAGResult:
         t0 = time.time()
         avatar_meta: Optional[Dict[str, Any]] = None
@@ -1224,7 +1226,12 @@ class Track2OcclusionDAG:
         for gid, rgb in garment_images_by_id.items():
             debug_frames[f"debug_input_{gid}.png"] = rgb
 
-        plan: CompiledOutfitPlan = compile_outfit_plan("track2_outfit", raw_layers, raw_styling)
+        plan: CompiledOutfitPlan = compile_outfit_plan(
+            "track2_outfit",
+            raw_layers,
+            raw_styling,
+            raw_accessories=raw_accessories,
+        )
         current_rgb = avatar_resized.copy()
         pass_telemetry: List[Dict[str, Any]] = []
         any_retried = False
@@ -2331,6 +2338,41 @@ class Track2OcclusionDAG:
                 pass_layer_mask=chosen_layer_mask,
             )
 
+        # P4 accessories post-pass hook: run ONE combined Qwen edit pass on the
+        # final compiled render when accessory items are provided (not individual layers).
+        accessories_post_pass_meta: Optional[Dict[str, Any]] = None
+        if plan.accessories_post_pass and plan.accessories_post_pass.items:
+            acc_dicts = [
+                {
+                    "garment_id": it.garment_id,
+                    "slot": "accessories",
+                    "category": it.category,
+                    "size": it.size,
+                }
+                for it in plan.accessories_post_pass.items
+            ]
+            current_rgb, accessories_post_pass_meta = self.track1_fallback.apply_accessories_post_pass(
+                current_rgb,
+                garment_images_by_id,
+                acc_dicts,
+                seed=seed + 777,
+                width=width,
+                height=height,
+            )
+            if accessories_post_pass_meta.get("ran"):
+                pass_telemetry.append(
+                    {
+                        "pass_type": "accessories_post_pass",
+                        "slot": "accessories",
+                        "backend_used": accessories_post_pass_meta.get("backend", "track1_qwen"),
+                        "garment_ids": accessories_post_pass_meta.get("garment_ids", []),
+                        "item_count": accessories_post_pass_meta.get("item_count", 0),
+                        "pass_count": 1,
+                    }
+                )
+                if progress_cb is not None:
+                    progress_cb("accessories_post_pass", {"passed": True, "pass_count": 1})
+
         if last_qa is not None:
             final_qa = last_qa.to_metrics_dict(
                 retried=any_retried,
@@ -2363,4 +2405,5 @@ class Track2OcclusionDAG:
             prefix_cache_key=matched_prefix_key,
             layer_assets_written=layer_assets_written,
             layer_assets=layer_assets,
+            accessories_post_pass=accessories_post_pass_meta,
         )

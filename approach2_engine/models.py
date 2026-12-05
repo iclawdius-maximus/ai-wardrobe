@@ -15,6 +15,7 @@ GarmentSlot = Literal[
     "mid_layer",
     "outerwear",
     "one_piece",
+    "accessories",
 ]
 FabricStretch = Literal["rigid", "low", "medium", "high"]
 TuckMode = Literal["untucked", "tucked", "french_tuck"]
@@ -154,6 +155,7 @@ class OutfitCreateRequest(BaseModel):
     avatar_id: str
     styling: OutfitStylingInput = Field(default_factory=OutfitStylingInput)
     layers: List[OutfitLayerInput]
+    accessories: List[OutfitLayerInput] = Field(default_factory=list)
     body_measurements_cm: Optional[Dict[str, float]] = None
 
 
@@ -184,6 +186,7 @@ class OutfitSpecResponse(BaseModel):
     cache_key: str
     styling: OutfitStylingInput
     layers: List[OutfitLayerInput]
+    accessories: List[OutfitLayerInput] = Field(default_factory=list)
     compiled_plan: Dict[str, Any]
     fit_report: StackedFitReportResponse
     cached_renders: List[Dict[str, Any]] = Field(default_factory=list)

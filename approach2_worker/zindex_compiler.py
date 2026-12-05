@@ -28,6 +28,7 @@ GarmentSlot = Literal[
     "mid_layer",
     "outerwear",
     "one_piece",
+    "accessories",
 ]
 TuckMode = Literal["untucked", "tucked", "french_tuck"]
 OuterwearClosure = Literal["open", "zipped", "buttoned"]
@@ -104,12 +105,27 @@ class Track1StagePlan:
 
 
 @dataclass(frozen=True)
+class AccessoriesPostPassPlan:
+    """Single combined Qwen post-composite edit pass for all accessories (P4).
+
+    Accessories (scarf, hat, belt, jewelry, bag) are NOT individual z-index
+    garment layers; they run together in ONE non-destructive edit pass on the
+    final compiled render.
+    """
+
+    garment_ids: List[str]
+    items: List[LayerInput]
+    prompt_clause: str
+
+
+@dataclass(frozen=True)
 class CompiledOutfitPlan:
     outfit_id: str
     styling: StylingFlags
     tuck_order_inverted: bool
     passes: List[CompiledPass]
     track1_stages: List[Track1StagePlan]
+    accessories_post_pass: Optional[AccessoriesPostPassPlan] = None
 
     def to_summary_dict(self) -> Dict[str, Any]:
         return {
@@ -142,6 +158,16 @@ class CompiledOutfitPlan:
                 }
                 for s in self.track1_stages
             ],
+            "accessories_post_pass": (
+                {
+                    "garment_ids": list(self.accessories_post_pass.garment_ids),
+                    "item_count": len(self.accessories_post_pass.items),
+                    "pass_count": 1,
+                    "prompt_clause": self.accessories_post_pass.prompt_clause,
+                }
+                if self.accessories_post_pass is not None
+                else None
+            ),
         }
 
 
@@ -162,9 +188,64 @@ def _normalize_styling(raw: Dict[str, Any]) -> StylingFlags:
     )
 
 
+def _is_accessory_slot(raw_slot: Any) -> bool:
+    return str(raw_slot or "").strip().lower() in ("accessories", "accessory")
+
+
+def _normalize_accessory_item(item: Dict[str, Any], idx: int) -> LayerInput:
+    garment = item.get("garment") or {}
+    specs = garment.get("specsCm") or garment.get("specs_cm") or item.get("specs_cm") or {}
+    return LayerInput(
+        garment_id=str(item.get("garment_id") or garment.get("id") or f"acc_{idx}"),
+        slot="accessories",
+        size=str(item.get("size") or garment.get("sizeLabel") or "OS"),
+        z_index=int(item.get("z_index", 40)),
+        image_uri=str(item.get("image_uri") or garment.get("imageUri") or ""),
+        category=str(item.get("category") or garment.get("category") or item.get("name") or ""),
+        specs_cm={str(k): float(v) for k, v in specs.items() if isinstance(v, (int, float))},
+        fabric_stretch=str(
+            item.get("fabric_stretch") or garment.get("fabricStretch") or "rigid"
+        ),
+    )
+
+
+def _build_accessories_post_pass(
+    raw_layers: List[Dict[str, Any]],
+    raw_accessories: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[AccessoriesPostPassPlan]:
+    items: List[LayerInput] = []
+    seen_ids: set[str] = set()
+    combined = [l for l in (raw_layers or []) if _is_accessory_slot(l.get("slot"))] + list(
+        raw_accessories or []
+    )
+    for idx, item in enumerate(combined):
+        if not isinstance(item, dict):
+            continue
+        norm = _normalize_accessory_item(item, idx)
+        if norm.garment_id in seen_ids:
+            continue
+        seen_ids.add(norm.garment_id)
+        items.append(norm)
+    if not items:
+        return None
+    labels = [it.category or it.garment_id for it in items]
+    clause = (
+        f"Non-destructive post-composite addition of {len(items)} accessory item(s) "
+        f"({', '.join(labels)}) onto the final compiled render in one combined Qwen edit pass, "
+        "preserving face, pose, lighting, and all compiled garments verbatim."
+    )
+    return AccessoriesPostPassPlan(
+        garment_ids=[it.garment_id for it in items],
+        items=items,
+        prompt_clause=clause,
+    )
+
+
 def _normalize_layers(raw_layers: List[Dict[str, Any]]) -> List[LayerInput]:
     out: List[LayerInput] = []
     for idx, item in enumerate(raw_layers):
+        if _is_accessory_slot(item.get("slot")):
+            continue
         slot = str(item.get("slot", "inner_top"))
         if slot not in DEFAULT_SLOT_Z:
             slot = "inner_top"
@@ -192,9 +273,11 @@ def compile_outfit_plan(
     outfit_id: str,
     raw_layers: List[Dict[str, Any]],
     raw_styling: Optional[Dict[str, Any]] = None,
+    raw_accessories: Optional[List[Dict[str, Any]]] = None,
 ) -> CompiledOutfitPlan:
-    """Compile OutfitSpec into deterministic Track 2 DAG passes and Track 1 stages."""
+    """Compile OutfitSpec into deterministic Track 2 DAG passes, Track 1 stages, and optional accessories post-pass."""
     styling = _normalize_styling(raw_styling or {})
+    accessories_post_pass = _build_accessories_post_pass(raw_layers, raw_accessories)
     layers = _normalize_layers(raw_layers)
     if not layers:
         return CompiledOutfitPlan(
@@ -203,6 +286,7 @@ def compile_outfit_plan(
             tuck_order_inverted=False,
             passes=[],
             track1_stages=[],
+            accessories_post_pass=accessories_post_pass,
         )
 
     by_slot: Dict[str, List[LayerInput]] = {
@@ -497,4 +581,5 @@ def compile_outfit_plan(
         tuck_order_inverted=tuck_inverted,
         passes=compiled_passes,
         track1_stages=track1_stages,
+        accessories_post_pass=accessories_post_pass,
     )

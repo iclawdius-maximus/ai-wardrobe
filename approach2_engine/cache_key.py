@@ -104,7 +104,13 @@ def build_compiled_plan(
     outfit_id: str,
     layers: List[Dict[str, Any]],
     styling: Dict[str, Any],
+    accessories: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Compile topological z-index pass plan using the authoritative worker compiler."""
-    plan = compile_outfit_plan(outfit_id=outfit_id, raw_layers=layers, raw_styling=styling)
+    plan = compile_outfit_plan(
+        outfit_id=outfit_id,
+        raw_layers=layers,
+        raw_styling=styling,
+        raw_accessories=accessories,
+    )
     return plan.to_summary_dict()

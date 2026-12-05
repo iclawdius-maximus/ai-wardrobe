@@ -64,6 +64,7 @@ CATEGORY_PRIOR_SPECS_CM: Dict[str, Dict[str, float]] = {
     "mid_layer": {"chest_cm": 116.0, "waist_cm": 110.0, "shoulder_cm": 50.0, "sleeve_cm": 64.0, "body_length_cm": 72.0},
     "outerwear": {"chest_cm": 118.0, "waist_cm": 112.0, "shoulder_cm": 50.0, "sleeve_cm": 65.0, "body_length_cm": 74.0},
     "one_piece": {"chest_cm": 98.0, "waist_cm": 84.0, "hip_cm": 104.0, "body_length_cm": 115.0},
+    "accessories": {},
 }
 
 
@@ -280,13 +281,28 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                     ld["garment"] = stored_g
             hydrated_layers.append(ld)
 
+        hydrated_accessories: List[Dict[str, Any]] = []
+        for acc in req.accessories:
+            ad = acc.model_dump()
+            if not ad.get("garment"):
+                stored_a = store.get_garment(acc.garment_id)
+                if stored_a:
+                    ad["garment"] = stored_a
+            hydrated_accessories.append(ad)
+
+        cache_layers = hydrated_layers + hydrated_accessories if hydrated_accessories else hydrated_layers
         cache_key = compute_outfit_cache_key(
             avatar_id=req.avatar_id,
-            layers=hydrated_layers,
+            layers=cache_layers,
             styling=styling_dict,
             engine_version=cfg.engine_version,
         )
-        compiled_plan = build_compiled_plan(outfit_id, hydrated_layers, styling_dict)
+        compiled_plan = build_compiled_plan(
+            outfit_id,
+            hydrated_layers,
+            styling_dict,
+            accessories=hydrated_accessories or None,
+        )
 
         body_cm = req.body_measurements_cm
         if not body_cm:
@@ -305,6 +321,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "cache_key": cache_key,
                 "styling": styling_dict,
                 "layers": hydrated_layers,
+                "accessories": hydrated_accessories,
                 "compiled_plan": compiled_plan,
                 "fit_report": fit_dict,
             },
@@ -316,6 +333,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             cache_key=cache_key,
             styling=req.styling,
             layers=req.layers,
+            accessories=req.accessories,
             compiled_plan=compiled_plan,
             fit_report=StackedFitReportResponse(**fit_dict),
             cached_renders=cached,
@@ -380,6 +398,11 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "engine_version": cfg.engine_version,
                 "styling": outfit["styling"],
                 "layers": outfit["layers"],
+                **(
+                    {"accessories": outfit["accessories"]}
+                    if outfit.get("accessories")
+                    else {}
+                ),
                 "fit_deltas": (outfit.get("fit_report") or {}).get("layers", []),
                 "seed": req.seed,
             },
@@ -424,6 +447,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             cache_key=str(outfit["cache_key"]),
             styling=outfit["styling"],
             layers=outfit["layers"],
+            accessories=outfit.get("accessories") or [],
             compiled_plan=outfit.get("compiled_plan") or {},
             fit_report=StackedFitReportResponse(**outfit["fit_report"]),
             cached_renders=cached,

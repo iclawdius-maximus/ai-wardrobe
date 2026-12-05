@@ -469,6 +469,7 @@ class Approach2Worker:
             }
 
         layers = payload.get("layers") or []
+        accessories = payload.get("accessories") or []
         styling = payload.get("styling") or {}
         px_per_cm = float(payload.get("px_per_cm") or 4.8)
         fit_deltas = payload.get("fit_deltas") or []
@@ -517,11 +518,26 @@ class Approach2Worker:
                             f"for garment_id={gid}; falling back to cutout: {src_exc}"
                         )
 
+        for idx, acc in enumerate(accessories):
+            if not isinstance(acc, dict):
+                continue
+            aid = str(acc.get("garment_id", f"acc_{idx}"))
+            if aid in garment_images:
+                continue
+            a_uri = acc.get("image_uri") or (acc.get("garment") or {}).get("imageUri")
+            a_arr = _load_image_rgb(
+                a_uri, self.supa, fallback_color=palette[(len(layers) + idx) % len(palette)]
+            )
+            garment_images[aid] = _flatten_rgba_on_white(a_arr)
+
         if engine in ("track1_qwen", "auto"):
+            t1_layers = list(layers) + [
+                {**a, "slot": "accessories"} for a in accessories if isinstance(a, dict)
+            ]
             res = self.track1_qwen.render_outfit(
                 avatar_rgb=avatar_rgb,
                 garment_images_by_id=garment_images,
-                raw_layers=layers,
+                raw_layers=t1_layers,
                 raw_styling=styling,
                 px_per_cm=px_per_cm,
                 fit_deltas=fit_deltas,
@@ -685,6 +701,7 @@ class Approach2Worker:
                 layer_asset_lookup=_layer_lookup,
                 layer_asset_store=_layer_store,
                 source_combo_key=str(payload.get("cache_key") or ""),
+                raw_accessories=accessories or None,
             )
             render_uri = self._save_and_upload_png(dag_res.render_rgb, job_id, "outfit_render.png")
             for _fname, _rgb in getattr(dag_res, "debug_frames", {}).items():
@@ -706,6 +723,11 @@ class Approach2Worker:
                 "prefix_cache_key": dag_res.prefix_cache_key,
                 "layer_assets_written": dag_res.layer_assets_written,
                 "layer_assets": dag_res.layer_assets,
+                **(
+                    {"accessories_post_pass": dag_res.accessories_post_pass}
+                    if dag_res.accessories_post_pass is not None
+                    else {}
+                ),
             }
         else:
             raise ValueError(f"Unknown engine track: {engine}")

@@ -1106,3 +1106,27 @@ def build_spatial_drape_prompt(
         else:
             parts.append("Tailored close fit. Soft studio lighting, crisp seams.")
     return " ".join(parts)
+
+
+def build_accessories_post_pass_prompt(
+    accessory_items: List[Dict[str, Any]],
+) -> str:
+    """Build ONE combined non-destructive Qwen edit prompt for the P4 accessories post-pass.
+
+    Picture 1 is the final compiled outfit render; Pictures 2..N+1 are the accessory
+    references (scarf, hat, belt, jewelry, bag, etc.). All accessories are added together
+    in a single pass without altering existing garments, identity, pose, or studio background.
+    """
+    parts: List[str] = [
+        "Photorealistic full-body studio photograph of the exact same person from Picture 1 "
+        "wearing the exact same outfit, keeping face, hair, hands, body proportions, pose, "
+        "lighting, studio backdrop, and every already-worn clothing item from Picture 1 verbatim."
+    ]
+    for idx, item in enumerate(accessory_items, start=2):
+        cat = _resolve_layer_category(item) or str(item.get("name") or "accessory").strip()
+        parts.append(
+            f"Non-destructively add the {cat} from Picture {idx} naturally positioned on the person "
+            "with realistic scale, shadows, and contact without modifying underlying garments."
+        )
+    parts.append("Seamless non-destructive accessory additions only, crisp studio detail.")
+    return " ".join(parts)
