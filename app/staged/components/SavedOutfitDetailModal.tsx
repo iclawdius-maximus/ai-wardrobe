@@ -44,7 +44,7 @@ function formatSavedDate(iso: string): string {
 
 /**
  * Pure-presentational Saved Outfit Detail modal (Monolith Studio):
- * Reachable from Closet's Saved outfits cards. Displays the full-body saved render
+ * Reachable from Favorites cards. Displays the full-body saved render
  * on #EEF0F3 Studio Plaster, matched garment chips, native Share sheet trigger,
  * Remix in Mirror action, and delete confirmation hook.
  */
@@ -97,9 +97,9 @@ export function SavedOutfitDetailModal({
             style={styles.ghostPill}
             onPress={onClose}
             accessibilityRole="button"
-            accessibilityLabel="Back to Saved outfits"
+            accessibilityLabel="Back to Favorites"
           >
-            <Text style={styles.ghostPillText}>‹ Saved outfits</Text>
+            <Text style={styles.ghostPillText}>‹ Favorites</Text>
           </TouchableOpacity>
 
           <View style={styles.topRight}>

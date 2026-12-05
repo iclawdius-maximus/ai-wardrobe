@@ -141,16 +141,17 @@ describe('Monolith Studio theme & pure-presentational components', () => {
     expect(onSelectStage).toHaveBeenCalledWith(0);
   });
 
-  it('opens SavedOutfitDetailModal from Closet Saved outfits card and wires Remix in Mirror', async () => {
+  it('opens SavedOutfitDetailModal from Favorites card and wires Remix in Mirror', async () => {
     const openMirror = jest.fn();
     mockUseWardrobe.mockReturnValue(makeClosetMock({ openMirror }));
 
     const { getByText, queryByText } = await render(<ClosetStage />);
-    await fireEvent.press(getByText('Saved outfits (1)'));
+    await fireEvent.press(getByText('Favorites (1)'));
 
     expect(queryByText('Remix in Mirror')).toBeNull();
     await fireEvent.press(getByText('Smiley Graphic Tee'));
     expect(getByText('Remix in Mirror')).toBeTruthy();
+    expect(getByText('‹ Favorites')).toBeTruthy();
 
     await fireEvent.press(getByText('Remix in Mirror'));
     expect(openMirror).toHaveBeenCalledTimes(1);

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -24,9 +25,20 @@ import {
   SLOT_DISPLAY_LABEL,
   type DigitizedGarment,
   type SavedOutfit,
+  type UiGarmentSlot,
 } from '../types';
+import { MirrorStage } from './MirrorStage';
 
-type ClosetTab = 'garments' | 'outfits';
+type ClosetTab = 'closet' | 'favorites' | 'mirror';
+
+export const CLOSET_FILTER_SLOTS: UiGarmentSlot[] = [
+  'inner_top',
+  'bottom',
+  'outerwear',
+  'shoes',
+  'legwear',
+  'base_layer',
+];
 
 const MONTH_SHORT = [
   'JAN',
@@ -50,30 +62,65 @@ function formatShortDate(iso: string): string {
 }
 
 /**
- * S6 — Closet & Outfits (Monolith Studio):
- * Replaces the onboarding slider after graduation (stage dots hidden; 3-tab bar appears).
- * - Editorial 31pt header with `Body` ghost pill & Safety Lime `+ Add` compact pill
- * - Two-column studio-grey photo-well grid (`Garments` / `Saved outfits`) with hairline
- *   borders, floating SF Mono slot/layer pills, and Safety Lime selection rings
- * - Tap garments to add/remove from active outfit -> Safety Lime `[ Try on (N) ]` CTA
- * - Bottom 3-tab bar (`Garments`, `Saved outfits`, `Mirror`) with lime active bar
+ * S6 — Post-graduation Tab Shell (Monolith Studio):
+ * Replaces the onboarding slider after graduation with a persistent 3-tab bottom bar
+ * (`Closet`, `Favorites`, `Mirror`):
+ * - Closet tab: multi-select horizontal slot filter bar, non-tappable garment grid with
+ *   per-item top-right ellipsis dropdown (`Select items` / `Delete`), and primary Safety
+ *   Lime `Add garment` CTA.
+ * - Favorites tab: two-column saved looks grid opening `SavedOutfitDetailModal`.
+ * - Mirror tab: renders `MirrorStage` directly inside the tab shell so the tab bar stays visible.
  */
 export function ClosetStage() {
   const {
     garments,
     savedOutfits,
-    activeLayerIds,
-    toggleActiveLayer,
+    postGradView,
     deleteGarment,
     deleteSavedOutfit,
-    openComposeReveal,
     openMirror,
+    returnToCloset,
     startAddAnotherGarment,
     retakeBody,
   } = useWardrobe();
 
-  const [activeTab, setActiveTab] = useState<ClosetTab>('garments');
+  const [activeTab, setActiveTab] = useState<ClosetTab>(() =>
+    postGradView === 'mirror' ? 'mirror' : 'closet',
+  );
+  const [selectedSlots, setSelectedSlots] = useState<UiGarmentSlot[]>([]);
+  const [openMenuGarmentId, setOpenMenuGarmentId] = useState<string | null>(null);
+  const [isSelecting, setIsSelecting] = useState(false);
+  const [selectedGarmentIds, setSelectedGarmentIds] = useState<string[]>([]);
   const [detailOutfit, setDetailOutfit] = useState<SavedOutfit | null>(null);
+
+  // Keep active tab synced when external actions switch between Closet and Mirror
+  useEffect(() => {
+    if (postGradView === 'mirror') {
+      setActiveTab('mirror');
+      setOpenMenuGarmentId(null);
+      setIsSelecting(false);
+      setSelectedGarmentIds([]);
+    } else if (postGradView === 'closet') {
+      setActiveTab((prev) => (prev === 'mirror' ? 'closet' : prev));
+    }
+  }, [postGradView]);
+
+  // Prune bulk-selection state if garments are removed
+  useEffect(() => {
+    setSelectedGarmentIds((prev) => {
+      const valid = prev.filter((id) => garments.some((g) => g.garmentId === id));
+      return valid.length === prev.length ? prev : valid;
+    });
+    if (garments.length === 0) {
+      setIsSelecting(false);
+      setOpenMenuGarmentId(null);
+    }
+  }, [garments]);
+
+  const filteredGarments = useMemo(() => {
+    if (selectedSlots.length === 0) return garments;
+    return garments.filter((g) => selectedSlots.includes(g.slot));
+  }, [garments, selectedSlots]);
 
   const confirmDelete = (title: string, message: string, onDelete: () => void) => {
     Alert.alert(title, message, [
@@ -82,21 +129,68 @@ export function ClosetStage() {
     ]);
   };
 
+  const handleSelectTab = (tab: ClosetTab) => {
+    setOpenMenuGarmentId(null);
+    if (tab !== 'closet') {
+      setIsSelecting(false);
+      setSelectedGarmentIds([]);
+    }
+    setActiveTab(tab);
+    if (tab === 'mirror') {
+      openMirror();
+    } else if (postGradView === 'mirror') {
+      returnToCloset();
+    }
+  };
+
+  const toggleFilterSlot = (slot: UiGarmentSlot) => {
+    setOpenMenuGarmentId(null);
+    setSelectedSlots((prev) =>
+      prev.includes(slot) ? prev.filter((s) => s !== slot) : [...prev, slot],
+    );
+  };
+
+  const handleEnterSelectMode = (initialGarmentId: string) => {
+    setOpenMenuGarmentId(null);
+    setIsSelecting(true);
+    setSelectedGarmentIds([initialGarmentId]);
+  };
+
+  const handleExitSelectMode = () => {
+    setIsSelecting(false);
+    setSelectedGarmentIds([]);
+  };
+
+  const toggleBulkSelect = (garmentId: string) => {
+    setSelectedGarmentIds((prev) =>
+      prev.includes(garmentId) ? prev.filter((id) => id !== garmentId) : [...prev, garmentId],
+    );
+  };
+
+  const handleDeleteSelected = () => {
+    const ids = [...selectedGarmentIds];
+    if (ids.length === 0) return;
+    const count = ids.length;
+    confirmDelete(
+      count === 1 ? 'Delete garment?' : `Delete ${count} garments?`,
+      count === 1
+        ? 'Remove this garment from your closet?'
+        : `Remove ${count} selected garments from your closet?`,
+      () => {
+        ids.forEach((id) => deleteGarment(id));
+        setSelectedGarmentIds([]);
+        setIsSelecting(false);
+      },
+    );
+  };
+
   const renderGarmentCard = ({ item }: { item: DigitizedGarment }) => {
-    const selected = activeLayerIds.includes(item.garmentId);
-    return (
-      <TouchableOpacity
-        style={[styles.card, selected && styles.cardSelected]}
-        onPress={() => toggleActiveLayer(item.garmentId)}
-        onLongPress={() =>
-          confirmDelete(
-            'Delete garment?',
-            `Remove "${SLOT_DISPLAY_LABEL[item.slot]}" from your closet?`,
-            () => deleteGarment(item.garmentId),
-          )
-        }
-        activeOpacity={0.85}
-      >
+    const isMenuOpen = openMenuGarmentId === item.garmentId;
+    const isChecked = selectedGarmentIds.includes(item.garmentId);
+    const displayName = item.name || SLOT_DISPLAY_LABEL[item.slot];
+
+    const cardBody = (
+      <>
         <View style={styles.cardImageWrap}>
           <View style={styles.slotBadge}>
             <Text style={styles.slotBadgeText}>{SLOT_DISPLAY_LABEL[item.slot]}</Text>
@@ -106,15 +200,63 @@ export function ClosetStage() {
             style={styles.cardImage}
             contentFit="contain"
           />
-          {selected && (
-            <View style={styles.selectedBadge}>
-              <Text style={styles.selectedBadgeText}>✓</Text>
+          {isSelecting ? (
+            <View
+              testID={`garment-select-indicator-${item.garmentId}`}
+              style={[styles.selectIndicator, isChecked && styles.selectedBadge]}
+            >
+              {isChecked && <Text style={styles.selectedBadgeText}>✓</Text>}
             </View>
+          ) : (
+            <TouchableOpacity
+              testID={`garment-menu-btn-${item.garmentId}`}
+              style={[styles.ellipsisBtn, isMenuOpen && styles.ellipsisBtnActive]}
+              onPress={() =>
+                setOpenMenuGarmentId((prev) =>
+                  prev === item.garmentId ? null : item.garmentId,
+                )
+              }
+              accessibilityRole="button"
+              accessibilityLabel={`Options for ${displayName}`}
+              hitSlop={{ top: 6, right: 6, bottom: 6, left: 6 }}
+            >
+              <Text style={styles.ellipsisText}>⋯</Text>
+            </TouchableOpacity>
           )}
         </View>
+
+        {isMenuOpen && !isSelecting && (
+          <View testID={`garment-menu-${item.garmentId}`} style={styles.inlineMenu}>
+            <TouchableOpacity
+              testID={`garment-menu-select-${item.garmentId}`}
+              style={styles.inlineMenuItem}
+              onPress={() => handleEnterSelectMode(item.garmentId)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.inlineMenuItemText}>Select items</Text>
+            </TouchableOpacity>
+            <View style={styles.inlineMenuDivider} />
+            <TouchableOpacity
+              testID={`garment-menu-delete-${item.garmentId}`}
+              style={styles.inlineMenuItem}
+              onPress={() => {
+                setOpenMenuGarmentId(null);
+                confirmDelete(
+                  'Delete garment?',
+                  `Remove "${displayName}" from your closet?`,
+                  () => deleteGarment(item.garmentId),
+                );
+              }}
+              accessibilityRole="button"
+            >
+              <Text style={styles.inlineMenuDeleteText}>Delete</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         <View style={styles.cardMeta}>
           <Text style={styles.cardTitle} numberOfLines={1}>
-            {item.name || SLOT_DISPLAY_LABEL[item.slot]}
+            {displayName}
           </Text>
           {item.size ? (
             <View style={styles.sizePill}>
@@ -122,7 +264,28 @@ export function ClosetStage() {
             </View>
           ) : null}
         </View>
-      </TouchableOpacity>
+      </>
+    );
+
+    if (isSelecting) {
+      return (
+        <TouchableOpacity
+          testID={`garment-card-${item.garmentId}`}
+          style={[styles.card, isChecked && styles.cardSelected]}
+          onPress={() => toggleBulkSelect(item.garmentId)}
+          activeOpacity={0.85}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: isChecked }}
+        >
+          {cardBody}
+        </TouchableOpacity>
+      );
+    }
+
+    return (
+      <View testID={`garment-card-${item.garmentId}`} style={styles.card}>
+        {cardBody}
+      </View>
     );
   };
 
@@ -140,11 +303,6 @@ export function ClosetStage() {
       <TouchableOpacity
         style={styles.card}
         onPress={() => setDetailOutfit(item)}
-        onLongPress={() =>
-          confirmDelete('Delete outfit?', 'Remove this saved look from your closet?', () =>
-            deleteSavedOutfit(item.outfitId),
-          )
-        }
         activeOpacity={0.85}
       >
         <View style={styles.outfitImageWrap}>
@@ -169,162 +327,302 @@ export function ClosetStage() {
     );
   };
 
+  const headerTitle =
+    activeTab === 'closet'
+      ? isSelecting
+        ? selectedGarmentIds.length > 0
+          ? `${selectedGarmentIds.length} selected`
+          : 'Select items'
+        : 'Closet'
+      : 'Favorites';
+
   return (
     <View style={styles.root}>
-      {/* Editorial studio header */}
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>
-          {activeTab === 'garments' ? 'Closet' : 'Saved outfits'}
-        </Text>
-        <View style={styles.headerActions}>
-          <TouchableOpacity style={styles.headerGhost} onPress={retakeBody}>
-            <Image source={{ uri: ICON_BODY_INK }} style={styles.headerIcon} contentFit="contain" />
-            <Text style={styles.headerGhostText}>Body</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.headerAdd} onPress={startAddAnotherGarment}>
-            <Text style={styles.headerAddText}>+ Add</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* Main grid */}
-      {activeTab === 'garments' ? (
-        garments.length === 0 ? (
-          <View style={styles.emptyBox}>
-            <View style={styles.emptyIconTile}>
-              <Image
-                source={{ uri: ICON_HANGER_MUTED }}
-                style={styles.emptyIcon}
-                contentFit="contain"
-              />
-            </View>
-            <Text style={styles.emptyTitle}>Your closet is empty</Text>
-            <Text style={styles.emptySub}>
-              Snap your first garment flat-lay or worn photo to build your digital rack.
-            </Text>
-            <TouchableOpacity style={styles.emptyCta} onPress={startAddAnotherGarment}>
-              <Text style={styles.emptyCtaText}>+ Add garment</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <FlatList
-            data={garments}
-            keyExtractor={(item) => item.garmentId}
-            numColumns={2}
-            columnWrapperStyle={styles.gridRow}
-            contentContainerStyle={styles.gridContent}
-            renderItem={renderGarmentCard}
-          />
-        )
-      ) : savedOutfits.length === 0 ? (
-        <View style={styles.emptyBox}>
-          <View style={styles.emptyIconTile}>
-            <Image
-              source={{ uri: ICON_BOOKMARK_MUTED }}
-              style={styles.emptyIcon}
-              contentFit="contain"
-            />
-          </View>
-          <Text style={styles.emptyTitle}>No saved outfits yet</Text>
-          <Text style={styles.emptySub}>
-            Tap garments in your closet or swipe combinations in Mirror to save looks here.
-          </Text>
-          <TouchableOpacity style={styles.emptySecondaryCta} onPress={openMirror}>
-            <Image
-              source={{ uri: ICON_MIRROR_ACTIVE }}
-              style={styles.emptyBtnIcon}
-              contentFit="contain"
-            />
-            <Text style={styles.emptySecondaryCtaText}>Open Mirror</Text>
-          </TouchableOpacity>
+      {activeTab === 'mirror' ? (
+        <View style={styles.tabBody}>
+          <MirrorStage />
         </View>
       ) : (
-        <FlatList
-          data={savedOutfits}
-          keyExtractor={(item) => item.outfitId}
-          numColumns={2}
-          columnWrapperStyle={styles.gridRow}
-          contentContainerStyle={styles.gridContent}
-          renderItem={renderOutfitCard}
-        />
-      )}
+        <View style={[styles.tabBody, styles.closetBody]}>
+          {/* Editorial studio header */}
+          <View style={styles.header}>
+            <Text style={styles.headerTitle}>{headerTitle}</Text>
+            <View style={styles.headerActions}>
+              {activeTab === 'closet' && isSelecting ? (
+                <TouchableOpacity
+                  testID="closet-select-cancel"
+                  style={styles.headerGhost}
+                  onPress={handleExitSelectMode}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.headerGhostText}>Cancel</Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  testID="closet-body-btn"
+                  style={styles.headerGhost}
+                  onPress={retakeBody}
+                  accessibilityRole="button"
+                >
+                  <Image
+                    source={{ uri: ICON_BODY_INK }}
+                    style={styles.headerIcon}
+                    contentFit="contain"
+                  />
+                  <Text style={styles.headerGhostText}>Body</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
 
-      {/* Single primary Safety Lime CTA when composing garments */}
-      {activeTab === 'garments' && garments.length > 0 && (
-        <View style={styles.composeDock}>
-          <TouchableOpacity
-            style={[
-              styles.composeCta,
-              activeLayerIds.length === 0 && styles.composeCtaDisabled,
-            ]}
-            disabled={activeLayerIds.length === 0}
-            onPress={() => openComposeReveal(activeLayerIds, null)}
-            accessibilityRole="button"
-          >
-            <Text
-              style={[
-                styles.composeCtaText,
-                activeLayerIds.length === 0 && styles.composeCtaTextDisabled,
-              ]}
+          {/* Horizontally scrolling multi-select layer filter bar (Closet tab) */}
+          {activeTab === 'closet' && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.filterScroll}
+              contentContainerStyle={styles.filterTrack}
+              testID="closet-filter-scroll"
             >
-              {activeLayerIds.length > 0
-                ? `Try on (${activeLayerIds.length})`
-                : 'Tap garments to try on'}
-            </Text>
-          </TouchableOpacity>
+              {selectedSlots.length > 0 && (
+                <TouchableOpacity
+                  testID="closet-filter-clear"
+                  style={styles.filterClearChip}
+                  onPress={() => {
+                    setOpenMenuGarmentId(null);
+                    setSelectedSlots([]);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear layer filters"
+                >
+                  <Text style={styles.filterClearText}>Clear</Text>
+                </TouchableOpacity>
+              )}
+              {CLOSET_FILTER_SLOTS.map((slot) => {
+                const active = selectedSlots.includes(slot);
+                return (
+                  <TouchableOpacity
+                    key={slot}
+                    testID={`closet-filter-chip-${slot}`}
+                    style={[styles.filterChip, active && styles.filterChipActive]}
+                    onPress={() => toggleFilterSlot(slot)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                  >
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        active && styles.filterChipTextActive,
+                      ]}
+                    >
+                      {SLOT_DISPLAY_LABEL[slot]}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          {/* Main grid */}
+          {activeTab === 'closet' ? (
+            garments.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <View style={styles.emptyIconTile}>
+                  <Image
+                    source={{ uri: ICON_HANGER_MUTED }}
+                    style={styles.emptyIcon}
+                    contentFit="contain"
+                  />
+                </View>
+                <Text style={styles.emptyTitle}>Your closet is empty</Text>
+                <Text style={styles.emptySub}>
+                  Snap your first garment flat-lay or worn photo to build your digital rack.
+                </Text>
+                <TouchableOpacity
+                  testID="closet-add-garment-cta"
+                  style={styles.emptyCta}
+                  onPress={startAddAnotherGarment}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.emptyCtaText}>Add garment</Text>
+                </TouchableOpacity>
+              </View>
+            ) : filteredGarments.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyTitle}>No matching garments</Text>
+                <Text style={styles.emptySub}>
+                  Try selecting another layer or clear your active filters.
+                </Text>
+                <TouchableOpacity
+                  testID="closet-filter-empty-clear"
+                  style={styles.emptySecondaryCta}
+                  onPress={() => setSelectedSlots([])}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.emptySecondaryCtaText}>Clear filters</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <FlatList
+                data={filteredGarments}
+                keyExtractor={(item) => item.garmentId}
+                extraData={{ openMenuGarmentId, isSelecting, selectedGarmentIds }}
+                numColumns={2}
+                columnWrapperStyle={styles.gridRow}
+                contentContainerStyle={styles.gridContent}
+                renderItem={renderGarmentCard}
+                onScrollBeginDrag={() => {
+                  if (openMenuGarmentId) setOpenMenuGarmentId(null);
+                }}
+              />
+            )
+          ) : savedOutfits.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <View style={styles.emptyIconTile}>
+                <Image
+                  source={{ uri: ICON_BOOKMARK_MUTED }}
+                  style={styles.emptyIcon}
+                  contentFit="contain"
+                />
+              </View>
+              <Text style={styles.emptyTitle}>No favorites yet</Text>
+              <Text style={styles.emptySub}>
+                Swipe combinations in Mirror to save looks here.
+              </Text>
+              <TouchableOpacity
+                style={styles.emptySecondaryCta}
+                onPress={() => handleSelectTab('mirror')}
+                accessibilityRole="button"
+              >
+                <Image
+                  source={{ uri: ICON_MIRROR_ACTIVE }}
+                  style={styles.emptyBtnIcon}
+                  contentFit="contain"
+                />
+                <Text style={styles.emptySecondaryCtaText}>Open Mirror</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <FlatList
+              data={savedOutfits}
+              keyExtractor={(item) => item.outfitId}
+              numColumns={2}
+              columnWrapperStyle={styles.gridRow}
+              contentContainerStyle={styles.gridContent}
+              renderItem={renderOutfitCard}
+            />
+          )}
+
+          {/* Primary CTA dock on Closet tab */}
+          {activeTab === 'closet' && garments.length > 0 && (
+            <View style={styles.primaryDock}>
+              {isSelecting ? (
+                <TouchableOpacity
+                  testID="closet-bulk-delete-cta"
+                  style={[
+                    styles.bulkDeleteCta,
+                    selectedGarmentIds.length === 0 && styles.primaryCtaDisabled,
+                  ]}
+                  disabled={selectedGarmentIds.length === 0}
+                  onPress={handleDeleteSelected}
+                  accessibilityRole="button"
+                >
+                  <Text
+                    style={[
+                      styles.bulkDeleteCtaText,
+                      selectedGarmentIds.length === 0 && styles.primaryCtaTextDisabled,
+                    ]}
+                  >
+                    {selectedGarmentIds.length > 0
+                      ? `Delete selected (${selectedGarmentIds.length})`
+                      : 'Select items to delete'}
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  testID="closet-add-garment-cta"
+                  style={styles.primaryCta}
+                  onPress={startAddAnotherGarment}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.primaryCtaText}>Add garment</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
         </View>
       )}
 
-      {/* Post-graduation 3-tab bottom bar (Garments / Saved outfits / Mirror) */}
-      <View style={styles.tabBar}>
+      {/* Persistent post-graduation 3-tab bottom bar (Closet / Favorites / Mirror) */}
+      <View testID="staged-tab-bar" style={styles.tabBar}>
         <TouchableOpacity
-          style={[styles.tabItem, activeTab === 'garments' && styles.tabItemActive]}
-          onPress={() => setActiveTab('garments')}
+          testID="tab-closet"
+          style={[styles.tabItem, activeTab === 'closet' && styles.tabItemActive]}
+          onPress={() => handleSelectTab('closet')}
+          accessibilityRole="tab"
+          accessibilityLabel="Closet"
+          accessibilityState={{ selected: activeTab === 'closet' }}
         >
-          {activeTab === 'garments' && <View style={styles.tabActiveIndicator} />}
+          {activeTab === 'closet' && <View style={styles.tabActiveIndicator} />}
           <Image
             source={{
-              uri: activeTab === 'garments' ? ICON_HANGER_ACTIVE : ICON_HANGER_MUTED,
+              uri: activeTab === 'closet' ? ICON_HANGER_ACTIVE : ICON_HANGER_MUTED,
             }}
             style={styles.tabIcon}
             contentFit="contain"
           />
           <Text
-            style={[styles.tabLabel, activeTab === 'garments' && styles.tabLabelActive]}
+            style={[styles.tabLabel, activeTab === 'closet' && styles.tabLabelActive]}
             numberOfLines={1}
           >
-            Garments ({garments.length})
+            Closet ({garments.length})
           </Text>
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.tabItem, activeTab === 'outfits' && styles.tabItemActive]}
-          onPress={() => setActiveTab('outfits')}
+          testID="tab-favorites"
+          style={[styles.tabItem, activeTab === 'favorites' && styles.tabItemActive]}
+          onPress={() => handleSelectTab('favorites')}
+          accessibilityRole="tab"
+          accessibilityLabel="Favorites"
+          accessibilityState={{ selected: activeTab === 'favorites' }}
         >
-          {activeTab === 'outfits' && <View style={styles.tabActiveIndicator} />}
+          {activeTab === 'favorites' && <View style={styles.tabActiveIndicator} />}
           <Image
             source={{
-              uri: activeTab === 'outfits' ? ICON_BOOKMARK_ACTIVE : ICON_BOOKMARK_MUTED,
+              uri: activeTab === 'favorites' ? ICON_BOOKMARK_ACTIVE : ICON_BOOKMARK_MUTED,
             }}
             style={styles.tabIcon}
             contentFit="contain"
           />
           <Text
-            style={[styles.tabLabel, activeTab === 'outfits' && styles.tabLabelActive]}
+            style={[styles.tabLabel, activeTab === 'favorites' && styles.tabLabelActive]}
             numberOfLines={1}
           >
-            Saved outfits ({savedOutfits.length})
+            Favorites ({savedOutfits.length})
           </Text>
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={styles.tabItem}
-          onPress={openMirror}
-          accessibilityRole="button"
-          accessibilityLabel="Open Mirror"
+          testID="tab-mirror"
+          style={[styles.tabItem, activeTab === 'mirror' && styles.tabItemActive]}
+          onPress={() => handleSelectTab('mirror')}
+          accessibilityRole="tab"
+          accessibilityLabel="Mirror"
+          accessibilityState={{ selected: activeTab === 'mirror' }}
         >
-          <Image source={{ uri: ICON_MIRROR_MUTED }} style={styles.tabIcon} contentFit="contain" />
-          <Text style={styles.tabLabel} numberOfLines={1}>
+          {activeTab === 'mirror' && <View style={styles.tabActiveIndicator} />}
+          <Image
+            source={{
+              uri: activeTab === 'mirror' ? ICON_MIRROR_ACTIVE : ICON_MIRROR_MUTED,
+            }}
+            style={styles.tabIcon}
+            contentFit="contain"
+          />
+          <Text
+            style={[styles.tabLabel, activeTab === 'mirror' && styles.tabLabelActive]}
+            numberOfLines={1}
+          >
             Mirror
           </Text>
         </TouchableOpacity>
@@ -339,7 +637,7 @@ export function ClosetStage() {
           openMirror();
         }}
         onDelete={(outfit) =>
-          confirmDelete('Delete outfit?', 'Remove this saved look from your closet?', () => {
+          confirmDelete('Delete outfit?', 'Remove this saved look from your favorites?', () => {
             deleteSavedOutfit(outfit.outfitId);
             setDetailOutfit(null);
           })
@@ -353,6 +651,11 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: STUDIO.bg,
+  },
+  tabBody: {
+    flex: 1,
+  },
+  closetBody: {
     paddingTop: 60,
   },
   header: {
@@ -360,7 +663,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.page,
-    paddingBottom: SPACING.md,
+    paddingBottom: SPACING.sm,
   },
   headerTitle: {
     fontSize: 31,
@@ -394,24 +697,56 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: STUDIO.ink,
   },
-  headerAdd: {
-    height: 36,
-    paddingHorizontal: 15,
+  filterScroll: {
+    flexGrow: 0,
+    marginBottom: SPACING.sm,
+  },
+  filterTrack: {
+    paddingHorizontal: SPACING.page,
+    gap: 8,
+    alignItems: 'center',
+  },
+  filterChip: {
+    height: 34,
+    paddingHorizontal: 14,
     borderRadius: RADIUS.pill,
-    backgroundColor: STUDIO.accentLime,
+    backgroundColor: STUDIO.surface,
     borderWidth: 1,
-    borderColor: STUDIO.ctaBorder,
+    borderColor: STUDIO.borderHairline,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerAddText: {
-    fontSize: 13.5,
+  filterChipActive: {
+    backgroundColor: STUDIO.ink,
+    borderColor: STUDIO.ink,
+  },
+  filterChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: STUDIO.inkSecondary,
+  },
+  filterChipTextActive: {
+    color: STUDIO.surface,
     fontWeight: '700',
-    color: STUDIO.accentContrastOnLime,
+  },
+  filterClearChip: {
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterClearText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: STUDIO.inkSecondary,
   },
   gridContent: {
     paddingHorizontal: SPACING.page,
-    paddingBottom: 112,
+    paddingBottom: 24,
     gap: SPACING.grid,
   },
   gridRow: {
@@ -479,19 +814,82 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
-  selectedBadge: {
+  ellipsisBtn: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 28,
+    height: 28,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.glassBg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 3,
+  },
+  ellipsisBtnActive: {
+    backgroundColor: STUDIO.surface,
+    borderColor: STUDIO.borderStrong,
+  },
+  ellipsisText: {
+    color: STUDIO.ink,
+    fontSize: 15,
+    fontWeight: '700',
+    lineHeight: 17,
+  },
+  inlineMenu: {
+    position: 'absolute',
+    top: 40,
+    right: 8,
+    minWidth: 126,
+    backgroundColor: STUDIO.surface,
+    borderRadius: RADIUS.sm,
+    borderWidth: 1,
+    borderColor: STUDIO.borderStrong,
+    zIndex: 20,
+    shadowColor: STUDIO.shadowColor,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    elevation: 6,
+    overflow: 'hidden',
+  },
+  inlineMenuItem: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  inlineMenuDivider: {
+    height: 1,
+    backgroundColor: STUDIO.borderHairline,
+  },
+  inlineMenuItemText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: STUDIO.ink,
+  },
+  inlineMenuDeleteText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: STUDIO.danger,
+  },
+  selectIndicator: {
     position: 'absolute',
     top: 8,
     right: 8,
     width: 24,
     height: 24,
     borderRadius: RADIUS.pill,
-    backgroundColor: STUDIO.accentLime,
+    backgroundColor: STUDIO.glassBg,
     borderWidth: 1.5,
-    borderColor: STUDIO.accentBorder,
+    borderColor: STUDIO.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 2,
+  },
+  selectedBadge: {
+    backgroundColor: STUDIO.accentLime,
+    borderColor: STUDIO.accentBorder,
   },
   selectedBadgeText: {
     color: STUDIO.accentContrastOnLime,
@@ -607,13 +1005,13 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: -0.15,
   },
-  composeDock: {
+  primaryDock: {
     paddingHorizontal: SPACING.page,
     paddingTop: SPACING.sm,
     paddingBottom: SPACING.sm,
     backgroundColor: STUDIO.bg,
   },
-  composeCta: {
+  primaryCta: {
     width: '100%',
     height: 54,
     borderRadius: RADIUS.md,
@@ -623,18 +1021,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  composeCtaDisabled: {
+  primaryCtaDisabled: {
     backgroundColor: STUDIO.ctaDisabledBg,
     borderColor: STUDIO.borderHairline,
   },
-  composeCtaText: {
+  primaryCtaText: {
     color: STUDIO.ctaText,
     fontSize: 16,
     fontWeight: '700',
     letterSpacing: -0.2,
   },
-  composeCtaTextDisabled: {
+  primaryCtaTextDisabled: {
     color: STUDIO.ctaDisabledText,
+  },
+  bulkDeleteCta: {
+    width: '100%',
+    height: 54,
+    borderRadius: RADIUS.md,
+    backgroundColor: STUDIO.dangerBg,
+    borderWidth: 1,
+    borderColor: STUDIO.dangerBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bulkDeleteCtaText: {
+    color: STUDIO.danger,
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: -0.2,
   },
   tabBar: {
     flexDirection: 'row',
