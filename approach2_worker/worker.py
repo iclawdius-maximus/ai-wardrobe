@@ -70,7 +70,12 @@ from .poses import (
     pose_layer_storage_path,
 )
 from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
-from .track1_synth import Track1Flux2KleinEngine, Track1QwenEngine
+from .track1_synth import (
+    POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER,
+    POSE_TRACK1_DEFAULT_QUANT_MODE,
+    Track1Flux2KleinEngine,
+    Track1QwenEngine,
+)
 from .track2_dag import (
     LAYER_ASSET_ENGINE,
     Track2OcclusionDAG,
@@ -522,11 +527,42 @@ class Approach2Worker:
                 payload.get("apply_lock_control") or payload.get("appply_lock_control")
             ),
         }
+        # Pose jobs (`avatar_pose` and `garment_pose_render`) run Track1QwenEngine
+        # directly (avatar re-posing, plus Track-1 slot/accessory passes inside
+        # `garment_pose_render`). Defaulting to pod env `APPROACH2_QWEN_PRECISION=nf4`
+        # without sensitive-layer skip-modules or the Lightning scheduler caused
+        # full-body NF4 Van-Gogh/mosaic corruption (arcface 0.05-0.12). Apply the
+        # repo's proven mosaic-free Track-1 steering (`int8` transformer with BF16
+        # sensitive skip-modules + `lightning_scheduler=True`) unless explicitly
+        # overridden in the job payload.
+        if job_type in ("avatar_pose", "garment_pose_render"):
+            _explicit_qm = str(payload.get("quant_mode") or "").strip().lower()
+            if not _explicit_qm and not _prec:
+                os.environ["APPROACH2_QWEN_PRECISION"] = POSE_TRACK1_DEFAULT_QUANT_MODE
+                _dbg_flags["quant_mode"] = POSE_TRACK1_DEFAULT_QUANT_MODE
+            elif _explicit_qm:
+                os.environ["APPROACH2_QWEN_PRECISION"] = (
+                    "int8" if _explicit_qm == "nf8" else _explicit_qm
+                )
+                _dbg_flags["quant_mode"] = _explicit_qm
+            else:
+                _dbg_flags["quant_mode"] = _prec
+            if "lightning_scheduler" not in payload:
+                _dbg_flags["lightning_scheduler"] = POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER
+
         for _eng in (getattr(self, "track1_qwen", None), getattr(self, "track1_flux2", None)):
             if _eng is not None:
                 _eng.debug_flags = dict(_dbg_flags)
 
         log(f"Processing job={job_id} type={job_type} engine={engine}")
+        if job_type in ("avatar_pose", "garment_pose_render"):
+            log(
+                f"Pose Track-1 steering job={job_id} type={job_type} "
+                f"quant_mode={_dbg_flags.get('quant_mode')} "
+                f"precision_env={os.environ.get('APPROACH2_QWEN_PRECISION')} "
+                f"lightning_scheduler={_dbg_flags.get('lightning_scheduler')} "
+                f"lora_off_40step={_dbg_flags.get('lora_off_40step')}"
+            )
 
         if job_type == "measure":
             images = payload.get("images") or []

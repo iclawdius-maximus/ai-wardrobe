@@ -43,6 +43,27 @@ VERTICAL_PROPORTION_PROMPT_CLAUSE = (
     "single person alone against a plain empty light-grey studio backdrop, no other people or objects."
 )
 
+# Sensitive entry/exit/timestep modules in QwenImageTransformer2DModel (~100 MB total in BF16):
+# keeping these out of 4-bit/8-bit quantization preserves fine skin/fabric texture without blowing VRAM.
+SENSITIVE_SKIP_MODULES: List[str] = ["img_in", "txt_in", "proj_out", "norm_out", "time_text_embed"]
+
+# Mosaic-free Track-1 steering defaults for pose jobs (`avatar_pose` and `garment_pose_render`).
+# Campaign evidence (2026-12-02 Attempt 34b): plain NF4 and even nf4_safe_all produce full-body
+# Van-Gogh/mosaic corruption, whereas `int8` (8-bit transformer skipping SENSITIVE_SKIP_MODULES
+# in BF16 + 4-bit NF4 text_encoder) eliminates the mosaic cleanly. Pairing with
+# `lightning_scheduler=True` configures FlowMatchEulerDiscreteScheduler (base_shift=max_shift=ln(3),
+# shift_terminal=None) to match the 8-step Lightning LoRA training schedule.
+POSE_TRACK1_DEFAULT_QUANT_MODE = "int8"
+POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER = True
+
+# Ordered CUDA OOM fallback ladder when a higher-precision quant_mode exceeds device VRAM
+# (e.g. a 24 GB RTX 4090 claiming a job configured for 48 GB L40 `int8`).
+_OOM_QUANT_FALLBACK: Dict[str, str] = {
+    "bf16": "int8",
+    "int8": "nf4_safe_all",
+    "nf4_safe": "nf4_safe_all",
+}
+
 
 def build_retry_amendment(
     stage_layers: List[Dict[str, Any]],
@@ -669,13 +690,27 @@ class _BaseTrack1Engine:
             f"-> canvas={w}x{h} scale={av_meta['scale']:.4f} "
             f"pad=({av_meta['pad_x']},{av_meta['pad_y']}) bg={av_meta['bg_rgb']}"
         )
-        out = self._run_multiref_edit(
-            [av_pil],
-            str(prompt),
-            seed=seed,
-            width=w,
-            height=h,
-        )
+        prev_dbg = dict(getattr(self, "debug_flags", None) or {})
+        pose_dbg = dict(prev_dbg)
+        if not str(pose_dbg.get("quant_mode") or "").strip():
+            env_prec = str(os.environ.get("APPROACH2_QWEN_PRECISION") or "").strip().lower()
+            if env_prec in ("nf4_safe", "nf4_safe_all", "nf8", "int8", "bf16"):
+                pose_dbg["quant_mode"] = "int8" if env_prec == "nf8" else env_prec
+            else:
+                pose_dbg["quant_mode"] = POSE_TRACK1_DEFAULT_QUANT_MODE
+        if "lightning_scheduler" not in pose_dbg:
+            pose_dbg["lightning_scheduler"] = POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER
+        self.debug_flags = pose_dbg
+        try:
+            out = self._run_multiref_edit(
+                [av_pil],
+                str(prompt),
+                seed=seed,
+                width=w,
+                height=h,
+            )
+        finally:
+            self.debug_flags = prev_dbg
         pad_x = int(av_meta["pad_x"])
         pad_y = int(av_meta["pad_y"])
         new_w = int(av_meta["new_w"])
@@ -1412,10 +1447,6 @@ class Track1QwenEngine(_BaseTrack1Engine):
         weight_dtype = torch.bfloat16 if bf16_ok else torch.float16
         print(f"[track1A] GPU bf16-capable: {bf16_ok} -> weight dtype {weight_dtype}")
 
-        # Sensitive entry/exit/timestep modules in QwenImageTransformer2DModel (~100 MB total in BF16):
-        # keeping these out of 4-bit/8-bit quantization preserves fine fabric texture without blowing VRAM.
-        SENSITIVE_SKIP_MODULES = ["img_in", "txt_in", "proj_out", "norm_out", "time_text_embed"]
-
         quant_mode = self._resolve_quant_mode()
         self._loaded_quant_mode = quant_mode
         print(f"[track1A] QUANT_MODE={quant_mode}")
@@ -1561,7 +1592,9 @@ class Track1QwenEngine(_BaseTrack1Engine):
             lora_note = "skipped (H3 control)"
             print(f"[track1A] Lightning LoRA status: {lora_note}")
             self.last_lora_note = lora_note
+            self._default_scheduler_config = dict(getattr(pipe.scheduler, "config", {}) or {})
             pipe.enable_model_cpu_offload()
+            self._loaded_pipe = pipe
             return pipe
         try:
             import glob as _glob
@@ -1634,9 +1667,15 @@ class Track1QwenEngine(_BaseTrack1Engine):
     ) -> np.ndarray:
         import torch
 
+        _dbg = getattr(self, "debug_flags", None) or {}
+        _is_control = bool(_dbg.get("lora_off_40step"))
+
         desired_qm = self._resolve_quant_mode()
         if getattr(self, "_loaded_quant_mode", None) not in (None, desired_qm):
             print(f"[track1A] quant_mode changed ({self._loaded_quant_mode} -> {desired_qm}); evicting cached pipe")
+            self.vram.evict(self.group_name)
+        elif not _is_control and str(getattr(self, "last_lora_note", "")).startswith("skipped"):
+            print("[track1A] cached pipe skipped Lightning LoRA (H3 control); evicting to reload with LoRA")
             self.vram.evict(self.group_name)
 
         def _evict_qwen(p: Any) -> None:
@@ -1651,30 +1690,35 @@ class Track1QwenEngine(_BaseTrack1Engine):
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
 
-        try:
-            pipe = self.vram.acquire(self.group_name, self._load_pipeline, evict_fn=_evict_qwen)
-        except RuntimeError as load_exc:
-            if "out of memory" in str(load_exc).lower() and desired_qm == "nf4_safe":
-                peak_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
-                print(
-                    f"[track1A] WARN QUANT_MODE=nf4_safe OOM during load (peak={peak_gb:.2f}GB): {load_exc} "
-                    "-> retrying with nf4_safe_all (transformer+text_encoder quant + skip_modules)"
-                )
-                self.vram.evict(self.group_name)
-                self.debug_flags = dict(getattr(self, "debug_flags", None) or {}, quant_mode="nf4_safe_all")
+        while True:
+            try:
                 pipe = self.vram.acquire(self.group_name, self._load_pipeline, evict_fn=_evict_qwen)
-            else:
-                raise
+                break
+            except RuntimeError as load_exc:
+                next_qm = _OOM_QUANT_FALLBACK.get(desired_qm)
+                if "out of memory" in str(load_exc).lower() and next_qm:
+                    peak_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
+                    print(
+                        f"[track1A] WARN QUANT_MODE={desired_qm} OOM during load (peak={peak_gb:.2f}GB): {load_exc} "
+                        f"-> retrying with {next_qm}"
+                    )
+                    self.vram.evict(self.group_name)
+                    self.debug_flags = dict(getattr(self, "debug_flags", None) or {}, quant_mode=next_qm)
+                    desired_qm = next_qm
+                else:
+                    raise
         gen = torch.Generator(device="cuda" if torch.cuda.is_available() else "cpu").manual_seed(seed)
         # H3 (v24): payload-driven base-model control — no Lightning LoRA,
         # 40 steps, true guidance. QwenImageEditPlusPipeline silently disables
-        # true_cfg_scale when negative_prompt is None, so pass " " explicitly.
+        # true_cfg_scale when negative_prompt is None, so pass " " explicitly
+        # whenever _is_control or _cfg > 1.0.
         _dbg = getattr(self, "debug_flags", None) or {}
         _is_control = bool(_dbg.get("lora_off_40step"))
         _use_lightning_sched = bool(_dbg.get("lightning_scheduler")) and not _is_control
         _ref_mode = str(_dbg.get("ref_mode") or "").strip().lower()
         _steps = 40 if _is_control else 8
         _cfg = 4.0 if _is_control else float(os.environ.get("APPROACH2_QWEN_CFG", "1.0"))
+        _need_neg_prompt = _is_control or (_cfg > 1.0)
         # Per-job LoRA toggle (works even when pipeline is cached across jobs)
         if _is_control:
             if hasattr(pipe, "disable_lora"):
@@ -1718,7 +1762,8 @@ class Track1QwenEngine(_BaseTrack1Engine):
         except Exception as _sched_exc:
             print(f"[track1A] WARN scheduler toggle failed: {_sched_exc}")
         print(
-            f"[track1A] render params: steps={_steps} cfg={_cfg} lora={getattr(self, 'last_lora_note', 'unknown')} "
+            f"[track1A] render params: steps={_steps} cfg={_cfg} quant_mode={desired_qm} "
+            f"lora={getattr(self, 'last_lora_note', 'unknown')} "
             f"imgs={len(images)} ref_mode={_ref_mode or 'joint'} lightning_sched={_use_lightning_sched} res={width}x{height} seed={seed}"
         )
 
@@ -1752,7 +1797,7 @@ class Track1QwenEngine(_BaseTrack1Engine):
                     max_sequence_length=512,
                 )
                 neg_embeds, neg_embeds_mask = None, None
-                if _is_control:
+                if _need_neg_prompt:
                     neg_embeds, neg_embeds_mask = pipe.encode_prompt(
                         image=cond_imgs,
                         prompt=" ",
@@ -1786,7 +1831,7 @@ class Track1QwenEngine(_BaseTrack1Engine):
                 "height": height,
                 "generator": gen,
             }
-            if _is_control and neg_embeds is not None:
+            if _need_neg_prompt and neg_embeds is not None:
                 call_kwargs["negative_prompt"] = None
                 call_kwargs["negative_prompt_embeds"] = neg_embeds
                 call_kwargs["negative_prompt_embeds_mask"] = neg_embeds_mask
@@ -1795,33 +1840,50 @@ class Track1QwenEngine(_BaseTrack1Engine):
             try:
                 result = pipe(**call_kwargs)
             except RuntimeError as fwd_exc:
-                if "out of memory" in str(fwd_exc).lower() and getattr(self, "_loaded_quant_mode", None) == "nf4_safe":
+                loaded_qm = str(getattr(self, "_loaded_quant_mode", None) or desired_qm)
+                next_qm = _OOM_QUANT_FALLBACK.get(loaded_qm)
+                if "out of memory" in str(fwd_exc).lower() and next_qm:
                     peak_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
                     print(
-                        f"[track1A] WARN QUANT_MODE=nf4_safe OOM during forward (peak={peak_gb:.2f}GB): {fwd_exc} "
-                        "-> retrying with nf4_safe_all (quantize transformer+text_encoder with skip_modules)"
+                        f"[track1A] WARN QUANT_MODE={loaded_qm} OOM during forward (peak={peak_gb:.2f}GB): {fwd_exc} "
+                        f"-> retrying with {next_qm}"
                     )
                     self.vram.evict(self.group_name)
-                    self.debug_flags = dict(getattr(self, "debug_flags", None) or {}, quant_mode="nf4_safe_all")
+                    self.debug_flags = dict(getattr(self, "debug_flags", None) or {}, quant_mode=next_qm)
                     return self._run_multiref_edit(images, prompt, seed=seed, width=width, height=height)
                 raise
         else:
             print(f"[track1A] PIPE CALL: cfg={_cfg} steps={_steps} imgs={len(images)} res={width}x{height}")
-            result = pipe(
-                image=images,
-                prompt=prompt,
-                num_inference_steps=_steps,
-                # Lightx2v Lightning is DISTILLED for cfg=1.0; the old 4.0 guidance
-                # corrupted generation into mosaic texture (attempts 2-10) — but the
-                # H3 control run deliberately uses the BASE model at cfg=4.0.
-                true_cfg_scale=_cfg,
-                # H3 control: negative_prompt=" " is MANDATORY — passing None makes
-                # QwenImageEditPlusPipeline silently disable true_cfg_scale.
-                negative_prompt=(" " if _is_control else None),
-                width=width,
-                height=height,
-                generator=gen,
-            )
+            try:
+                result = pipe(
+                    image=images,
+                    prompt=prompt,
+                    num_inference_steps=_steps,
+                    # Lightx2v Lightning is DISTILLED for cfg=1.0; the old 4.0 guidance
+                    # corrupted generation into mosaic texture (attempts 2-10) — but the
+                    # H3 control run deliberately uses the BASE model at cfg=4.0.
+                    true_cfg_scale=_cfg,
+                    # negative_prompt=" " is MANDATORY whenever true_cfg_scale > 1.0 (or H3
+                    # control) — passing None makes QwenImageEditPlusPipeline silently
+                    # disable true_cfg_scale.
+                    negative_prompt=(" " if _need_neg_prompt else None),
+                    width=width,
+                    height=height,
+                    generator=gen,
+                )
+            except RuntimeError as fwd_exc:
+                loaded_qm = str(getattr(self, "_loaded_quant_mode", None) or desired_qm)
+                next_qm = _OOM_QUANT_FALLBACK.get(loaded_qm)
+                if "out of memory" in str(fwd_exc).lower() and next_qm:
+                    peak_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
+                    print(
+                        f"[track1A] WARN QUANT_MODE={loaded_qm} OOM during forward (peak={peak_gb:.2f}GB): {fwd_exc} "
+                        f"-> retrying with {next_qm}"
+                    )
+                    self.vram.evict(self.group_name)
+                    self.debug_flags = dict(getattr(self, "debug_flags", None) or {}, quant_mode=next_qm)
+                    return self._run_multiref_edit(images, prompt, seed=seed, width=width, height=height)
+                raise
         out = np.array(result.images[0].convert("RGB"), dtype=np.uint8)
         import hashlib as _hashlib
         peak_alloc_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0

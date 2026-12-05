@@ -1361,3 +1361,334 @@ def test_worker_avatar_pose_keeps_highest_arcface_attempt_and_seed(tmp_path: Pat
     uploaded_img_b = np.array(Image.open(io.BytesIO(uploaded[-1][1])).convert("RGB"))
     assert tuple(uploaded_img_b[0, 0].tolist()) == (210, 220, 230)
 
+
+# ---------------------------------------------------------------------------
+# 7. Mosaic-free Track-1 precision & Lightning scheduler steering for pose jobs
+# ---------------------------------------------------------------------------
+
+
+def test_worker_avatar_pose_sets_mosaic_free_precision_and_lightning_steering(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """avatar_pose MUST steer Track1QwenEngine away from plain NF4 (mosaic corruption)
+    onto the repo's proven mosaic-free config (`int8` w/ BF16 sensitive skip-modules
+    + `lightning_scheduler=True`) via APPROACH2_QWEN_PRECISION and debug_flags,
+    while honoring explicit payload overrides.
+    """
+    import os
+    from PIL import Image
+    from approach2_worker.track1_synth import (
+        POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER,
+        POSE_TRACK1_DEFAULT_QUANT_MODE,
+    )
+
+    monkeypatch.setenv("APPROACH2_QWEN_PRECISION", "nf4")
+
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="",
+        supabase_service_key="",
+        synthetic_mode=True,
+    )
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.return_value = None
+    fake_supa.upload_file.side_effect = lambda _p, remote: f"https://cdn.example.com/{remote}"
+    worker = Approach2Worker(cfg, supa=fake_supa)
+
+    neutral_path = tmp_path / "neutral_steer.png"
+    Image.fromarray(np.full((128, 96, 3), (238, 240, 243), dtype=np.uint8)).save(neutral_path)
+
+    base_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    worker.perception.analyze_person = lambda rgb: _make_fake_perc(  # type: ignore[method-assign]
+        128, 96, body_height_px=100.0, face_vec=base_vec
+    )
+    worker.perception.compose_mode3a_studio_twin = lambda rgb: (  # type: ignore[method-assign]
+        rgb.copy(),
+        _make_fake_perc(128, 96, body_height_px=100.0, face_vec=base_vec),
+    )
+
+    observed: List[Dict[str, Any]] = []
+
+    def _spy_gen_pose(rgb: np.ndarray, spec: Any, *, seed: int = 42) -> np.ndarray:
+        observed.append(
+            {
+                "env_precision": os.environ.get("APPROACH2_QWEN_PRECISION"),
+                "debug_flags": dict(worker.track1_qwen.debug_flags),
+                "resolved_quant_mode": worker.track1_qwen._resolve_quant_mode(),
+            }
+        )
+        return rgb.copy()
+
+    worker.track1_qwen.generate_avatar_pose = _spy_gen_pose  # type: ignore[method-assign]
+
+    # Case A: Default payload (no precision/quant_mode/lightning_scheduler keys) -> mosaic-free defaults
+    out = worker.process_job(
+        {
+            "id": "job_pose_steer_default",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_steer_mode3a",
+                "subject_id": "subj_steer",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "hand_on_hip",
+                "seed": 42,
+            },
+        }
+    )
+    assert out["status"] == "complete"
+    assert len(observed) == 1
+    assert observed[0]["env_precision"] == POSE_TRACK1_DEFAULT_QUANT_MODE == "int8"
+    assert observed[0]["debug_flags"]["quant_mode"] == "int8"
+    assert observed[0]["debug_flags"]["lightning_scheduler"] is POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER
+    assert observed[0]["debug_flags"]["lightning_scheduler"] is True
+    assert observed[0]["resolved_quant_mode"] == "int8"
+
+    # Case B: Explicit payload override (e.g. H3 bf16 40-step oracle control) MUST be honored
+    observed.clear()
+    out_h3 = worker.process_job(
+        {
+            "id": "job_pose_steer_h3",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_steer_mode3a",
+                "subject_id": "subj_steer",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "three_quarter_turn",
+                "precision": "bf16",
+                "lora_off_40step": True,
+                "lightning_scheduler": False,
+                "seed": 42,
+            },
+        }
+    )
+    assert out_h3["status"] == "complete"
+    assert len(observed) == 1
+    assert observed[0]["env_precision"] == "bf16"
+    assert observed[0]["debug_flags"]["quant_mode"] == "bf16"
+    assert observed[0]["debug_flags"]["lora_off_40step"] is True
+    assert observed[0]["debug_flags"]["lightning_scheduler"] is False
+    assert observed[0]["resolved_quant_mode"] == "bf16"
+
+
+def test_worker_garment_pose_render_sets_identical_track1_pose_steering(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """garment_pose_render MUST apply the identical Track-1 precision + lightning_scheduler
+    steering on self.track1_qwen (passed as track1_fallback into Track2OcclusionDAG).
+    """
+    import os
+    from PIL import Image
+    from approach2_worker import worker as worker_mod
+
+    monkeypatch.setenv("APPROACH2_QWEN_PRECISION", "nf4")
+
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="",
+        supabase_service_key="",
+        synthetic_mode=True,
+    )
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.return_value = None
+    fake_supa.upload_file.side_effect = lambda _p, remote: f"https://cdn.example.com/{remote}"
+    worker = Approach2Worker(cfg, supa=fake_supa)
+
+    pose_twin_path = tmp_path / "pose_twin_steer.png"
+    garment_path = tmp_path / "garment_steer.png"
+    Image.fromarray(np.full((128, 96, 3), (210, 200, 195), dtype=np.uint8)).save(pose_twin_path)
+    Image.fromarray(np.full((64, 64, 3), (40, 90, 150), dtype=np.uint8)).save(garment_path)
+
+    captured_dag_steering: List[Dict[str, Any]] = []
+    orig_dag_cls = worker_mod.Track2OcclusionDAG
+
+    class _SpyDAG(orig_dag_cls):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            t1 = self.track1_fallback
+            captured_dag_steering.append(
+                {
+                    "env_precision": os.environ.get("APPROACH2_QWEN_PRECISION"),
+                    "debug_flags": dict(getattr(t1, "debug_flags", {}) or {}),
+                    "resolved_quant_mode": t1._resolve_quant_mode(),
+                }
+            )
+
+    monkeypatch.setattr(worker_mod, "Track2OcclusionDAG", _SpyDAG)
+
+    out = worker.process_job(
+        {
+            "id": "job_gpr_steer_1",
+            "job_type": "garment_pose_render",
+            "payload": {
+                "avatar_id": "av_subj_gs_mode3a",
+                "subject_id": "subj_gs",
+                "pose_id": "hand_on_hip",
+                "pose_avatar_uri": str(pose_twin_path),
+                "garment_id": "g_legwear_1",
+                "slot": "legwear",
+                "z_index": 15,
+                "size": "M",
+                "image_uri": str(garment_path),
+                "garment_photo_type": "flat-lay",
+            },
+        }
+    )
+
+    assert out["status"] == "complete"
+    assert len(captured_dag_steering) == 1
+    assert captured_dag_steering[0]["env_precision"] == "int8"
+    assert captured_dag_steering[0]["debug_flags"]["quant_mode"] == "int8"
+    assert captured_dag_steering[0]["debug_flags"]["lightning_scheduler"] is True
+    assert captured_dag_steering[0]["resolved_quant_mode"] == "int8"
+
+
+def test_generate_avatar_pose_direct_and_multiref_edit_steering_contract(monkeypatch) -> None:
+    """Verify:
+    1. Direct generate_avatar_pose() upgrades plain NF4/empty debug_flags to mosaic-free
+       `int8` + `lightning_scheduler=True` for the pass and restores debug_flags after.
+    2. _run_multiref_edit configures FlowMatchEulerDiscreteScheduler when lightning_scheduler=True,
+       passes negative_prompt=' ' whenever lora_off_40step=True OR true_cfg_scale > 1.0,
+       and falls back cleanly from int8 -> nf4_safe_all on CUDA OOM.
+    """
+    import math
+    from PIL import Image
+    from approach2_worker.perception import PerceptionSuite
+    from approach2_worker.track1_synth import Track1QwenEngine
+    from approach2_worker.vram_manager import VRAMResidencyManager
+
+    monkeypatch.setenv("APPROACH2_QWEN_PRECISION", "nf4")
+    monkeypatch.setenv("APPROACH2_QWEN_CFG", "1.0")
+
+    vram = VRAMResidencyManager()
+    engine = Track1QwenEngine(
+        vram,
+        PerceptionSuite(vram, synthetic_mode=True),
+        synthetic_mode=False,
+    )
+    assert engine.debug_flags == {}
+
+    # Part 1: direct generate_avatar_pose enforces mosaic-free steering & restores debug_flags
+    seen_inside: Dict[str, Any] = {}
+
+    def _spy_multiref(images, prompt, *, seed=42, width=768, height=1024):
+        seen_inside["debug_flags"] = dict(engine.debug_flags)
+        seen_inside["resolved_quant_mode"] = engine._resolve_quant_mode()
+        return np.array(images[0], dtype=np.uint8)
+
+    engine._run_multiref_edit = _spy_multiref  # type: ignore[method-assign]
+    neutral = np.full((128, 96, 3), (238, 240, 243), dtype=np.uint8)
+    engine.generate_avatar_pose(neutral, POSE_CATALOG["hand_on_hip"], seed=42)
+
+    assert seen_inside["debug_flags"]["quant_mode"] == "int8"
+    assert seen_inside["debug_flags"]["lightning_scheduler"] is True
+    assert seen_inside["resolved_quant_mode"] == "int8"
+    assert engine.debug_flags == {}  # cleanly restored
+
+    # Part 2: exercise real _run_multiref_edit with mocked diffusers/torch
+    vram2 = VRAMResidencyManager()
+    engine2 = Track1QwenEngine(
+        vram2,
+        PerceptionSuite(vram2, synthetic_mode=True),
+        synthetic_mode=False,
+    )
+
+    scheduler_configs: List[Dict[str, Any]] = []
+    pipe_calls: List[Dict[str, Any]] = []
+    load_modes: List[str] = []
+
+    class _FakeScheduler:
+        def __init__(self, cfg: Dict[str, Any]) -> None:
+            self.config = dict(cfg)
+
+        @classmethod
+        def from_config(cls, cfg: Dict[str, Any]) -> "_FakeScheduler":
+            scheduler_configs.append(dict(cfg))
+            return cls(cfg)
+
+    fake_diffusers = types.ModuleType("diffusers")
+    fake_diffusers.FlowMatchEulerDiscreteScheduler = _FakeScheduler  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "diffusers", fake_diffusers)
+
+    class _FakeGen:
+        def manual_seed(self, _s: int) -> "_FakeGen":
+            return self
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(  # type: ignore[attr-defined]
+        is_available=lambda: False,
+        reset_peak_memory_stats=lambda: None,
+        max_memory_allocated=lambda: 0,
+        max_memory_reserved=lambda: 0,
+    )
+    fake_torch.Generator = lambda device="cpu": _FakeGen()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    class _FakePipe:
+        def __init__(self) -> None:
+            self.scheduler = _FakeScheduler({"default": True})
+            self.lora_enabled = True
+
+        def disable_lora(self) -> None:
+            self.lora_enabled = False
+
+        def enable_lora(self) -> None:
+            self.lora_enabled = True
+
+        def __call__(self, **kwargs: Any) -> Any:
+            pipe_calls.append(dict(kwargs))
+            out_img = Image.new("RGB", (kwargs["width"], kwargs["height"]), (180, 185, 190))
+            return types.SimpleNamespace(images=[out_img])
+
+    oom_once = {"armed": False}
+
+    def _fake_load_pipeline() -> _FakePipe:
+        qm = engine2._resolve_quant_mode()
+        load_modes.append(qm)
+        if oom_once["armed"] and qm == "int8":
+            oom_once["armed"] = False
+            raise RuntimeError("CUDA out of memory. Tried to allocate 5.29 GiB")
+        engine2._loaded_quant_mode = qm
+        engine2._default_scheduler_config = {"default": True}
+        engine2.last_lora_note = "loaded:lightning8"
+        return _FakePipe()
+
+    engine2._load_pipeline = _fake_load_pipeline  # type: ignore[method-assign]
+    sample_pil = Image.new("RGB", (64, 96), (238, 240, 243))
+
+    # Case A: Pose default (int8 + lightning_scheduler=True, cfg=1.0)
+    engine2.debug_flags = {"quant_mode": "int8", "lightning_scheduler": True}
+    engine2._run_multiref_edit([sample_pil], "Repose Picture 1", seed=42, width=64, height=96)
+    assert load_modes[-1] == "int8"
+    assert scheduler_configs[-1]["shift_terminal"] is None
+    assert math.isclose(scheduler_configs[-1]["base_shift"], math.log(3))
+    assert math.isclose(scheduler_configs[-1]["max_shift"], math.log(3))
+    assert pipe_calls[-1]["num_inference_steps"] == 8
+    assert pipe_calls[-1]["true_cfg_scale"] == 1.0
+    assert pipe_calls[-1]["negative_prompt"] is None
+
+    # Case B: H3 control (lora_off_40step=True) -> 40 steps, cfg=4.0, negative_prompt=" "
+    engine2.debug_flags = {"quant_mode": "int8", "lora_off_40step": True, "lightning_scheduler": True}
+    engine2._run_multiref_edit([sample_pil], "Repose Picture 1", seed=42, width=64, height=96)
+    assert scheduler_configs[-1] == {"default": True}
+    assert pipe_calls[-1]["num_inference_steps"] == 40
+    assert pipe_calls[-1]["true_cfg_scale"] == 4.0
+    assert pipe_calls[-1]["negative_prompt"] == " "
+
+    # Case C: Non-control true_cfg_scale > 1.0 -> negative_prompt=" " MUST still be passed
+    monkeypatch.setenv("APPROACH2_QWEN_CFG", "2.5")
+    engine2.debug_flags = {"quant_mode": "int8", "lightning_scheduler": True}
+    engine2._run_multiref_edit([sample_pil], "Repose Picture 1", seed=42, width=64, height=96)
+    assert pipe_calls[-1]["true_cfg_scale"] == 2.5
+    assert pipe_calls[-1]["negative_prompt"] == " "
+
+    # Case D: CUDA OOM loading int8 (e.g. 24GB 4090) -> falls back cleanly to nf4_safe_all
+    monkeypatch.setenv("APPROACH2_QWEN_CFG", "1.0")
+    vram2.evict(engine2.group_name)
+    engine2._loaded_quant_mode = None
+    oom_once["armed"] = True
+    load_modes.clear()
+    engine2.debug_flags = {"quant_mode": "int8", "lightning_scheduler": True}
+    engine2._run_multiref_edit([sample_pil], "Repose Picture 1", seed=42, width=64, height=96)
+    assert load_modes == ["int8", "nf4_safe_all"]
+    assert engine2._loaded_quant_mode == "nf4_safe_all"
+
