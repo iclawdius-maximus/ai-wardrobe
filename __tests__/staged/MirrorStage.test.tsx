@@ -767,9 +767,8 @@ describe('MirrorStage', () => {
     expect(queryByTestId('mirror-layer-asset-inner_top-g_top_1')).toBeNull();
   });
 
-  it('wires Closet back button, Try on CTA, and ClosetStage Mirror tab switch', async () => {
+  it('omits Closet back button in Mirror header, wires Try on CTA, and keeps tab bar visible on Mirror tab', async () => {
     const openComposeReveal = jest.fn();
-    const onBackToCloset = jest.fn();
     const openMirror = jest.fn();
 
     mockUseWardrobe.mockReturnValue(
@@ -780,16 +779,27 @@ describe('MirrorStage', () => {
       }),
     );
 
-    const { getByTestId } = await render(<MirrorStage onBackToCloset={onBackToCloset} />);
-    await fireEvent.press(getByTestId('mirror-back-closet'));
-    expect(onBackToCloset).toHaveBeenCalledTimes(1);
+    const { getByTestId, queryByTestId, queryByText } = await render(<MirrorStage />);
+    expect(queryByTestId('mirror-back-closet')).toBeNull();
+    expect(queryByText(/‹ Closet/i)).toBeNull();
 
     await fireEvent.press(getByTestId('mirror-try-on-cta'));
     expect(openComposeReveal).toHaveBeenCalledWith(['g_top_1', 'g_bot_1'], null);
 
+    mockUseWardrobe.mockReturnValue(
+      makeWardrobeMock({
+        postGradView: 'closet',
+        activeLayerIds: ['g_top_1', 'g_bot_1'],
+        openComposeReveal,
+        openMirror,
+      }),
+    );
     const closet = await render(<ClosetStage />);
-    await fireEvent.press(closet.getByText('Mirror'));
+    await fireEvent.press(closet.getByTestId('tab-mirror'));
     expect(openMirror).toHaveBeenCalledTimes(1);
+    expect(closet.getByTestId('staged-tab-bar')).toBeTruthy();
+    expect(closet.getByTestId('mirror-try-on-cta')).toBeTruthy();
+    expect(closet.queryByTestId('mirror-back-closet')).toBeNull();
   });
 
   it('(l) smart context-pair compositing picks exact draped context, falls back to plain on swap with zero wait UI, and silently upgrades after refine', async () => {

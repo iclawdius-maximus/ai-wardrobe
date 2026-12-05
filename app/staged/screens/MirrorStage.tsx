@@ -54,10 +54,6 @@ type MirrorItem =
   | { kind: 'none' }
   | { kind: 'garment'; garment: DigitizedGarment };
 
-interface MirrorStageProps {
-  onBackToCloset?: () => void;
-}
-
 const MIRROR_SLOTS: { slot: UiGarmentSlot; label: string; alwaysShow?: boolean }[] = [
   { slot: 'outerwear', label: 'Outerwear', alwaysShow: true },
   { slot: 'inner_top', label: 'Shirts', alwaysShow: true },
@@ -589,7 +585,7 @@ function LayerSwiperRow({
  * - Renders are cached per combo (session map + store activeRender), so cycling
  *   previously rendered combos never re-hits the GPU (J: no 3-min waits).
  */
-export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
+export function MirrorStage() {
   const { width } = useWindowDimensions();
   const pageWidth = Math.max(width, 1);
 
@@ -602,7 +598,6 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     toggleActiveLayer,
     setActiveRender,
     openComposeReveal,
-    returnToCloset,
   } = useWardrobe();
 
   const [layerVariantsByGarmentId, setLayerVariantsByGarmentId] = useState<LayerVariantsMap>({});
@@ -922,21 +917,10 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
   const showRenderFailTip =
     lastFailedComboKey === comboKey && Boolean(comboKey) && !comboRenderUri && !renderInProgress;
 
-  const handleBack = onBackToCloset ?? returnToCloset;
-
   return (
     <View style={styles.root}>
-      {/* a. Header row */}
+      {/* a. Header row (tab-hosted: no back arrow to Closet) */}
       <View style={styles.header}>
-        <TouchableOpacity
-          testID="mirror-back-closet"
-          style={styles.headerGhost}
-          onPress={handleBack}
-          accessibilityRole="button"
-          accessibilityLabel="Back to Closet"
-        >
-          <Text style={styles.headerGhostText}>‹ Closet</Text>
-        </TouchableOpacity>
         <Text style={styles.headerTitle}>Mirror</Text>
         <View style={styles.headerRight}>
           {activeLayerIds.length > 0 && (
@@ -1097,26 +1081,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.page,
     paddingBottom: SPACING.sm,
   },
-  headerGhost: {
-    minWidth: 82,
-    height: 36,
-    paddingHorizontal: 13,
-    borderRadius: RADIUS.pill,
-    borderWidth: 1,
-    borderColor: STUDIO.borderHairline,
-    backgroundColor: STUDIO.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerGhostText: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: STUDIO.ink,
-  },
   headerTitle: {
-    fontSize: 19,
+    fontSize: 26,
     fontWeight: '700',
-    letterSpacing: -0.4,
+    letterSpacing: -0.7,
     color: STUDIO.ink,
   },
   headerRight: {
@@ -1380,7 +1348,7 @@ const styles = StyleSheet.create({
   footerDock: {
     paddingHorizontal: SPACING.page,
     paddingTop: SPACING.sm,
-    paddingBottom: 28,
+    paddingBottom: SPACING.sm,
     backgroundColor: STUDIO.bg,
   },
   composeCta: {

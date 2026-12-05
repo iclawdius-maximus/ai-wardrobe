@@ -14,7 +14,6 @@ import { BodyCaptureStage } from './screens/BodyCaptureStage';
 import { ClosetStage } from './screens/ClosetStage';
 import { DigitizeStage } from './screens/DigitizeStage';
 import { GarmentSnapStage } from './screens/GarmentSnapStage';
-import { MirrorStage } from './screens/MirrorStage';
 import { RevealStage } from './screens/RevealStage';
 import { useWardrobe } from './state/wardrobeStore';
 import { prewarmOnboardingPod } from './services/stagedPipeline';
@@ -27,10 +26,18 @@ import type { OnboardingStageIndex } from './types';
  *   (S1 Body Capture -> S2 Avatar Build -> S3 Garment Snap -> S4 Digitize -> S5 Reveal)
  *   with top-center stage dots (`●○○○○`).
  * - After graduation (or returning session with cached avatar + garments):
- *   Stage 6 (`ClosetStage`) replaces the slider with tab navigation (`Garments` / `Saved outfits`),
- *   using S5 as the compose view and S3->S4->S5 as the add-garment loop.
+ *   Stage 6 (`ClosetStage`) replaces the slider with persistent 3-tab navigation
+ *   (`Closet` / `Favorites` / `Mirror`), using S5 as the compose view and S3->S4->S5
+ *   as the add-garment loop.
  */
-export function StagedFlowScreen() {
+interface StagedFlowScreenProps {
+  navigation?: {
+    canGoBack?: () => boolean;
+    goBack?: () => void;
+  };
+}
+
+export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
   const { width } = useWindowDimensions();
   const scrollRef = useRef<ScrollView | null>(null);
   const {
@@ -123,6 +130,25 @@ export function StagedFlowScreen() {
       );
     }
 
+    if (postGradView === 'retake_body') {
+      if (stageIndex === 1) {
+        return (
+          <AvatarBuildStage
+            isActive
+            onApproved={returnToCloset}
+            onCancelToCapture={() => setStageIndex(0)}
+          />
+        );
+      }
+      return (
+        <BodyCaptureStage
+          isActive
+          onCaptureReady={() => setStageIndex(1)}
+          onBack={returnToCloset}
+        />
+      );
+    }
+
     if (postGradView === 'reveal') {
       return (
         <RevealStage
@@ -133,15 +159,13 @@ export function StagedFlowScreen() {
       );
     }
 
-    if (postGradView === 'mirror') {
-      return <MirrorStage onBackToCloset={returnToCloset} />;
-    }
-
+    // Both 'closet' and 'mirror' render inside ClosetStage so the 3-tab bar persists
     return <ClosetStage />;
   }
 
   // First-run horizontal paginated slider (S1..S5)
   const overCamera = stageIndex === 0 || stageIndex === 2;
+  const canGoBackFromOnboarding = Boolean(navigation?.canGoBack?.());
 
   return (
     <View style={styles.root}>
@@ -159,6 +183,7 @@ export function StagedFlowScreen() {
           <BodyCaptureStage
             isActive={stageIndex === 0}
             onCaptureReady={() => goToStage(1)}
+            onBack={canGoBackFromOnboarding ? () => navigation?.goBack?.() : undefined}
           />
         </View>
 
