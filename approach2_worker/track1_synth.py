@@ -54,9 +54,23 @@ SENSITIVE_SKIP_MODULES: List[str] = ["img_in", "txt_in", "proj_out", "norm_out",
 # `lightning_scheduler=True` configures FlowMatchEulerDiscreteScheduler (base_shift=max_shift=ln(3),
 # shift_terminal=None) to match the 8-step Lightning LoRA training schedule.
 POSE_TRACK1_DEFAULT_QUANT_MODE = "int8"
+POSE_TRACK1_A100_QUANT_MODE = "bf16"
 POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER = True
 POSE_REQUIRES_L40_ERROR = "pose_requires_l40"
 POSE_MOSAIC_FREE_QUANT_MODES = frozenset({"bf16", "int8", "nf8"})
+
+
+def default_pose_quant_mode_for_gpu(gpu_label: Optional[str] = None) -> str:
+    """Resolve default mosaic-free Track-1 pose `quant_mode` from `GPU_LABEL`.
+
+    - `A100-80` (80GB A100): full unquantized `bf16` (H3 oracle config, arcface ~0.99).
+    - `L40` (48GB) or unset/other: `int8` with BF16 sensitive skip-modules (arcface 0.77-0.85).
+    """
+    raw = gpu_label if gpu_label is not None else os.environ.get("GPU_LABEL", "")
+    norm = str(raw or "").strip().upper()
+    if "A100" in norm and "40GB" not in norm and "40G" not in norm:
+        return POSE_TRACK1_A100_QUANT_MODE
+    return POSE_TRACK1_DEFAULT_QUANT_MODE
 
 
 class PoseRequiresL40Error(RuntimeError):
@@ -719,10 +733,11 @@ class _BaseTrack1Engine:
         pose_dbg = dict(prev_dbg)
         if not str(pose_dbg.get("quant_mode") or "").strip():
             env_prec = str(os.environ.get("APPROACH2_QWEN_PRECISION") or "").strip().lower()
+            gpu_default_qm = default_pose_quant_mode_for_gpu()
             if env_prec in ("nf8", "int8", "bf16"):
                 pose_dbg["quant_mode"] = "int8" if env_prec == "nf8" else env_prec
             else:
-                pose_dbg["quant_mode"] = POSE_TRACK1_DEFAULT_QUANT_MODE
+                pose_dbg["quant_mode"] = gpu_default_qm
         if "lightning_scheduler" not in pose_dbg:
             pose_dbg["lightning_scheduler"] = POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER
         pose_dbg["pose_require_mosaic_free"] = True
@@ -1705,7 +1720,7 @@ class Track1QwenEngine(_BaseTrack1Engine):
             )
             raise PoseRequiresL40Error(
                 f"quant_mode={desired_qm!r} is below mosaic-free floor ('int8'); "
-                "pose jobs require 48GB NVIDIA L40"
+                "pose jobs require 48GB NVIDIA L40 or 80GB NVIDIA A100"
             )
         if getattr(self, "_loaded_quant_mode", None) not in (None, desired_qm):
             print(f"[track1A] quant_mode changed ({self._loaded_quant_mode} -> {desired_qm}); evicting cached pipe")

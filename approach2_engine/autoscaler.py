@@ -6,8 +6,12 @@ Polls `approach2_jobs` every 15s (or immediately when nudged by a new job POST).
     * `NVIDIA L40` (48GB, $0.82/hr) for Track-1 INT8 `outfit_render` and garment pose jobs
       (`avatar_pose`, `garment_pose_render`) — cheaper than 4090 ($0.82/hr < $0.89/hr)
       AND mosaic-free (48GB fits INT8 + BF16 skip-modules without OOM fallback).
-      If L40 is unavailable, pose jobs stay queued and retry on the next tick rather
-      than burning a 4090 on guaranteed-mosaic renders.
+    * Pose availability ladder: `NVIDIA L40` ($0.82/hr, INT8 + skip-modules, arcface 0.77-0.85)
+      -> `NVIDIA A100 80GB PCIe` ($1.19/hr, full BF16 H3 oracle, arcface ~0.99)
+      -> wait (`waiting_l40`, never falling back to mosaic-prone 24GB 4090).
+      When a GPU tier fails with `SUPPLY_CONSTRAINT`, it enters an in-memory cooldown
+      (default 10 min) so subsequent ticks skip known-dry tiers while still probing the
+      other tier. Emits telemetry logs when pose jobs wait past the threshold (default 5 min).
     * `NVIDIA GeForce RTX 4090` (24GB, $0.89/hr) for `avatar`, `garment_digitize`,
       `measure`, `vlm_audit`, or `track2_*`
 - Caps concurrent managed pods at `max_pods` (default 2).
@@ -38,9 +42,51 @@ GRAPHQL_URL = "https://api.runpod.io/graphql"
 DEFAULT_IMAGE = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
 MANAGED_POD_PREFIX = "a2-worker-as-"
 GPU_L40 = "NVIDIA L40"
+GPU_A100_80 = "NVIDIA A100 80GB PCIe"
 GPU_4090 = "NVIDIA GeForce RTX 4090"
-# Pose jobs require 48GB L40 for mosaic-free INT8 w/ BF16 skip-modules ($0.82/hr < 4090 $0.89/hr).
+# Ordered mosaic-free GPU availability ladder for pose jobs:
+# Tier 1: L40 48GB ($0.82/hr, int8 + BF16 skip-modules, arcface 0.77-0.85)
+# Tier 2: A100 80GB PCIe ($1.19/hr, full bf16 H3 oracle, arcface ~0.99)
+# Tier 3: wait (`waiting_l40`) — never burn a 24GB 4090 on mosaic-prone NF4 pose renders.
+POSE_GPU_LADDER: tuple[str, ...] = (GPU_L40, GPU_A100_80)
 POSE_L40_JOB_TYPES = frozenset({"avatar_pose", "garment_pose_render"})
+GPU_SUPPLY_COOLDOWN_SEC: float = 600.0
+POSE_WAIT_TELEMETRY_SEC: float = 300.0
+
+
+def gpu_label_for_type(gpu_id: str) -> str:
+    """Return canonical short GPU_LABEL passed to worker pods via env."""
+    g = str(gpu_id or "").strip().upper()
+    if "A100" in g and "40GB" not in g and "40G" not in g:
+        return "A100-80"
+    if "L40" in g:
+        return "L40"
+    if "4090" in g:
+        return "RTX-4090"
+    return str(gpu_id or "").strip() or "UNKNOWN"
+
+
+def _is_pose_capable_gpu(gpu_id: str) -> bool:
+    """Return True when `gpu_id` (or RunPod display name) can run mosaic-free pose jobs."""
+    return gpu_label_for_type(gpu_id) in ("L40", "A100-80")
+
+
+def _is_supply_constraint_error(exc: Exception) -> bool:
+    """Return True when a RunPod spawn error indicates GPU supply exhaustion."""
+    msg = str(exc or "").upper()
+    return any(
+        tok in msg
+        for tok in (
+            "SUPPLY_CONSTRAINT",
+            "NO LONGER ANY INSTANCES",
+            "OUT OF STOCK",
+            "NO AVAILABLE",
+            "NO CAPACITY",
+            "SUPPLY",
+            "UNAVAILABLE",
+            "INSUFFICIENT",
+        )
+    )
 
 # Verified diffusers 0.43 + transformers 5.x + hub 1.x worker env spec (v34b)
 WORKER_STACK_ENV: Dict[str, str] = {
@@ -144,7 +190,16 @@ def _spawn_runpod_worker(
             else []
         ),
     ]
-    for k, v in WORKER_STACK_ENV.items():
+    gpu_label = gpu_label_for_type(gpu_id)
+    stack_env = dict(WORKER_STACK_ENV)
+    if gpu_label == "A100-80":
+        stack_env["APPROACH2_TOTAL_VRAM_GB"] = "80.0"
+        stack_env["APPROACH2_PEAK_VRAM_GB"] = "75.0"
+    elif gpu_label == "L40":
+        stack_env["APPROACH2_TOTAL_VRAM_GB"] = "48.0"
+        stack_env["APPROACH2_PEAK_VRAM_GB"] = "45.0"
+    env_vars.append({"key": "GPU_LABEL", "value": gpu_label})
+    for k, v in stack_env.items():
         env_vars.append({"key": k, "value": v})
 
     pod_input = {
@@ -225,6 +280,81 @@ class RunPodAutoscaler:
         self._nudge_event = asyncio.Event()
         self._bootstrap_b64: Optional[str] = None
         self._events: List[str] = []
+        # Cheap in-memory SUPPLY_CONSTRAINT backoff cache: gpuTypeId -> last_failure_ts
+        self._gpu_supply_failures: Dict[str, float] = {}
+        self._gpu_cooldown_sec: float = float(
+            getattr(cfg, "autoscaler_gpu_cooldown_sec", GPU_SUPPLY_COOLDOWN_SEC)
+        )
+        # Telemetry tracking for pose jobs waiting past threshold
+        self._pose_wait_since: Optional[float] = None
+        self._last_pose_wait_telemetry_ts: Optional[float] = None
+        self._pose_wait_telemetry_sec: float = float(
+            getattr(cfg, "autoscaler_pose_wait_telemetry_sec", POSE_WAIT_TELEMETRY_SEC)
+        )
+
+    def is_gpu_in_cooldown(self, gpu_id: str, *, now: Optional[float] = None) -> bool:
+        """Return True if `gpu_id` recently failed with SUPPLY_CONSTRAINT within cooldown."""
+        if self._gpu_cooldown_sec <= 0:
+            return False
+        ts = float(now if now is not None else time.time())
+        last_fail = self._gpu_supply_failures.get(gpu_id)
+        if last_fail is None:
+            return False
+        if (ts - last_fail) < self._gpu_cooldown_sec:
+            return True
+        self._gpu_supply_failures.pop(gpu_id, None)
+        return False
+
+    def gpu_cooldown_remaining_sec(self, gpu_id: str, *, now: Optional[float] = None) -> float:
+        """Return remaining SUPPLY_CONSTRAINT cooldown seconds for `gpu_id` (0.0 if ready)."""
+        if self._gpu_cooldown_sec <= 0:
+            return 0.0
+        ts = float(now if now is not None else time.time())
+        last_fail = self._gpu_supply_failures.get(gpu_id)
+        if last_fail is None:
+            return 0.0
+        rem = self._gpu_cooldown_sec - (ts - last_fail)
+        if rem <= 0.0:
+            self._gpu_supply_failures.pop(gpu_id, None)
+            return 0.0
+        return rem
+
+    def record_gpu_supply_failure(self, gpu_id: str, *, now: Optional[float] = None) -> None:
+        ts = float(now if now is not None else time.time())
+        self._gpu_supply_failures[gpu_id] = ts
+
+    def clear_gpu_supply_failure(self, gpu_id: str) -> None:
+        self._gpu_supply_failures.pop(gpu_id, None)
+
+    def _emit_pose_wait_telemetry_if_due(
+        self,
+        *,
+        ts: float,
+        pose_job_count: int,
+        tier_status: Dict[str, str],
+        summary: Dict[str, Any],
+    ) -> None:
+        """Track cumulative pose-job wait time and emit a telemetry log once past threshold."""
+        if self._pose_wait_since is None:
+            self._pose_wait_since = ts
+        wait_sec = max(0.0, ts - self._pose_wait_since)
+        summary["pose_wait_sec"] = round(wait_sec, 1)
+        threshold = self._pose_wait_telemetry_sec
+        if wait_sec >= threshold and (
+            self._last_pose_wait_telemetry_ts is None
+            or (ts - self._last_pose_wait_telemetry_ts) >= threshold
+        ):
+            self._last_pose_wait_telemetry_ts = ts
+            tiers_desc = ", ".join(
+                f"{gpu_label_for_type(g)}={tier_status.get(g, 'not_tried')}"
+                for g in POSE_GPU_LADDER
+            )
+            self._log(
+                f"TELEMETRY pose_wait_exceeded wait_min={wait_sec / 60.0:.1f} "
+                f"threshold_min={threshold / 60.0:.1f} pending_pose={pose_job_count} "
+                f"tiers=[{tiers_desc}]"
+            )
+            summary["pose_wait_telemetry_emitted"] = True
 
     def set_reconcile_callback(self, fn: Optional[Callable[[str], Dict[str, Any]]]) -> None:
         """Attach fan-out subject reconciliation callback (B1 eager dispatch)."""
@@ -500,20 +630,23 @@ class RunPodAutoscaler:
             if pending:
                 self._queue_empty_since = None
                 desired_gpu = choose_gpu_for_pending(pending)
-                has_pose_jobs = any(
-                    str(j.get("job_type") or "") in POSE_L40_JOB_TYPES for j in pending
-                )
-                has_non_pose_jobs = any(
-                    str(j.get("job_type") or "") not in POSE_L40_JOB_TYPES for j in pending
-                )
-                has_l40 = any("L40" in mp.gpu_id for mp in self._managed_pods.values())
+                pose_jobs = [
+                    j for j in pending if str(j.get("job_type") or "") in POSE_L40_JOB_TYPES
+                ]
+                has_pose_jobs = len(pose_jobs) > 0
+                has_non_pose_jobs = len(pose_jobs) < len(pending)
+                has_pose_gpu = any(_is_pose_capable_gpu(mp.gpu_id) for mp in self._managed_pods.values())
+                if not has_pose_jobs or has_pose_gpu:
+                    self._pose_wait_since = None
+                    self._last_pose_wait_telemetry_ts = None
                 need_spawn = False
                 if len(self._managed_pods) == 0:
                     need_spawn = True
                 elif len(self._managed_pods) < self.cfg.autoscaler_max_pods:
-                    # Spawn a 2nd pod only if L40 is needed for outfit_render / pose jobs
-                    # while only 4090 is running, or if backlog >= 3 and last spawn was >= 90s ago
-                    if desired_gpu == GPU_L40 and not has_l40 and (ts - self._last_spawn_ts) >= 30:
+                    # Spawn a 2nd pod only if a pose-capable GPU (L40 / A100-80) is needed for
+                    # outfit_render / pose jobs while only 4090 is running, or if backlog >= 3
+                    # and last spawn was >= 90s ago.
+                    if desired_gpu == GPU_L40 and not has_pose_gpu and (ts - self._last_spawn_ts) >= 30:
                         need_spawn = True
                     elif len(pending) >= 3 and (ts - self._last_spawn_ts) >= 90:
                         need_spawn = True
@@ -521,37 +654,81 @@ class RunPodAutoscaler:
                 if need_spawn and (ts - self._last_spawn_ts) >= 20:
                     run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
                     b64 = self._get_bootstrap_b64()
-                    fallback_gpu = GPU_4090 if desired_gpu == GPU_L40 else GPU_L40
-                    # Pose jobs (`avatar_pose`, `garment_pose_render`) require 48GB L40 for
-                    # mosaic-free INT8 ($0.82/hr < 4090 $0.89/hr). When L40 is unavailable
-                    # and only pose jobs are waiting (or a non-L40 pod is already running),
-                    # do NOT burn a 4090 — leave pose jobs queued and retry on the next tick.
+                    # Pose jobs (`avatar_pose`, `garment_pose_render`) follow the 3-tier
+                    # mosaic-free ladder: L40 (48GB, $0.82/hr, int8+skip-modules) ->
+                    # A100-80GB PCIe ($1.19/hr, full bf16 H3 oracle) -> wait (`waiting_l40`).
+                    # When only pose jobs are waiting (or a non-pose pod is already running),
+                    # NEVER fall back to 24GB RTX 4090.
                     skip_4090_fallback = (
                         desired_gpu == GPU_L40
                         and has_pose_jobs
                         and (not has_non_pose_jobs or len(self._managed_pods) > 0)
                     )
+                    if desired_gpu == GPU_L40 and has_pose_jobs:
+                        candidate_gpus: List[str] = (
+                            list(POSE_GPU_LADDER)
+                            if skip_4090_fallback
+                            else [*POSE_GPU_LADDER, GPU_4090]
+                        )
+                    elif desired_gpu == GPU_L40:
+                        candidate_gpus = [GPU_L40, GPU_4090]
+                    else:
+                        candidate_gpus = [GPU_4090, GPU_L40]
+
                     spawned_pod: Optional[Dict[str, Any]] = None
                     used_gpu = desired_gpu
-                    try:
-                        spawned_pod = _spawn_runpod_worker(self.cfg, desired_gpu, run_id, b64)
-                    except Exception as exc:
-                        if skip_4090_fallback:
-                            self._last_error = f"L40 unavailable for pose jobs: {exc}"
-                            self._log(
-                                f"WARN spawn on {desired_gpu} failed ({exc}); "
-                                f"skipping {fallback_gpu} fallback for pose jobs — leaving queued to retry next tick "
-                                f"(pending_jobs={len(pending)} types={[j.get('job_type') for j in pending[:5]]})"
-                            )
-                            summary["action"] = "waiting_l40"
-                            summary["waiting_gpu"] = GPU_L40
-                            return summary
-                        self._log(f"WARN spawn on {desired_gpu} failed ({exc}); retrying on {fallback_gpu}")
-                        used_gpu = fallback_gpu
-                        spawned_pod = _spawn_runpod_worker(self.cfg, fallback_gpu, run_id, b64)
+                    tiers_tried: List[str] = []
+                    tiers_skipped_cooldown: List[str] = []
+                    tier_status: Dict[str, str] = {}
+                    last_exc: Optional[Exception] = None
+
+                    for idx, gpu in enumerate(candidate_gpus):
+                        if self.is_gpu_in_cooldown(gpu, now=ts):
+                            rem = self.gpu_cooldown_remaining_sec(gpu, now=ts)
+                            tiers_skipped_cooldown.append(gpu)
+                            tier_status[gpu] = f"dry_cooldown({rem:.0f}s)"
+                            continue
+
+                        tiers_tried.append(gpu)
+                        try:
+                            pod_resp = _spawn_runpod_worker(self.cfg, gpu, run_id, b64)
+                        except Exception as exc:
+                            last_exc = exc
+                            is_supply = _is_supply_constraint_error(exc)
+                            if is_supply:
+                                self.record_gpu_supply_failure(gpu, now=ts)
+                                tier_status[gpu] = "dry(SUPPLY_CONSTRAINT)"
+                                remaining_gpus = candidate_gpus[idx + 1 :]
+                                if remaining_gpus:
+                                    self._log(
+                                        f"WARN spawn on {gpu} failed (SUPPLY_CONSTRAINT: {exc}); "
+                                        f"trying next tier {remaining_gpus[0]} on same tick"
+                                    )
+                                continue
+                            tier_status[gpu] = f"error({exc})"
+                            if skip_4090_fallback:
+                                break
+                            remaining_gpus = candidate_gpus[idx + 1 :]
+                            if remaining_gpus:
+                                self._log(
+                                    f"WARN spawn on {gpu} failed ({exc}); retrying on {remaining_gpus[0]}"
+                                )
+                                continue
+                            raise
+
+                        if pod_resp and pod_resp.get("id"):
+                            spawned_pod = pod_resp
+                            used_gpu = gpu
+                            self.clear_gpu_supply_failure(gpu)
+                            tier_status[gpu] = "spawned"
+                            break
+
+                        self.record_gpu_supply_failure(gpu, now=ts)
+                        tier_status[gpu] = "dry(no_pod_id)"
 
                     if spawned_pod and spawned_pod.get("id"):
                         pid = str(spawned_pod["id"])
+                        used_label = gpu_label_for_type(used_gpu)
                         self._managed_pods[pid] = ManagedPod(
                             pod_id=pid,
                             name=str(spawned_pod.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
@@ -560,21 +737,53 @@ class RunPodAutoscaler:
                             cost_per_hr=spawned_pod.get("costPerHr"),
                         )
                         self._last_spawn_ts = ts
+                        if _is_pose_capable_gpu(used_gpu):
+                            self._pose_wait_since = None
+                            self._last_pose_wait_telemetry_ts = None
                         self._log(
-                            f"SPAWNED pod id={pid} gpu='{used_gpu}' costPerHr=${spawned_pod.get('costPerHr')} "
+                            f"SPAWNED pod id={pid} gpu='{used_gpu}' label='{used_label}' "
+                            f"costPerHr=${spawned_pod.get('costPerHr')} "
                             f"pending_jobs={len(pending)} types={[j.get('job_type') for j in pending[:5]]}"
                         )
                         summary["action"] = f"spawned:{pid}"
+                        summary["spawned_gpu"] = used_gpu
+                        summary["gpu_label"] = used_label
+                        summary["tiers_tried"] = tiers_tried
+                        summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
                         summary["pods"] = len(self._managed_pods)
                     elif skip_4090_fallback:
+                        tiers_desc = ", ".join(
+                            f"{gpu_label_for_type(g)}={tier_status.get(g, 'not_tried')}"
+                            for g in POSE_GPU_LADDER
+                        )
+                        self._last_error = f"Pose GPU tiers unavailable ({tiers_desc})"
                         self._log(
-                            f"WARN spawn on {desired_gpu} returned no pod; "
-                            f"leaving pose jobs queued to retry next tick "
+                            f"WARN pose GPU ladder exhausted ({tiers_desc}); "
+                            f"skipping {GPU_4090} fallback — leaving pose jobs queued to retry "
                             f"(pending_jobs={len(pending)} types={[j.get('job_type') for j in pending[:5]]})"
                         )
                         summary["action"] = "waiting_l40"
                         summary["waiting_gpu"] = GPU_L40
+                        summary["waiting_tiers"] = dict(tier_status)
+                        summary["tiers_tried"] = tiers_tried
+                        summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
+                        self._emit_pose_wait_telemetry_if_due(
+                            ts=ts,
+                            pose_job_count=len(pose_jobs),
+                            tier_status=tier_status,
+                            summary=summary,
+                        )
+                    elif last_exc is not None:
+                        raise last_exc
+                    elif tiers_skipped_cooldown and not tiers_tried:
+                        summary["action"] = "waiting_gpu_cooldown"
+                        summary["waiting_tiers"] = dict(tier_status)
+                        summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
                 return summary
+
+            # No pending jobs: reset pose-wait telemetry tracker
+            self._pose_wait_since = None
+            self._last_pose_wait_telemetry_ts = None
 
             # 4. Scale TO ZERO when global queue (pending + running) is empty >= idle_terminate_sec
             if len(active) > 0:
@@ -708,6 +917,12 @@ class RunPodAutoscaler:
             "active_heartbeats": len(fresh_hb),
             "keepalive_protected": len(fresh_hb) > 0,
             "queue_empty_sec": idle_sec,
+            "pose_wait_sec": round(now - self._pose_wait_since, 1) if self._pose_wait_since else 0.0,
+            "gpu_supply_cooldowns": {
+                gpu_label_for_type(g): round(self.gpu_cooldown_remaining_sec(g, now=now), 1)
+                for g in list(self._gpu_supply_failures.keys())
+                if self.is_gpu_in_cooldown(g, now=now)
+            },
             "managed_pods": [
                 {
                     "id": mp.pod_id,

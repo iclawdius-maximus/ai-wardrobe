@@ -1752,6 +1752,7 @@ def test_autoscaler_waits_without_spawning_4090_when_l40_unavailable_for_pose_jo
 ) -> None:
     from approach2_engine.autoscaler import (
         GPU_4090,
+        GPU_A100_80,
         GPU_L40,
         ManagedPod,
         RunPodAutoscaler,
@@ -1775,24 +1776,30 @@ def test_autoscaler_waits_without_spawning_4090_when_l40_unavailable_for_pose_jo
         vlm_provider="none",
         runpod_api_key="rp-test-key",
         autoscaler_max_pods=2,
+        autoscaler_gpu_cooldown_sec=600,
+        autoscaler_pose_wait_telemetry_sec=300,
     )
     autoscaler = RunPodAutoscaler(cfg=cfg, store=repo)
     autoscaler._bootstrap_b64 = "ZHVtbXk="
 
     live_pods: List[Dict[str, Any]] = []
     spawn_attempts: List[str] = []
-    l40_available = {"ok": False}
+    gpu_available = {GPU_L40: False, GPU_A100_80: False, GPU_4090: True}
 
     monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
 
     def _fake_spawn(_cfg, gpu_id: str, run_id: str, _b64: str) -> Dict[str, Any]:
         spawn_attempts.append(gpu_id)
-        if gpu_id == GPU_L40 and not l40_available["ok"]:
-            raise RuntimeError("RunPod GraphQL error: no NVIDIA L40 supply")
+        if not gpu_available.get(gpu_id, True):
+            raise RuntimeError(
+                f"RunPod GraphQL error: [{{\"message\": \"no {gpu_id} supply\", "
+                f"\"extensions\": {{\"code\": \"SUPPLY_CONSTRAINT\"}}}}]"
+            )
+        cost = {GPU_L40: 0.82, GPU_A100_80: 1.19, GPU_4090: 0.89}.get(gpu_id, 0.89)
         pod = {
             "id": f"pod-{len(spawn_attempts)}",
             "name": f"a2-worker-as-{run_id}",
-            "costPerHr": 0.82 if gpu_id == GPU_L40 else 0.89,
+            "costPerHr": cost,
             "machine": {"gpuDisplayName": gpu_id},
             "desiredStatus": "RUNNING",
         }
@@ -1801,34 +1808,36 @@ def test_autoscaler_waits_without_spawning_4090_when_l40_unavailable_for_pose_jo
 
     monkeypatch.setattr("approach2_engine.autoscaler._spawn_runpod_worker", _fake_spawn)
 
-    # Tick 1: L40 unavailable for avatar_pose -> MUST NOT fall back to 4090; stays queued
+    # Tick 1: L40 dry + A100-80 dry -> tries L40 then A100-80 same tick, NEVER 4090 -> waiting_l40
     t0 = 20_000.0
     s1 = autoscaler.reconcile_once_sync(now=t0)
     assert s1["action"] == "waiting_l40"
     assert s1["waiting_gpu"] == GPU_L40
     assert s1["pods"] == 0
-    assert spawn_attempts == [GPU_L40]
+    assert spawn_attempts == [GPU_L40, GPU_A100_80]
     assert GPU_4090 not in spawn_attempts
     assert len(autoscaler._managed_pods) == 0
 
-    # Tick 2 (15s later): garment_pose_render also waits cleanly and retries L40 next tick
+    # Tick 2 (15s later, inside 10-min cooldown): skips both known-dry tiers -> 0 GraphQL calls
     pending_box["jobs"] = [{"id": "gpr1", "job_type": "garment_pose_render", "engine": "track2_vton"}]
     s2 = autoscaler.reconcile_once_sync(now=t0 + 15.0)
     assert s2["action"] == "waiting_l40"
-    assert spawn_attempts == [GPU_L40, GPU_L40]
+    assert spawn_attempts == [GPU_L40, GPU_A100_80]
+    assert s2["tiers_tried"] == []
+    assert s2["tiers_skipped_cooldown"] == [GPU_L40, GPU_A100_80]
     assert len(autoscaler._managed_pods) == 0
 
-    # Tick 3 (15s later): L40 becomes available -> spawns L40 immediately
-    l40_available["ok"] = True
-    s3 = autoscaler.reconcile_once_sync(now=t0 + 30.0)
+    # Tick 3 (after 10-min cooldown expires): L40 becomes available -> spawns L40 first
+    gpu_available[GPU_L40] = True
+    s3 = autoscaler.reconcile_once_sync(now=t0 + 605.0)
     assert s3["action"].startswith("spawned:")
     assert s3["pods"] == 1
-    assert spawn_attempts == [GPU_L40, GPU_L40, GPU_L40]
+    assert spawn_attempts == [GPU_L40, GPU_A100_80, GPU_L40]
     spawned_mp = next(iter(autoscaler._managed_pods.values()))
     assert spawned_mp.gpu_id == GPU_L40
     assert spawned_mp.cost_per_hr == 0.82
 
-    # Tick 4: When a 4090 is ALREADY running and pose jobs arrive, L40 unavailability
+    # Tick 4: When a 4090 is ALREADY running and pose jobs arrive, L40 + A100-80 dry
     # MUST NOT spawn a duplicate 4090
     live_pods[:] = [
         {
@@ -1844,31 +1853,304 @@ def test_autoscaler_waits_without_spawning_4090_when_l40_unavailable_for_pose_jo
             pod_id="pod-4090",
             name="a2-worker-as-4090",
             gpu_id=GPU_4090,
-            spawned_at=t0,
+            spawned_at=t0 + 605.0,
             cost_per_hr=0.89,
         )
     }
-    autoscaler._last_spawn_ts = t0
-    l40_available["ok"] = False
+    autoscaler._last_spawn_ts = t0 + 605.0
+    gpu_available[GPU_L40] = False
+    gpu_available[GPU_A100_80] = False
     spawn_attempts.clear()
     pending_box["jobs"] = [
         {"id": "p3", "job_type": "avatar_pose", "engine": "track1_qwen"},
         {"id": "d1", "job_type": "garment_digitize", "engine": "perception"},
     ]
-    s4 = autoscaler.reconcile_once_sync(now=t0 + 60.0)
+    s4 = autoscaler.reconcile_once_sync(now=t0 + 660.0)
     assert s4["action"] == "waiting_l40"
-    assert spawn_attempts == [GPU_L40]
+    assert spawn_attempts == [GPU_L40, GPU_A100_80]
     assert set(autoscaler._managed_pods.keys()) == {"pod-4090"}
 
-    # Tick 5: Non-pose Track-1 outfit_render still falls back to 4090 when L40 unavailable
+    # Tick 5: Non-pose Track-1 outfit_render after cooldown expires still falls back L40 -> 4090
     live_pods.clear()
     autoscaler._managed_pods.clear()
     autoscaler._last_spawn_ts = 0.0
     spawn_attempts.clear()
     pending_box["jobs"] = [{"id": "or1", "job_type": "outfit_render", "engine": "track1_qwen"}]
-    s5 = autoscaler.reconcile_once_sync(now=t0 + 90.0)
+    s5 = autoscaler.reconcile_once_sync(now=t0 + 1300.0)
     assert s5["action"].startswith("spawned:")
     assert spawn_attempts == [GPU_L40, GPU_4090]
+
+
+def test_pose_gpu_ladder_a100_same_tick_fallback_cooldown_and_wait_telemetry(
+    monkeypatch,
+) -> None:
+    """Verify full 3-tier pose availability strategy:
+    1. L40 SUPPLY_CONSTRAINT -> A100-80GB tried on the SAME tick and spawned.
+    2. Cooldown skips known-dry L40 within 10 min while STILL trying A100-80GB.
+    3. Both L40 + A100-80 dry -> settles into `waiting_l40`; emits telemetry log line
+       once wait exceeds threshold with per-tier status; retries L40 after 10-min cooldown.
+    4. `_spawn_runpod_worker` injects `GPU_LABEL` (`L40`, `A100-80`, `RTX-4090`) and
+       scaled VRAM env limits into the RunPod mutation payload.
+    """
+    from approach2_engine.autoscaler import (
+        GPU_4090,
+        GPU_A100_80,
+        GPU_L40,
+        POSE_GPU_LADDER,
+        RunPodAutoscaler,
+        _spawn_runpod_worker,
+        gpu_label_for_type,
+    )
+
+    assert GPU_A100_80 == "NVIDIA A100 80GB PCIe"
+    assert POSE_GPU_LADDER == (GPU_L40, GPU_A100_80)
+    assert gpu_label_for_type(GPU_L40) == "L40"
+    assert gpu_label_for_type(GPU_A100_80) == "A100-80"
+    assert gpu_label_for_type(GPU_4090) == "RTX-4090"
+
+    repo = Approach2Repository()
+    repo.use_supabase = True
+    pending_box: Dict[str, List[Dict[str, Any]]] = {
+        "jobs": [{"id": "pose_1", "job_type": "avatar_pose", "engine": "track1_qwen"}]
+    }
+    repo.list_pending_queued_jobs = MagicMock(side_effect=lambda: list(pending_box["jobs"]))  # type: ignore[method-assign]
+    repo.list_active_jobs = MagicMock(side_effect=lambda: list(pending_box["jobs"]))  # type: ignore[method-assign]
+
+    cfg = EngineConfig(
+        supabase_url="https://supa.test",
+        supabase_service_key="svc-key",
+        gemini_api_key="",
+        vlm_provider="none",
+        runpod_api_key="rp-test-key",
+        autoscaler_max_pods=2,
+        autoscaler_gpu_cooldown_sec=600,
+        autoscaler_pose_wait_telemetry_sec=300,
+    )
+    autoscaler = RunPodAutoscaler(cfg=cfg, store=repo)
+    autoscaler._bootstrap_b64 = "ZHVtbXk="
+
+    live_pods: List[Dict[str, Any]] = []
+    spawn_attempts: List[str] = []
+    gpu_available = {GPU_L40: False, GPU_A100_80: True}
+
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
+
+    def _fake_spawn(_cfg, gpu_id: str, run_id: str, _b64: str) -> Dict[str, Any]:
+        spawn_attempts.append(gpu_id)
+        if not gpu_available.get(gpu_id, False):
+            raise RuntimeError(
+                f"RunPod GraphQL error: [{{\"message\": \"There are no longer any instances available\", "
+                f"\"extensions\": {{\"code\": \"SUPPLY_CONSTRAINT\"}}}}]"
+            )
+        pod = {
+            "id": f"pod-{len(spawn_attempts)}",
+            "name": f"a2-worker-as-{run_id}",
+            "costPerHr": 0.82 if gpu_id == GPU_L40 else 1.19,
+            "machine": {"gpuDisplayName": gpu_id},
+            "desiredStatus": "RUNNING",
+        }
+        live_pods.append(pod)
+        return pod
+
+    monkeypatch.setattr("approach2_engine.autoscaler._spawn_runpod_worker", _fake_spawn)
+
+    # 1) L40 dry with SUPPLY_CONSTRAINT -> A100-80GB tried SAME tick and spawned
+    t0 = 50_000.0
+    s1 = autoscaler.reconcile_once_sync(now=t0)
+    assert s1["action"].startswith("spawned:")
+    assert s1["spawned_gpu"] == GPU_A100_80
+    assert s1["gpu_label"] == "A100-80"
+    assert spawn_attempts == [GPU_L40, GPU_A100_80]
+    assert autoscaler.is_gpu_in_cooldown(GPU_L40, now=t0 + 1.0) is True
+    assert autoscaler.is_gpu_in_cooldown(GPU_A100_80, now=t0 + 1.0) is False
+
+    # While the A100-80 pod is running, a subsequent tick MUST NOT spawn a 2nd pose pod
+    spawn_attempts.clear()
+    s1b = autoscaler.reconcile_once_sync(now=t0 + 60.0)
+    assert s1b["action"] == "noop"
+    assert spawn_attempts == []
+
+    # 2) Pod finishes & exits; 3 min later (< 10 min L40 cooldown) a new pose job arrives ->
+    #    L40 is skipped via cooldown cache, A100-80GB is tried directly!
+    live_pods.clear()
+    autoscaler._managed_pods.clear()
+    spawn_attempts.clear()
+    s2 = autoscaler.reconcile_once_sync(now=t0 + 180.0)
+    assert s2["action"].startswith("spawned:")
+    assert s2["spawned_gpu"] == GPU_A100_80
+    assert s2["tiers_skipped_cooldown"] == [GPU_L40]
+    assert s2["tiers_tried"] == [GPU_A100_80]
+    assert spawn_attempts == [GPU_A100_80]
+
+    # 3) Now BOTH tiers are dry (L40 still in cooldown, A100-80 hits SUPPLY_CONSTRAINT) -> waiting_l40
+    live_pods.clear()
+    autoscaler._managed_pods.clear()
+    gpu_available[GPU_A100_80] = False
+    spawn_attempts.clear()
+    s3 = autoscaler.reconcile_once_sync(now=t0 + 240.0)
+    assert s3["action"] == "waiting_l40"
+    assert s3["tiers_skipped_cooldown"] == [GPU_L40]
+    assert s3["tiers_tried"] == [GPU_A100_80]
+    assert spawn_attempts == [GPU_A100_80]
+    assert s3["pose_wait_sec"] == 0.0
+    assert not s3.get("pose_wait_telemetry_emitted")
+
+    # 4) 5+ minutes later (t0 + 550, wait = 310s >= 300s threshold):
+    #    Both still in cooldown (L40 expires at t0+600, A100 at t0+840) -> 0 spawn calls,
+    #    and TELEMETRY pose_wait_exceeded log line is emitted with tier status!
+    spawn_attempts.clear()
+    s4 = autoscaler.reconcile_once_sync(now=t0 + 550.0)
+    assert s4["action"] == "waiting_l40"
+    assert spawn_attempts == []
+    assert s4["pose_wait_sec"] == 310.0
+    assert s4.get("pose_wait_telemetry_emitted") is True
+    telemetry_lines = [ev for ev in autoscaler._events if "TELEMETRY pose_wait_exceeded" in ev]
+    assert len(telemetry_lines) == 1
+    assert "L40=" in telemetry_lines[0]
+    assert "A100-80=" in telemetry_lines[0]
+
+    # 5) At t0 + 605s: L40 cooldown expired (605 >= 600), A100-80 STILL in cooldown (605 - 240 = 365 < 600)
+    #    -> L40 is probed again while A100-80 is skipped!
+    gpu_available[GPU_L40] = True
+    spawn_attempts.clear()
+    s5 = autoscaler.reconcile_once_sync(now=t0 + 605.0)
+    assert s5["action"].startswith("spawned:")
+    assert s5["spawned_gpu"] == GPU_L40
+    assert spawn_attempts == [GPU_L40]
+    assert autoscaler._pose_wait_since is None
+
+    # 6) Verify `_spawn_runpod_worker` passes `GPU_LABEL` and VRAM ceiling env vars in GraphQL input
+    captured_inputs: List[Dict[str, Any]] = []
+
+    def _fake_gql(_key: str, _q: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        assert variables is not None
+        captured_inputs.append(variables["input"])
+        return {"data": {"podFindAndDeployOnDemand": {"id": "pod-gql-1", "costPerHr": 1.19}}}
+
+    monkeypatch.setattr("approach2_engine.autoscaler._runpod_gql", _fake_gql)
+    _spawn_runpod_worker(cfg, GPU_A100_80, "run_a100", "ZHVtbXk=")
+    _spawn_runpod_worker(cfg, GPU_L40, "run_l40", "ZHVtbXk=")
+    _spawn_runpod_worker(cfg, GPU_4090, "run_4090", "ZHVtbXk=")
+
+    env_a100 = {e["key"]: e["value"] for e in captured_inputs[0]["env"]}
+    env_l40 = {e["key"]: e["value"] for e in captured_inputs[1]["env"]}
+    env_4090 = {e["key"]: e["value"] for e in captured_inputs[2]["env"]}
+
+    assert captured_inputs[0]["gpuTypeId"] == GPU_A100_80
+    assert env_a100["GPU_LABEL"] == "A100-80"
+    assert env_a100["APPROACH2_TOTAL_VRAM_GB"] == "80.0"
+    assert env_a100["APPROACH2_PEAK_VRAM_GB"] == "75.0"
+
+    assert captured_inputs[1]["gpuTypeId"] == GPU_L40
+    assert env_l40["GPU_LABEL"] == "L40"
+    assert env_l40["APPROACH2_TOTAL_VRAM_GB"] == "48.0"
+
+    assert captured_inputs[2]["gpuTypeId"] == GPU_4090
+    assert env_4090["GPU_LABEL"] == "RTX-4090"
+    assert env_4090["APPROACH2_TOTAL_VRAM_GB"] == "24.0"
+
+
+def test_worker_pose_precision_steering_selects_bf16_on_a100_80_and_int8_on_l40(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Worker pose handler MUST read `GPU_LABEL` env var to pick `quant_mode='bf16'`
+    on A100-80 (H3 oracle config) and `quant_mode='int8'` on L40, while preserving
+    the mosaic-free floor assert (`pose_requires_l40` only below `int8`).
+    """
+    import os
+    from PIL import Image
+    from approach2_worker.track1_synth import default_pose_quant_mode_for_gpu
+
+    assert default_pose_quant_mode_for_gpu("A100-80") == "bf16"
+    assert default_pose_quant_mode_for_gpu("NVIDIA A100 80GB PCIe") == "bf16"
+    assert default_pose_quant_mode_for_gpu("L40") == "int8"
+    assert default_pose_quant_mode_for_gpu("NVIDIA L40") == "int8"
+    assert default_pose_quant_mode_for_gpu("") == "int8"
+
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="",
+        supabase_service_key="",
+        synthetic_mode=True,
+    )
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.return_value = None
+    fake_supa.upload_file.side_effect = lambda _p, remote: f"https://cdn.example.com/{remote}"
+    worker = Approach2Worker(cfg, supa=fake_supa)
+
+    neutral_path = tmp_path / "neutral_gpu_label.png"
+    Image.fromarray(np.full((128, 96, 3), (238, 240, 243), dtype=np.uint8)).save(neutral_path)
+
+    base_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    worker.perception.analyze_person = lambda rgb: _make_fake_perc(  # type: ignore[method-assign]
+        128, 96, body_height_px=100.0, face_vec=base_vec
+    )
+    worker.perception.compose_mode3a_studio_twin = lambda rgb: (  # type: ignore[method-assign]
+        rgb.copy(),
+        _make_fake_perc(128, 96, body_height_px=100.0, face_vec=base_vec),
+    )
+
+    observed: List[Dict[str, Any]] = []
+
+    def _spy_gen_pose(rgb: np.ndarray, spec: Any, *, seed: int = 42) -> np.ndarray:
+        observed.append(
+            {
+                "gpu_label": os.environ.get("GPU_LABEL"),
+                "env_precision": os.environ.get("APPROACH2_QWEN_PRECISION"),
+                "quant_mode": worker.track1_qwen.debug_flags.get("quant_mode"),
+                "resolved_quant_mode": worker.track1_qwen._resolve_quant_mode(),
+                "pose_require_mosaic_free": worker.track1_qwen.debug_flags.get("pose_require_mosaic_free"),
+            }
+        )
+        return rgb.copy()
+
+    worker.track1_qwen.generate_avatar_pose = _spy_gen_pose  # type: ignore[method-assign]
+
+    # Case 1: GPU_LABEL=A100-80 -> selects bf16 steering (with mosaic-free floor still enforced)
+    monkeypatch.setenv("APPROACH2_QWEN_PRECISION", "nf4")
+    monkeypatch.setenv("GPU_LABEL", "A100-80")
+    out_a100 = worker.process_job(
+        {
+            "id": "job_pose_a100",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_gl_mode3a",
+                "subject_id": "subj_gl",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "three_quarter_turn",
+                "seed": 42,
+            },
+        }
+    )
+    assert out_a100["status"] == "complete"
+    assert observed[-1]["gpu_label"] == "A100-80"
+    assert observed[-1]["env_precision"] == "bf16"
+    assert observed[-1]["quant_mode"] == "bf16"
+    assert observed[-1]["resolved_quant_mode"] == "bf16"
+    assert observed[-1]["pose_require_mosaic_free"] is True
+
+    # Case 2: GPU_LABEL=L40 -> selects int8 steering (with mosaic-free floor still enforced)
+    monkeypatch.setenv("APPROACH2_QWEN_PRECISION", "nf4")
+    monkeypatch.setenv("GPU_LABEL", "L40")
+    out_l40 = worker.process_job(
+        {
+            "id": "job_pose_l40",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_gl_mode3a",
+                "subject_id": "subj_gl",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "hand_on_hip",
+                "seed": 42,
+            },
+        }
+    )
+    assert out_l40["status"] == "complete"
+    assert observed[-1]["gpu_label"] == "L40"
+    assert observed[-1]["env_precision"] == "int8"
+    assert observed[-1]["quant_mode"] == "int8"
+    assert observed[-1]["resolved_quant_mode"] == "int8"
+    assert observed[-1]["pose_require_mosaic_free"] is True
 
 
 def test_worker_pose_path_fails_fast_with_pose_requires_l40_below_int8(

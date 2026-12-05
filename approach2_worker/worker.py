@@ -77,6 +77,7 @@ from .track1_synth import (
     PoseRequiresL40Error,
     Track1Flux2KleinEngine,
     Track1QwenEngine,
+    default_pose_quant_mode_for_gpu,
 )
 from .track2_dag import (
     LAYER_ASSET_ENGINE,
@@ -549,9 +550,11 @@ class Approach2Worker:
         # overridden in the job payload.
         if job_type in ("avatar_pose", "garment_pose_render"):
             _explicit_qm = str(payload.get("quant_mode") or "").strip().lower()
+            _gpu_label = str(os.environ.get("GPU_LABEL") or "").strip()
+            _pose_default_qm = default_pose_quant_mode_for_gpu(_gpu_label)
             if not _explicit_qm and not _prec:
-                os.environ["APPROACH2_QWEN_PRECISION"] = POSE_TRACK1_DEFAULT_QUANT_MODE
-                _dbg_flags["quant_mode"] = POSE_TRACK1_DEFAULT_QUANT_MODE
+                os.environ["APPROACH2_QWEN_PRECISION"] = _pose_default_qm
+                _dbg_flags["quant_mode"] = _pose_default_qm
             elif _explicit_qm:
                 os.environ["APPROACH2_QWEN_PRECISION"] = (
                     "int8" if _explicit_qm == "nf8" else _explicit_qm
@@ -571,6 +574,7 @@ class Approach2Worker:
         if job_type in ("avatar_pose", "garment_pose_render"):
             log(
                 f"Pose Track-1 steering job={job_id} type={job_type} "
+                f"gpu_label={os.environ.get('GPU_LABEL') or 'unset'} "
                 f"quant_mode={_dbg_flags.get('quant_mode')} "
                 f"precision_env={os.environ.get('APPROACH2_QWEN_PRECISION')} "
                 f"lightning_scheduler={_dbg_flags.get('lightning_scheduler')} "

@@ -43,6 +43,10 @@ class EngineConfig:
     # While a foreground app heartbeat is <= this age, max 1 warm pod is
     # protected from idle-terminate even when the job queue is empty.
     autoscaler_heartbeat_fresh_sec: int = 180
+    # Per-GPU SUPPLY_CONSTRAINT backoff cooldown (seconds) before re-probing a dry tier.
+    autoscaler_gpu_cooldown_sec: int = 600
+    # Emit pose wait telemetry log once pose jobs stay queued past this threshold (seconds).
+    autoscaler_pose_wait_telemetry_sec: int = 300
     # Spec §5: async digitize admission default ON for staged engine version.
     async_digitize_admission: bool = True
 
@@ -71,5 +75,9 @@ def load_engine_config() -> EngineConfig:
         autoscaler_max_pods=max(1, min(2, int(os.environ.get("AUTOSCALER_MAX_PODS", "2")))),
         autoscaler_prewarm_grace_sec=max(180, int(os.environ.get("AUTOSCALER_PREWARM_GRACE_SEC", "480"))),
         autoscaler_heartbeat_fresh_sec=max(30, int(os.environ.get("AUTOSCALER_HEARTBEAT_FRESH_SEC", "180"))),
+        autoscaler_gpu_cooldown_sec=max(0, int(os.environ.get("AUTOSCALER_GPU_COOLDOWN_SEC", "600"))),
+        autoscaler_pose_wait_telemetry_sec=max(
+            30, int(os.environ.get("AUTOSCALER_POSE_WAIT_TELEMETRY_SEC", "300"))
+        ),
         async_digitize_admission=async_flag not in ("0", "false", "no", "off"),
     )
