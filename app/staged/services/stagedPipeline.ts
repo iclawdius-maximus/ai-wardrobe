@@ -395,6 +395,8 @@ export async function runGarmentDigitizeStage(
       bottom: '32x30',
       outerwear: 'M',
       shoes: '9.5',
+      legwear: 'M/L',
+      base_layer: 'S',
     };
     const sizeLabel = draft.size.trim() || defaultSizeForSlot[draft.slot] || 'M';
     const displayName = `${SLOT_DISPLAY_LABEL[draft.slot]} (${sizeLabel})`;

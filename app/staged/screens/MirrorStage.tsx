@@ -44,6 +44,8 @@ export interface SlotPreviewBBox {
 export const DEFAULT_SLOT_PREVIEW_BBOX: Record<UiGarmentSlot, SlotPreviewBBox> = {
   shoes: { topPct: 84, heightPct: 14, leftPct: 26, widthPct: 48 },
   bottom: { topPct: 52, heightPct: 36, leftPct: 20, widthPct: 60 },
+  legwear: { topPct: 52, heightPct: 38, leftPct: 22, widthPct: 56 },
+  base_layer: { topPct: 24, heightPct: 32, leftPct: 24, widthPct: 52 },
   inner_top: { topPct: 22, heightPct: 30, leftPct: 20, widthPct: 60 },
   outerwear: { topPct: 18, heightPct: 42, leftPct: 20, widthPct: 60 },
 };
@@ -59,6 +61,8 @@ interface MirrorStageProps {
 const MIRROR_SLOTS: { slot: UiGarmentSlot; label: string; alwaysShow?: boolean }[] = [
   { slot: 'outerwear', label: 'Outerwear', alwaysShow: true },
   { slot: 'inner_top', label: 'Shirts', alwaysShow: true },
+  { slot: 'base_layer', label: 'Base Layer' },
+  { slot: 'legwear', label: 'Legwear' },
   { slot: 'bottom', label: 'Pants', alwaysShow: true },
   { slot: 'shoes', label: 'Shoes' },
 ];
@@ -703,6 +707,8 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     const grouped: Record<UiGarmentSlot, DigitizedGarment[]> = {
       outerwear: [],
       inner_top: [],
+      base_layer: [],
+      legwear: [],
       bottom: [],
       shoes: [],
     };

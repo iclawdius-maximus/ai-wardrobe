@@ -100,7 +100,7 @@ export function computeOfflineFitPreview(
   for (const layer of sorted) {
     const g = layer.garment;
     const specs = g?.specsCm;
-    const isTorso = layer.slot !== 'bottom' && layer.slot !== 'shoes';
+    const isTorso = layer.slot !== 'bottom' && layer.slot !== 'shoes' && layer.slot !== 'legwear';
     const loftUnder = isTorso ? cumulativeTorsoLoftCm : 0;
     const deltas: Record<string, number> = {};
     const notes: string[] = [];
@@ -108,7 +108,7 @@ export function computeOfflineFitPreview(
 
     if (layer.slot === 'shoes') {
       // Footwear sizing is evaluated by shoe size, not chest/waist circumference.
-    } else if (layer.slot === 'bottom') {
+    } else if (layer.slot === 'bottom' || layer.slot === 'legwear') {
       if (specs?.waistCm != null) {
         primaryEase = Number((specs.waistCm - waistCm).toFixed(1));
         deltas.waist_cm = primaryEase;
@@ -155,7 +155,9 @@ export function computeOfflineFitPreview(
     });
 
     if (isTorso) {
-      const loftMm = specs?.loftMm ?? (g?.category === 'hoodie' ? 7.5 : 1.5);
+      const defaultLoftMm =
+        layer.slot === 'base_layer' ? 0.5 : g?.category === 'hoodie' ? 7.5 : 1.5;
+      const loftMm = specs?.loftMm ?? defaultLoftMm;
       // Approximate radial loft contribution to circumference: ~2*pi*loft_cm * compress_factor
       cumulativeTorsoLoftCm += Number(((loftMm / 10) * 6.0).toFixed(2));
     }
@@ -566,6 +568,8 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
 const VALID_SLOTS = new Set<GarmentSlot>([
   'shoes',
   'bottom',
+  'legwear',
+  'base_layer',
   'inner_top',
   'mid_layer',
   'outerwear',

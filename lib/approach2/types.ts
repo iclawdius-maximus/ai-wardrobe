@@ -41,6 +41,8 @@ export interface CaptureBundle {
 export type GarmentSlot =
   | 'shoes'
   | 'bottom'
+  | 'legwear'
+  | 'base_layer'
   | 'inner_top'
   | 'mid_layer'
   | 'outerwear'

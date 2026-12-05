@@ -114,9 +114,9 @@ export async function checkGarmentCaptureFrame(
     const b64Len = b64.length || 4500;
 
     // Auto-suggest slot from framing geometry (tall narrow -> Bottom; wider -> Top/Outerwear),
-    // while preserving explicit non-default selections such as shoes.
+    // while preserving explicit non-default selections such as shoes, legwear, or base_layer.
     const suggestedSlot: UiGarmentSlot =
-      currentSlot === 'shoes'
+      currentSlot === 'shoes' || currentSlot === 'legwear' || currentSlot === 'base_layer'
         ? currentSlot
         : aspect < 0.62
           ? 'bottom'

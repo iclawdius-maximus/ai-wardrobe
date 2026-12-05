@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -33,13 +34,22 @@ interface GarmentSnapStageProps {
   onBackToCloset?: () => void;
 }
 
-const SLOTS: UiGarmentSlot[] = ['inner_top', 'bottom', 'outerwear', 'shoes'];
+const SLOTS: UiGarmentSlot[] = [
+  'inner_top',
+  'bottom',
+  'outerwear',
+  'shoes',
+  'legwear',
+  'base_layer',
+];
 
 const SLOT_INSTRUCTION: Record<UiGarmentSlot, string> = {
   inner_top: 'Lay it flat, fill the frame.',
   bottom: 'Align waistband and legs inside outline.',
   outerwear: 'Open front evenly, sleeves visible.',
   shoes: 'Place pair side by side, soles flat and visible.',
+  legwear: 'Lay tights, leggings, or socks flat from waist to toe.',
+  base_layer: 'Lay slip, camisole, or bodysuit flat with straps visible.',
 };
 
 const SLOT_SIZE_PLACEHOLDER: Record<UiGarmentSlot, string> = {
@@ -47,6 +57,8 @@ const SLOT_SIZE_PLACEHOLDER: Record<UiGarmentSlot, string> = {
   bottom: '32×30',
   outerwear: 'XL',
   shoes: '9.5',
+  legwear: 'M/L',
+  base_layer: 'S',
 };
 
 const SLOT_RETICLE_VARIANT: Record<UiGarmentSlot, ReticleVariant> = {
@@ -54,6 +66,8 @@ const SLOT_RETICLE_VARIANT: Record<UiGarmentSlot, ReticleVariant> = {
   bottom: 'bottom',
   outerwear: 'outerwear',
   shoes: 'bottom',
+  legwear: 'bottom',
+  base_layer: 'top',
 };
 
 /**
@@ -239,7 +253,13 @@ export function GarmentSnapStage({
         <View style={styles.confirmControls}>
           {tip && <Text style={styles.confirmTip}>{tip}</Text>}
 
-          <View style={styles.confirmSlotTrack}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.confirmSlotScroll}
+            contentContainerStyle={styles.confirmSlotTrack}
+            testID="garment-confirm-slot-scroll"
+          >
             {SLOTS.map((s) => {
               const selected = slot === s;
               return (
@@ -247,6 +267,7 @@ export function GarmentSnapStage({
                   key={s}
                   style={[styles.confirmSlotChip, selected && styles.confirmSlotChipActive]}
                   onPress={() => setSlot(s)}
+                  testID={`garment-confirm-slot-${s}`}
                 >
                   <Text
                     style={[
@@ -259,7 +280,7 @@ export function GarmentSnapStage({
                 </TouchableOpacity>
               );
             })}
-          </View>
+          </ScrollView>
 
           {renderSizeAndSourceRow()}
 
@@ -341,8 +362,14 @@ export function GarmentSnapStage({
 
         <Text style={styles.instruction}>{SLOT_INSTRUCTION[slot]}</Text>
 
-        {/* Slot guide segmented pill (Top | Bottom | Outerwear) with Safety Lime active state */}
-        <View style={styles.camSlotTrack}>
+        {/* Scrollable slot guide segmented pill with Safety Lime active state */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.camSlotScroll}
+          contentContainerStyle={styles.camSlotTrack}
+          testID="garment-cam-slot-scroll"
+        >
           {SLOTS.map((s) => {
             const active = slot === s;
             return (
@@ -350,6 +377,7 @@ export function GarmentSnapStage({
                 key={s}
                 style={[styles.camSlotChip, active && styles.camSlotChipActive]}
                 onPress={() => setSlot(s)}
+                testID={`garment-cam-slot-${s}`}
               >
                 <Text style={[styles.camSlotText, active && styles.camSlotTextActive]}>
                   {SLOT_DISPLAY_LABEL[s]}
@@ -357,7 +385,7 @@ export function GarmentSnapStage({
               </TouchableOpacity>
             );
           })}
-        </View>
+        </ScrollView>
       </View>
 
       {/* Bottom Studio Plaster sheet: Size + Flat-lay/Worn toggle + Safety Lime CTA */}
@@ -500,6 +528,10 @@ const styles = StyleSheet.create({
     textShadowColor: STUDIO.cameraTextShadow,
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 5,
+  },
+  camSlotScroll: {
+    maxWidth: '100%',
+    flexGrow: 0,
   },
   camSlotTrack: {
     flexDirection: 'row',
@@ -720,6 +752,10 @@ const styles = StyleSheet.create({
     color: STUDIO.warn,
     textAlign: 'center',
     fontWeight: '500',
+  },
+  confirmSlotScroll: {
+    maxWidth: '100%',
+    flexGrow: 0,
   },
   confirmSlotTrack: {
     flexDirection: 'row',

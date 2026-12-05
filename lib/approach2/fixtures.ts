@@ -18,6 +18,8 @@ import type {
 export const DEFAULT_SLOT_Z_INDEX: Record<GarmentSlot, number> = {
   shoes: 5,
   bottom: 10,
+  legwear: 12,
+  base_layer: 15,
   inner_top: 20,
   one_piece: 20,
   mid_layer: 25,

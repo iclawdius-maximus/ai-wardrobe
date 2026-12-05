@@ -3,8 +3,14 @@ import type { GarmentSlot } from '../../lib/approach2/types';
 /** Onboarding slider stages S1..S5 (indices 0..4); S6 (Closet) replaces slider on graduation. */
 export type OnboardingStageIndex = 0 | 1 | 2 | 3 | 4;
 
-/** User-selectable garment slots in S3 (chips: Top | Bottom | Outerwear | Shoes). */
-export type UiGarmentSlot = 'inner_top' | 'bottom' | 'outerwear' | 'shoes';
+/** User-selectable garment slots in S3 (chips: Top | Bottom | Outerwear | Shoes | Legwear | Base Layer). */
+export type UiGarmentSlot =
+  | 'inner_top'
+  | 'bottom'
+  | 'outerwear'
+  | 'shoes'
+  | 'legwear'
+  | 'base_layer';
 
 export type GarmentPhotoSource = 'flat-lay' | 'model';
 
@@ -68,11 +74,15 @@ export const SLOT_DISPLAY_LABEL: Record<UiGarmentSlot, string> = {
   bottom: 'Bottom',
   outerwear: 'Outerwear',
   shoes: 'Shoes',
+  legwear: 'Legwear',
+  base_layer: 'Base Layer',
 };
 
 export const SLOT_Z_INDEX: Record<GarmentSlot, number> = {
   shoes: 5,
   bottom: 10,
+  legwear: 12,
+  base_layer: 15,
   inner_top: 20,
   mid_layer: 25,
   outerwear: 30,
