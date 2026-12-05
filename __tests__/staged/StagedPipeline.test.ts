@@ -25,7 +25,23 @@ describe('Staged First-Run UI contracts (plan v1)', () => {
     expect(SLOT_DISPLAY_LABEL.inner_top).toBe('Top');
     expect(SLOT_DISPLAY_LABEL.bottom).toBe('Bottom');
     expect(SLOT_DISPLAY_LABEL.outerwear).toBe('Outerwear');
-    expect(SLOT_Z_INDEX.bottom).toBeLessThan(SLOT_Z_INDEX.inner_top);
+    expect(SLOT_DISPLAY_LABEL.shoes).toBe('Shoes');
+    expect(SLOT_DISPLAY_LABEL.legwear).toBe('Legwear');
+    expect(SLOT_DISPLAY_LABEL.base_layer).toBe('Base Layer');
+    expect('accessories' in SLOT_DISPLAY_LABEL).toBe(false);
+
+    expect(SLOT_Z_INDEX.shoes).toBe(5);
+    expect(SLOT_Z_INDEX.bottom).toBe(10);
+    expect(SLOT_Z_INDEX.legwear).toBe(12);
+    expect(SLOT_Z_INDEX.base_layer).toBe(15);
+    expect(SLOT_Z_INDEX.inner_top).toBe(20);
+    expect(SLOT_Z_INDEX.one_piece).toBe(20);
+    expect(SLOT_Z_INDEX.mid_layer).toBe(25);
+    expect(SLOT_Z_INDEX.outerwear).toBe(30);
+    expect(SLOT_Z_INDEX.shoes).toBeLessThan(SLOT_Z_INDEX.bottom);
+    expect(SLOT_Z_INDEX.bottom).toBeLessThan(SLOT_Z_INDEX.legwear);
+    expect(SLOT_Z_INDEX.legwear).toBeLessThan(SLOT_Z_INDEX.base_layer);
+    expect(SLOT_Z_INDEX.base_layer).toBeLessThan(SLOT_Z_INDEX.inner_top);
     expect(SLOT_Z_INDEX.inner_top).toBeLessThan(SLOT_Z_INDEX.outerwear);
   });
 });
