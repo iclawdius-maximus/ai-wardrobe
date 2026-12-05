@@ -428,6 +428,34 @@ class Approach2Repository:
             if j.get("status") == "pending" and j.get("stage") == "queued"
         ]
 
+    def find_active_render_job(self, outfit_id: str) -> Optional[Dict[str, Any]]:
+        """Newest pending/running `outfit_render` job for outfit_id (dedup guard).
+
+        J 2026-12-04 incident: repeated Mirror probes for the same combo enqueued
+        5 identical GPU jobs because nothing deduped in-flight renders. Any new
+        render request for an outfit that already has a live job must adopt it.
+        """
+        if self.use_supabase:
+            return self._select_one(
+                "approach2_jobs",
+                {
+                    "outfit_id": f"eq.{outfit_id}",
+                    "job_type": "eq.outfit_render",
+                    "status": "in.(pending,running)",
+                    "order": "created_at.desc",
+                },
+            )
+        active = [
+            j
+            for j in self._jobs.values()
+            if j.get("outfit_id") == outfit_id
+            and j.get("job_type") == "outfit_render"
+            and j.get("status") in ("pending", "running")
+        ]
+        if not active:
+            return None
+        return max(active, key=lambda j: str(j.get("created_at") or ""))
+
     def list_active_jobs(self) -> List[Dict[str, Any]]:
         """List all pending or currently running jobs globally."""
         if self.use_supabase:

@@ -351,6 +351,19 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 ),
             )
 
+        # Dedup guard (J 2026-12-04): adopt an identical in-flight render instead
+        # of enqueuing a duplicate GPU job (incident: 5 identical tee+pants jobs
+        # for one combo from repeated Mirror probes).
+        in_flight = store.find_active_render_job(outfit_id)
+        if in_flight:
+            return OutfitRenderResponse(
+                outfit_id=outfit_id,
+                cache_key=cache_key,
+                engine=engine,
+                cache_hit=False,
+                job_id=str(in_flight["id"]),
+            )
+
         job = store.enqueue_job(
             job_type="outfit_render",
             engine=engine,

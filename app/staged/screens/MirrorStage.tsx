@@ -846,6 +846,15 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
           console.warn('[mirror] silent background refine failed:', err);
           setRenderInProgress(false);
           setLastFailedComboKey(comboKey);
+          // J 2026-12-04 permanent fix: a failed/abandoned render must NOT lock the
+          // combo out forever (previously lastTriggeredComboRef stayed set, so the
+          // combo never re-probed and draped results that later completed server-
+          // side were never fetched). Resetting allows the next swipe-settle to
+          // re-trigger; the engine now dedups/adopts in-flight jobs, so re-probes
+          // are cheap (cache_hit or adopt) rather than duplicate GPU spends.
+          if (lastTriggeredComboRef.current === comboKey) {
+            lastTriggeredComboRef.current = null;
+          }
         });
     }, MIRROR_DEBOUNCE_MS);
 
