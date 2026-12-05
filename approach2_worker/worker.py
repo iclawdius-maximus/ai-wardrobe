@@ -20,6 +20,7 @@ Dry-run plumbing check (zero GPU weights):
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import io
 import os
@@ -30,13 +31,15 @@ import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
+import requests
 
 from .config import (
     ACTIVE_POLL_SECONDS,
+    FLATLAY_SKIP_NORMALIZE_CONFIDENCE,
     IDLE_POLL_SECONDS,
     POST_JOB_EXIT_SECONDS,
     IP1_MIN_ARCFACE_COSINE,
@@ -102,6 +105,76 @@ def _placeholder_rgb(width: int = 768, height: int = 1024, color: tuple = (220, 
 
 MISSING_AVATAR_ERROR = "avatar reference missing — cannot render"
 IP4_HEAD_NOT_DETECTED_MAX_PX = 2.0
+DEFAULT_DIGITIZE_STAGE_ESTIMATES: Dict[str, int] = {
+    "upload_ack": 0,
+    "pod_boot": 0,
+    "cutout": 20,
+    "measure": 15,
+    "normalize": 20,
+    "enrich": 3,
+}
+DEFAULT_AVATAR_STAGE_ESTIMATES: Dict[str, int] = {
+    "upload_ack": 0,
+    "pod_boot": 0,
+    "cutout": 18,
+    "measure": 12,
+    "normalize": 0,
+    "enrich": 3,
+}
+
+
+def is_cutout_edges_clean(rgba: np.ndarray) -> bool:
+    """Heuristic check whether a garment RGBA cutout has clean separated edges."""
+    if rgba.ndim != 3 or rgba.shape[2] < 4 or rgba.shape[0] < 4 or rgba.shape[1] < 4:
+        return False
+    alpha = rgba[:, :, 3]
+    fg_frac = float(np.mean(alpha >= 128))
+    if fg_frac < 0.03 or fg_frac > 0.97:
+        return False
+    border = np.concatenate([alpha[0, :], alpha[-1, :], alpha[:, 0], alpha[:, -1]])
+    border_clear_frac = float(np.mean(border < 128))
+    return border_clear_frac >= 0.50
+
+
+def _extract_garment_attributes(
+    rgba: np.ndarray,
+    *,
+    slot: str,
+    tag_info: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Lightweight CPU attribute enrichment (dominant color + parsed garment metadata)."""
+    rgb = rgba[:, :, :3]
+    if rgba.ndim == 3 and rgba.shape[2] >= 4:
+        mask = rgba[:, :, 3] >= 128
+        pixels = rgb[mask] if np.any(mask) else rgb.reshape(-1, 3)
+    else:
+        pixels = rgb.reshape(-1, 3)
+    mean_rgb = pixels.mean(axis=0) if pixels.size > 0 else np.array([128.0, 128.0, 128.0])
+    r, g, b = [int(np.clip(round(float(c)), 0, 255)) for c in mean_rgb[:3]]
+    hex_color = f"#{r:02x}{g:02x}{b:02x}"
+    brightness = 0.299 * r + 0.587 * g + 0.114 * b
+    spread = max(r, g, b) - min(r, g, b)
+    if spread < 20:
+        if brightness > 210:
+            color_family = "white"
+        elif brightness < 55:
+            color_family = "black"
+        else:
+            color_family = "neutral"
+    elif r >= g and r >= b:
+        color_family = "red" if (r - g) > 35 else "warm_neutral"
+    elif b >= r and b >= g:
+        color_family = "navy" if brightness < 90 else "blue"
+    else:
+        color_family = "green"
+    return {
+        "slot": slot,
+        "dominant_color_hex": hex_color,
+        "color_family": color_family,
+        "size_label": tag_info.get("size_label"),
+        "fabric_stretch": tag_info.get("fabric_stretch"),
+        "specs_cm": tag_info.get("specs_cm") or {},
+    }
 DISK_QUOTA_ERROR_RE = re.compile(
     r"Disk quota exceeded|os error 122|Errno 122|File reconstruction error",
     re.IGNORECASE,
@@ -351,6 +424,59 @@ class Approach2Worker:
             return self.supa.upload_file(local_path, remote_path)
         return str(local_path)
 
+    def _emit_job_stage(
+        self,
+        job_id: str,
+        stage: str,
+        *,
+        result_patch: Optional[Dict[str, Any]] = None,
+        render_uri: Optional[str] = None,
+    ) -> None:
+        """Best-effort live stage write to Supabase `approach2_jobs` (never raises)."""
+        if self.supa is None or not job_id:
+            return
+        patch: Dict[str, Any] = {"stage": stage}
+        if render_uri is not None:
+            patch["render_uri"] = render_uri
+        if result_patch is not None:
+            patch["result"] = result_patch
+        try:
+            self.supa.update_job(job_id, patch)
+        except Exception as exc:
+            log(f"WARN stage update ({stage}) failed for job={job_id}: {exc}")
+
+    def _notify_engine_fanout_reconcile(
+        self,
+        *,
+        job_id: str,
+        job_type: str,
+        subject_id: Optional[str] = None,
+    ) -> bool:
+        """B1 fire-and-forget post-completion hook to Engine POST /v2/fanout/reconcile."""
+        if job_type not in ("garment_digitize", "avatar_pose", "garment_pose_render"):
+            return False
+        engine_url = str(getattr(self.config, "engine_url", "") or "").strip().rstrip("/")
+        if not engine_url:
+            return False
+        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        svc_key = str(getattr(self.config, "supabase_service_key", "") or "").strip()
+        if svc_key:
+            headers["Authorization"] = f"Bearer {svc_key}"
+        body: Dict[str, Any] = {"job_id": job_id}
+        if subject_id:
+            body["subject_id"] = subject_id
+        try:
+            resp = requests.post(
+                f"{engine_url}/v2/fanout/reconcile",
+                headers=headers,
+                json=body,
+                timeout=5,
+            )
+            return bool(resp.ok)
+        except Exception as exc:
+            log(f"WARN fanout reconcile hook failed for job={job_id}: {exc}")
+            return False
+
     def _select_track2_backend(self, engine_name: str, vton_provider: Optional[str] = None) -> str:
         prov = str(vton_provider or "").strip().lower()
         if prov in ("fashn", "fashn15", "fashn-vton-1.5"):
@@ -422,14 +548,52 @@ class Approach2Worker:
         if job_type == "avatar":
             front_url = payload.get("front_image_url")
             mode = str(payload.get("mode", "mode3a"))
+            stage_estimates = (
+                dict(payload.get("stage_estimates"))
+                if isinstance(payload.get("stage_estimates"), dict) and payload.get("stage_estimates")
+                else {**DEFAULT_AVATAR_STAGE_ESTIMATES, "normalize": 25 if mode == "mode3b" else 0}
+            )
+            stage_history: List[Dict[str, Any]] = []
+            self._emit_job_stage(
+                job_id,
+                "cutout",
+                result_patch={
+                    "avatar_id": payload.get("avatar_id"),
+                    "stage_estimates": stage_estimates,
+                    "stage_history": list(stage_history),
+                },
+            )
+            t_cut = time.monotonic()
             rgb = _load_image_rgb(front_url, self.supa)
             if mode == "mode3b":
                 norm_rgb = self.track1_qwen.normalize_avatar_mode3b(rgb)
+                stage_history.append({"stage": "normalize", "seconds": round(time.monotonic() - t_cut, 2)})
+                t_m = time.monotonic()
+                self._emit_job_stage(
+                    job_id,
+                    "measure",
+                    result_patch={
+                        "avatar_id": payload.get("avatar_id"),
+                        "stage_estimates": stage_estimates,
+                        "stage_history": list(stage_history),
+                    },
+                )
                 avatar_rgb, perc = self.perception.compose_mode3a_studio_twin(norm_rgb)
+                stage_history.append({"stage": "cutout", "seconds": round(time.monotonic() - t_m, 2)})
                 method = "mode3b-qwen-edit-2511"
             else:
                 avatar_rgb, perc = self.perception.compose_mode3a_studio_twin(rgb)
+                stage_history.append({"stage": "cutout", "seconds": round(time.monotonic() - t_cut, 2)})
                 method = "mode3a-real-matte"
+            self._emit_job_stage(
+                job_id,
+                "enrich",
+                result_patch={
+                    "avatar_id": payload.get("avatar_id"),
+                    "stage_estimates": stage_estimates,
+                    "stage_history": list(stage_history),
+                },
+            )
             preview_uri = self._save_and_upload_png(avatar_rgb, job_id, "avatar_twin.png")
             return {
                 "stage": "complete",
@@ -439,6 +603,8 @@ class Approach2Worker:
                     "preview_uri": preview_uri,
                     "method": method,
                     "body_height_px": perc.body_height_px,
+                    "stage_estimates": stage_estimates,
+                    "stage_history": stage_history,
                     "vram": self.vram.telemetry(),
                 },
             }
@@ -448,6 +614,28 @@ class Approach2Worker:
             slot = str(payload.get("slot", "inner_top"))
             source = normalize_garment_photo_type(payload.get("source") or "flat-lay")
             normalize_flatlay = bool(payload.get("normalize_flatlay", False))
+            subject_id = str(payload.get("subject_id") or "").strip() or subject_id_from_avatar_id(
+                str(payload.get("avatar_id") or "")
+            )
+            stage_estimates = (
+                dict(payload.get("stage_estimates"))
+                if isinstance(payload.get("stage_estimates"), dict) and payload.get("stage_estimates")
+                else {
+                    **DEFAULT_DIGITIZE_STAGE_ESTIMATES,
+                    "normalize": 20 if normalize_flatlay else 0,
+                }
+            )
+            stage_history: List[Dict[str, Any]] = []
+            live_result: Dict[str, Any] = {
+                "garment_photo_type": source,
+                "original_image_uri": garment_url,
+                "stage_estimates": stage_estimates,
+                "stage_history": stage_history,
+            }
+
+            # Stage 1: Cutout-first ordering -> writes `cutout_uri` BEFORE heavy work (progressive reveal trigger)
+            self._emit_job_stage(job_id, "cutout", result_patch=dict(live_result))
+            t_cutout = time.monotonic()
             rgb = _load_image_rgb(garment_url, self.supa)
             try:
                 rgba, classes_note = self.perception.cutout_garment(rgb, slot=slot)
@@ -462,23 +650,127 @@ class Approach2Worker:
                 )
                 classes_note = "salient_fallback"
             cutout_uri = self._save_and_upload_png(rgba, job_id, "garment_cutout.png")
-            norm_uri = None
-            if normalize_flatlay:
+            edges_clean = is_cutout_edges_clean(rgba)
+            stage_history.append({"stage": "cutout", "seconds": round(time.monotonic() - t_cutout, 2)})
+            live_result.update(
+                {
+                    "cutout_uri": cutout_uri,
+                    "cutout_method": classes_note,
+                    "edges_clean": edges_clean,
+                    "stage_history": list(stage_history),
+                }
+            )
+            # Persist cutout_uri immediately so polling clients reveal the real garment cutout now
+            self._emit_job_stage(
+                job_id,
+                "measure",
+                render_uri=cutout_uri,
+                result_patch=dict(live_result),
+            )
+
+            # Stage 2: Measure & Normalize (parallel where possible + skip-normalize fast path)
+            norm_uri: Optional[str] = None
+            normalize_skipped = False
+            normalize_skip_reason: Optional[str] = None
+            tag_info: Dict[str, Any] = {}
+
+            def _run_measure() -> Tuple[Dict[str, Any], float]:
+                t0 = time.monotonic()
+                parsed = self.vlm_fallback.parse_garment_tag_or_chart(Image.fromarray(rgb))
+                return parsed, round(time.monotonic() - t0, 2)
+
+            def _run_normalize() -> Tuple[str, float]:
+                t0 = time.monotonic()
                 norm_rgb = self.track1_qwen.normalize_garment_flatlay(rgb, slot)
-                norm_uri = self._save_and_upload_png(norm_rgb, job_id, "garment_flatlay.png")
-            tag_info = self.vlm_fallback.parse_garment_tag_or_chart(Image.fromarray(rgb))
+                uri = self._save_and_upload_png(norm_rgb, job_id, "garment_flatlay.png")
+                return uri, round(time.monotonic() - t0, 2)
+
+            if not normalize_flatlay:
+                tag_info, measure_sec = _run_measure()
+                stage_history.append({"stage": "measure", "seconds": measure_sec})
+                normalize_skipped = True
+                normalize_skip_reason = "not_requested"
+            elif source == "flat-lay" and edges_clean and not bool(payload.get("force_normalize", False)):
+                # Check VLM flat-lay confidence first; skip expensive Qwen normalize when >= 0.90
+                tag_info, measure_sec = _run_measure()
+                stage_history.append({"stage": "measure", "seconds": measure_sec})
+                raw_conf = tag_info.get("flatlay_confidence", tag_info.get("confidence", 0.0))
+                try:
+                    flatlay_conf = float(raw_conf)
+                except (TypeError, ValueError):
+                    flatlay_conf = 0.0
+                if flatlay_conf >= FLATLAY_SKIP_NORMALIZE_CONFIDENCE:
+                    normalize_skipped = True
+                    normalize_skip_reason = "high_confidence_clean_flatlay"
+                    stage_history.append({"stage": "normalize", "seconds": 0.0, "skipped": True})
+                else:
+                    self._emit_job_stage(
+                        job_id,
+                        "normalize",
+                        render_uri=cutout_uri,
+                        result_patch={**live_result, "vlm_parse": tag_info, "stage_history": list(stage_history)},
+                    )
+                    norm_uri, norm_sec = _run_normalize()
+                    stage_history.append({"stage": "normalize", "seconds": norm_sec})
+            else:
+                # Normalize is required (model photo or imperfect edges or forced): run measure || normalize in parallel
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fut_measure = pool.submit(_run_measure)
+                    fut_norm = pool.submit(_run_normalize)
+                    tag_info, measure_sec = fut_measure.result()
+                    norm_uri, norm_sec = fut_norm.result()
+                stage_history.append({"stage": "measure", "seconds": measure_sec})
+                stage_history.append({"stage": "normalize", "seconds": norm_sec})
+
+            # Stage A/B split: garment is now `usable` (cutout + measure done) — emit usable state & kick pose fan-out
+            live_result.update(
+                {
+                    "normalized_flatlay_uri": norm_uri,
+                    "normalize_skipped": normalize_skipped,
+                    **(
+                        {"normalize_skip_reason": normalize_skip_reason}
+                        if normalize_skip_reason
+                        else {}
+                    ),
+                    "vlm_parse": tag_info,
+                    "usable": True,
+                    "stage_history": list(stage_history),
+                }
+            )
+            self._emit_job_stage(
+                job_id,
+                "usable",
+                render_uri=norm_uri or cutout_uri,
+                result_patch=dict(live_result),
+            )
+            self._notify_engine_fanout_reconcile(
+                job_id=job_id,
+                job_type="garment_digitize",
+                subject_id=subject_id,
+            )
+
+            # Stage 3: Enrich (attribute extraction; pose fan-out already triggered from usable)
+            self._emit_job_stage(
+                job_id,
+                "enrich",
+                render_uri=norm_uri or cutout_uri,
+                result_patch=dict(live_result),
+            )
+            t_enrich = time.monotonic()
+            attributes = _extract_garment_attributes(rgba, slot=slot, tag_info=tag_info)
+            stage_history.append({"stage": "enrich", "seconds": round(time.monotonic() - t_enrich, 2)})
+            live_result.update(
+                {
+                    "attributes": attributes,
+                    "stage_history": list(stage_history),
+                    "vram": self.vram.telemetry(),
+                }
+            )
+
             return {
                 "stage": "complete",
                 "render_uri": norm_uri or cutout_uri,
-                "result": {
-                    "cutout_uri": cutout_uri,
-                    "cutout_method": classes_note,
-                    "garment_photo_type": source,
-                    "original_image_uri": garment_url,
-                    "normalized_flatlay_uri": norm_uri,
-                    "vlm_parse": tag_info,
-                    "vram": self.vram.telemetry(),
-                },
+                "result": live_result,
             }
 
         if job_type == "avatar_pose":
@@ -1374,6 +1666,18 @@ class Approach2Worker:
                         log(f"Failed job={job_id} error={err_msg} vram={self.vram.telemetry()}")
                     else:
                         log(f"Completed job={job_id} vram={self.vram.telemetry()}")
+                    # B1: fire-and-forget reconcile hook on completion/failure of fanout-linked jobs
+                    claimed_payload = claimed.get("payload") if isinstance(claimed.get("payload"), dict) else {}
+                    claimed_sid = (
+                        str(claimed_payload.get("subject_id") or "").strip()
+                        or subject_id_from_avatar_id(str(claimed_payload.get("avatar_id") or ""))
+                        or None
+                    )
+                    self._notify_engine_fanout_reconcile(
+                        job_id=job_id,
+                        job_type=str(claimed.get("job_type") or ""),
+                        subject_id=claimed_sid,
+                    )
                 except Exception as job_exc:
                     tb = traceback.format_exc()
                     log(f"ERROR job={job_id}: {job_exc}\n{tb}")

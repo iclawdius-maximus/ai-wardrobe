@@ -16,6 +16,8 @@ DEFAULT_DRIVE_CACHE_DIR = "/content/drive/MyDrive/ai-wardrobe-a2-cache"
 
 WORKER_BUNDLE_VERSION = "v53"
 DEFAULT_STORAGE_BUCKET = "approach2-artifacts"
+DEFAULT_ENGINE_URL = "https://ai-wardrobe-approach2-engine.fly.dev"
+FLATLAY_SKIP_NORMALIZE_CONFIDENCE: float = 0.90
 
 # --- Colab L4 (24.0 GB GDDR6) Hard VRAM Ceiling (V2 §5B & §7A) ---
 # APPROACH2_PEAK_VRAM_GB / APPROACH2_TOTAL_VRAM_GB raise the ceiling on larger
@@ -82,6 +84,7 @@ class WorkerConfig:
     supabase_url: str
     supabase_service_key: str
     storage_bucket: str = DEFAULT_STORAGE_BUCKET
+    engine_url: str = ""
     active_poll_sec: float = ACTIVE_POLL_SECONDS
     idle_poll_sec: float = IDLE_POLL_SECONDS
     burst_window_sec: float = ACTIVE_BURST_WINDOW_SECONDS
@@ -160,12 +163,18 @@ def load_worker_config(
         or os.environ.get("SUPABASE_KEY", "").strip()
     )
     bucket = os.environ.get("APPROACH2_STORAGE_BUCKET", DEFAULT_STORAGE_BUCKET).strip()
+    engine_url = (
+        os.environ.get("APPROACH2_ENGINE_URL", "").strip()
+        or os.environ.get("ENGINE_URL", "").strip()
+        or DEFAULT_ENGINE_URL
+    )
     vlm_provider = os.environ.get("VLM_PROVIDER", "local_qwen25vl").strip()
     return WorkerConfig(
         cache_dir=resolved_cache,
         supabase_url=supabase_url,
         supabase_service_key=supabase_key,
         storage_bucket=bucket or DEFAULT_STORAGE_BUCKET,
+        engine_url=engine_url,
         active_poll_sec=active_poll_sec,
         idle_poll_sec=idle_poll_sec,
         post_job_exit_sec=post_job_exit_sec,

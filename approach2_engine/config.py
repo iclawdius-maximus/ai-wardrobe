@@ -17,6 +17,7 @@ DEFAULT_WORKER_BUNDLE_URL: str = (
 # (HF/torch/insightface checkpoints) across pod boots — kills the 6-33min cold-boot
 # re-download penalty. Volume lives in EU-RO-1 (where 4090s have been spawning).
 DEFAULT_NETWORK_VOLUME_ID: str = "z1h1yodfa4"
+DEFAULT_ENGINE_PUBLIC_URL: str = "https://ai-wardrobe-approach2-engine.fly.dev"
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class EngineConfig:
     runpod_api_key: str = ""
     worker_bundle_url: str = DEFAULT_WORKER_BUNDLE_URL
     network_volume_id: str = DEFAULT_NETWORK_VOLUME_ID
+    engine_public_url: str = DEFAULT_ENGINE_PUBLIC_URL
     autoscaler_poll_sec: int = 15
     autoscaler_idle_terminate_sec: int = 60
     autoscaler_max_pods: int = 2
@@ -37,9 +39,16 @@ class EngineConfig:
     # idle terminator until this age so the ~4-6min bootstrap can complete and
     # still be warm when the user's first job lands.
     autoscaler_prewarm_grace_sec: int = 480
+    # J directive (spec §2): keep-alive heartbeat freshness window (seconds).
+    # While a foreground app heartbeat is <= this age, max 1 warm pod is
+    # protected from idle-terminate even when the job queue is empty.
+    autoscaler_heartbeat_fresh_sec: int = 180
+    # Spec §5: async digitize admission default ON for staged engine version.
+    async_digitize_admission: bool = True
 
 
 def load_engine_config() -> EngineConfig:
+    async_flag = os.environ.get("APPROACH2_ASYNC_DIGITIZE_ADMISSION", "1").strip().lower()
     return EngineConfig(
         supabase_url=os.environ.get("SUPABASE_URL", "").strip(),
         supabase_service_key=(
@@ -52,8 +61,15 @@ def load_engine_config() -> EngineConfig:
         port=int(os.environ.get("PORT", "8080")),
         runpod_api_key=os.environ.get("RUNPOD_API_KEY", "").strip(),
         worker_bundle_url=os.environ.get("BUNDLE_URL", DEFAULT_WORKER_BUNDLE_URL).strip(),
+        engine_public_url=(
+            os.environ.get("APPROACH2_ENGINE_URL", "").strip()
+            or os.environ.get("ENGINE_URL", "").strip()
+            or DEFAULT_ENGINE_PUBLIC_URL
+        ),
         autoscaler_poll_sec=max(5, int(os.environ.get("AUTOSCALER_POLL_SEC", "15"))),
         autoscaler_idle_terminate_sec=max(30, int(os.environ.get("AUTOSCALER_IDLE_TERMINATE_SEC", "60"))),
         autoscaler_max_pods=max(1, min(2, int(os.environ.get("AUTOSCALER_MAX_PODS", "2")))),
         autoscaler_prewarm_grace_sec=max(180, int(os.environ.get("AUTOSCALER_PREWARM_GRACE_SEC", "480"))),
+        autoscaler_heartbeat_fresh_sec=max(30, int(os.environ.get("AUTOSCALER_HEARTBEAT_FRESH_SEC", "180"))),
+        async_digitize_admission=async_flag not in ("0", "false", "no", "off"),
     )

@@ -377,8 +377,10 @@ class PoseFanoutOrchestrator:
         }
 
     def on_garment_digitize_complete(self, job: Dict[str, Any]) -> Dict[str, Any]:
-        """Trigger proactive P1 pose fan-out upon successful `garment_digitize` completion."""
-        if job.get("job_type") != "garment_digitize" or job.get("status") != "complete":
+        """Trigger proactive P1 pose fan-out upon `garment_digitize` reaching `usable` or `complete`."""
+        status = str(job.get("status") or "").strip().lower()
+        stage = str(job.get("stage") or "").strip().lower()
+        if job.get("job_type") != "garment_digitize" or (status != "complete" and stage != "usable"):
             return {"enqueued": [], "chained": [], "skipped": []}
 
         result = dict(job.get("result") or {})
@@ -514,12 +516,13 @@ class PoseFanoutOrchestrator:
         return {"enqueued": enqueued, "promoted": promoted}
 
     def on_job_observed(self, job: Dict[str, Any]) -> Dict[str, Any]:
-        """Idempotent hook called when a job reaches a terminal state."""
+        """Idempotent hook called when a job reaches `usable` or a terminal state."""
         if not isinstance(job, dict):
             return {}
         jt = str(job.get("job_type") or "").strip().lower()
         status = str(job.get("status") or "").strip().lower()
-        if jt == "garment_digitize" and status == "complete":
+        stage = str(job.get("stage") or "").strip().lower()
+        if jt == "garment_digitize" and (status == "complete" or stage == "usable"):
             return self.on_garment_digitize_complete(job)
         if jt == "avatar_pose" and status in ("complete", "failed"):
             return self.on_avatar_pose_finished(job)
@@ -529,7 +532,7 @@ class PoseFanoutOrchestrator:
         return {}
 
     def reconcile_subject(self, subject_id: str) -> Dict[str, Any]:
-        """Idempotently advance all completed chains and promote waiting fan-out slots for a subject."""
+        """Idempotently advance all completed/usable chains and promote waiting fan-out slots for a subject."""
         sid = str(subject_id or "").strip()
         if not sid:
             return {"advanced": 0, "promoted": 0}
@@ -539,11 +542,16 @@ class PoseFanoutOrchestrator:
         for job in reversed(jobs):
             jt = str(job.get("job_type") or "")
             st = str(job.get("status") or "")
+            stg = str(job.get("stage") or "")
             res = job.get("result") if isinstance(job.get("result"), dict) else {}
             if jt == "avatar_pose" and st in ("complete", "failed") and not res.get("chain_dispatched"):
                 self.on_avatar_pose_finished(job)
                 advanced += 1
-            elif jt == "garment_digitize" and st == "complete" and not res.get("fanout_dispatched"):
+            elif (
+                jt == "garment_digitize"
+                and (st == "complete" or stg == "usable")
+                and not res.get("fanout_dispatched")
+            ):
                 self.on_garment_digitize_complete(job)
                 advanced += 1
         promoted = self.promote_waiting_fanout_jobs(sid)

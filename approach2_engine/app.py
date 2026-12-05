@@ -45,7 +45,10 @@ from .models import (
     AvatarRequest,
     BodyMeasurementProfile,
     CanonicalPhotoTwin,
+    FanoutReconcileRequest,
+    FanoutReconcileResponse,
     GarmentDigitalTwin,
+    GarmentDigitizeAdmission,
     GarmentDigitizeRequest,
     JobStatusResponse,
     MeasureRequest,
@@ -55,17 +58,42 @@ from .models import (
     OutfitSpecResponse,
     PoseCatalogItem,
     PoseCatalogResponse,
+    PrewarmRequest,
     StackedFitReportResponse,
     SubjectJobItem,
     SubjectJobsResponse,
 )
 from .photogrammetry import solve_body_measurements
-from .storage import Approach2Repository, subject_id_from_avatar_id
+from .storage import Approach2Repository, job_subject_id, subject_id_from_avatar_id
 
 # Standard credit card width = 8.56 cm (ISO/IEC 7810 ID-1) for Tier 2 flat-lay scaling
 REFERENCE_CARD_WIDTH_CM: float = 8.56
 
 _MODEL_PHOTO_ALIASES = frozenset({"model", "worn", "on-model", "on_model", "person"})
+
+
+def compute_digitize_stage_estimates(*, warm_pod: bool, normalize_flatlay: bool) -> Dict[str, int]:
+    """Server-supplied median stage durations (seconds) for weighted honest progress (Spec §3-4)."""
+    return {
+        "upload_ack": 0,
+        "pod_boot": 0 if warm_pod else 90,
+        "cutout": 20 if warm_pod else 30,
+        "measure": 15,
+        "normalize": 20 if normalize_flatlay else 0,
+        "enrich": 3,
+    }
+
+
+def compute_avatar_stage_estimates(*, warm_pod: bool, mode: str = "mode3a") -> Dict[str, int]:
+    """Server-supplied median stage durations (seconds) for S2 avatar build progress (Spec §4)."""
+    return {
+        "upload_ack": 0,
+        "pod_boot": 0 if warm_pod else 90,
+        "cutout": 18 if warm_pod else 25,
+        "measure": 12,
+        "normalize": 25 if mode == "mode3b" else 0,
+        "enrich": 3,
+    }
 
 
 def _normalize_garment_photo_type(raw: Any) -> str:
@@ -97,6 +125,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
 
     autoscaler = RunPodAutoscaler(cfg=cfg, store=store)
     fanout = PoseFanoutOrchestrator(store=store, on_nudge=autoscaler.nudge)
+    autoscaler.set_reconcile_callback(fanout.reconcile_subject)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -133,13 +162,71 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             "autoscaler": autoscaler.status_snapshot(),
         }
 
-    # 0) POST /v2/prewarm - onboarding preboot (spawn warm pod before jobs exist)
+    # 0) POST /v2/prewarm & POST /v2/prewarm/release - always-warm pod keep-alive (Spec §2)
     @app.post("/v2/prewarm")
-    def post_prewarm() -> Dict[str, Any]:
-        """Spawn a warm 4090 worker immediately so the ~4-6min bootstrap hides
-        behind the user's photo-taking time. Idempotent + throttled; unused
-        pods die via the normal idle countdown."""
-        return autoscaler.request_prewarm()
+    def post_prewarm(req: Optional[PrewarmRequest] = None) -> Dict[str, Any]:
+        """Spawn a warm 4090 worker immediately (if none live) and refresh the
+        foreground keep-alive heartbeat grant (protects max 1 warm pod while <=180s)."""
+        return autoscaler.request_prewarm(
+            gpu_id=req.gpu_id if req is not None else None,
+            subject_id=req.subject_id if req is not None else None,
+        )
+
+    @app.post("/v2/prewarm/release")
+    def post_prewarm_release(req: Optional[PrewarmRequest] = None) -> Dict[str, Any]:
+        """Withdraw keep-alive protection immediately on AppState -> background.
+        Never spawns a pod; tracked pods fall back to the normal 60s idle countdown."""
+        return autoscaler.release_prewarm(
+            subject_id=req.subject_id if req is not None else None,
+        )
+
+    # 0b) POST /v2/fanout/reconcile - eager fan-out dispatch hook (B1 / Spec §1)
+    @app.post("/v2/fanout/reconcile", response_model=FanoutReconcileResponse)
+    def post_fanout_reconcile(
+        req: Optional[FanoutReconcileRequest] = None,
+    ) -> FanoutReconcileResponse:
+        """Worker/engine hook to eagerly advance pose fan-out chains within seconds of
+        digitize/avatar_pose completion without waiting for any client to poll GET /v2/jobs."""
+        sid = (req.subject_id or "").strip() if req is not None and req.subject_id else ""
+        jid = (req.job_id or "").strip() if req is not None and req.job_id else ""
+        advanced = 0
+        promoted = 0
+        reconciled: List[str] = []
+
+        if jid:
+            job = store.get_job(jid)
+            if job is not None:
+                obs = fanout.on_job_observed(job) or {}
+                if obs.get("enqueued"):
+                    advanced += 1
+                if obs.get("promoted"):
+                    promoted += len(obs["promoted"])
+                if not sid:
+                    sid = job_subject_id(job) or ""
+
+        if sid:
+            res = fanout.reconcile_subject(sid)
+            advanced += int(res.get("advanced") or 0)
+            promoted += int(res.get("promoted") or 0)
+            reconciled.append(sid)
+        elif not jid:
+            sids = store.list_subjects_needing_reconcile(limit=25)
+            for subj in sids:
+                res = fanout.reconcile_subject(subj)
+                advanced += int(res.get("advanced") or 0)
+                promoted += int(res.get("promoted") or 0)
+                reconciled.append(subj)
+
+        if advanced > 0 or promoted > 0:
+            autoscaler.nudge()
+
+        return FanoutReconcileResponse(
+            ok=True,
+            subject_id=sid or None,
+            advanced=advanced,
+            promoted=promoted,
+            reconciled_subjects=reconciled,
+        )
 
     # 1) POST /v2/measure
     @app.post("/v2/measure", response_model=BodyMeasurementProfile)
@@ -192,6 +279,11 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
     def post_avatar(req: AvatarRequest) -> CanonicalPhotoTwin:
         subject = store.get_subject(req.subject_id) or {}
         avatar_id = f"av_{req.subject_id}_{req.mode}"
+        stage_estimates = compute_avatar_stage_estimates(
+            warm_pod=autoscaler.has_warm_pod(),
+            mode=req.mode,
+        )
+        estimated_sec = sum(stage_estimates.values())
         job = store.enqueue_job(
             job_type="avatar",
             engine="track1_qwen" if req.mode == "mode3b" else "perception",
@@ -200,6 +292,12 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "subject_id": req.subject_id,
                 "front_image_url": req.front_image_url,
                 "mode": req.mode,
+                "stage_estimates": stage_estimates,
+            },
+            result={
+                "stage_estimates": stage_estimates,
+                "estimated_sec": estimated_sec,
+                "stage_history": [],
             },
         )
         autoscaler.nudge()
@@ -222,11 +320,13 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             px_per_cm=subject.get("px_per_cm"),
             method=method,
             job_id=str(job["id"]),
+            estimated_sec=estimated_sec,
+            stage_estimates=stage_estimates,
         )
 
-    # 3) POST /v2/garments/digitize
-    @app.post("/v2/garments/digitize", response_model=GarmentDigitalTwin)
-    def post_garments_digitize(req: GarmentDigitizeRequest) -> GarmentDigitalTwin:
+    # 3) POST /v2/garments/digitize (B2 Async Admission — Spec §1 & §5)
+    @app.post("/v2/garments/digitize", response_model=GarmentDigitizeAdmission)
+    def post_garments_digitize(req: GarmentDigitizeRequest) -> GarmentDigitizeAdmission:
         garment_id = req.garment_id or f"g_{uuid.uuid4().hex[:8]}"
         if req.specs_cm:
             specs = {k: float(v) for k, v in req.specs_cm.items()}
@@ -247,6 +347,12 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             conf = 0.60
 
         photo_type = _normalize_garment_photo_type(req.source)
+        stage_estimates = compute_digitize_stage_estimates(
+            warm_pod=autoscaler.has_warm_pod(),
+            normalize_flatlay=req.normalize_flatlay,
+        )
+        estimated_sec = sum(stage_estimates.values())
+
         digitize_payload: Dict[str, Any] = {
             "garment_id": garment_id,
             "name": req.name or garment_id,
@@ -256,6 +362,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             "size_label": req.size_label,
             "source": photo_type,
             "normalize_flatlay": req.normalize_flatlay,
+            "stage_estimates": stage_estimates,
         }
         if req.subject_id:
             digitize_payload["subject_id"] = req.subject_id
@@ -270,8 +377,25 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             job_type="garment_digitize",
             engine="track1_qwen" if req.normalize_flatlay else "perception",
             payload=digitize_payload,
+            result={
+                "stage_estimates": stage_estimates,
+                "estimated_sec": estimated_sec,
+                "stage_history": [],
+                "garment_photo_type": photo_type,
+                "original_image_uri": req.image_url,
+            },
         )
         autoscaler.nudge()
+
+        # B1: also trigger idempotent fan-out reconcile on admission
+        reconcile_sid = str(req.subject_id or "").strip() or (
+            subject_id_from_avatar_id(str(digitize_payload.get("avatar_id") or "")) or ""
+        )
+        if reconcile_sid:
+            try:
+                fanout.reconcile_subject(reconcile_sid)
+            except Exception:
+                pass
 
         record = {
             "name": req.name or garment_id,
@@ -286,8 +410,13 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         }
         store.save_garment(garment_id, record)
 
-        return GarmentDigitalTwin(
+        return GarmentDigitizeAdmission(
+            job_id=str(job["id"]),
             garment_id=garment_id,
+            estimated_sec=estimated_sec,
+            stage_estimates=stage_estimates,
+            status=str(job.get("status") or "pending"),
+            stage=str(job.get("stage") or "queued"),
             name=record["name"],
             slot=req.slot,
             size_label=req.size_label,
@@ -299,7 +428,6 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             specs_cm=specs,
             spec_tier=tier,
             confidence=conf,
-            job_id=str(job["id"]),
         )
 
     # 4) POST /v2/outfits (Sync Engine CPU <80ms, $0)
@@ -522,8 +650,8 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         job = store.get_job(job_id)
         if not job:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
-        # Automatically advance proactive pose fan-out / chains on terminal completion
-        if job.get("status") in ("complete", "failed"):
+        # Automatically advance proactive pose fan-out / chains on usable or terminal state
+        if job.get("status") in ("complete", "failed") or job.get("stage") == "usable":
             try:
                 fanout.on_job_observed(job)
                 refreshed = store.get_job(job_id)
@@ -531,6 +659,33 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                     job = refreshed
             except Exception:
                 pass
+        result_dict = job.get("result") if isinstance(job.get("result"), dict) else {}
+        payload_dict = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        stage_history = (
+            list(result_dict.get("stage_history") or [])
+            if isinstance(result_dict.get("stage_history"), list)
+            else []
+        )
+        raw_estimates = result_dict.get("stage_estimates") or payload_dict.get("stage_estimates")
+        if isinstance(raw_estimates, dict) and raw_estimates:
+            stage_estimates = {str(k): int(v) for k, v in raw_estimates.items() if isinstance(v, (int, float))}
+        elif str(job.get("job_type") or "") == "garment_digitize":
+            stage_estimates = compute_digitize_stage_estimates(
+                warm_pod=autoscaler.has_warm_pod(),
+                normalize_flatlay=bool(payload_dict.get("normalize_flatlay")),
+            )
+        elif str(job.get("job_type") or "") == "avatar":
+            stage_estimates = compute_avatar_stage_estimates(
+                warm_pod=autoscaler.has_warm_pod(),
+                mode=str(payload_dict.get("mode") or "mode3a"),
+            )
+        else:
+            stage_estimates = {}
+        cutout_uri = (
+            str(result_dict.get("cutout_uri")).strip()
+            if isinstance(result_dict.get("cutout_uri"), str) and str(result_dict.get("cutout_uri")).strip()
+            else (str(job.get("render_uri")).strip() if job.get("render_uri") else None)
+        )
         return JobStatusResponse(
             job_id=str(job["id"]),
             job_type=str(job.get("job_type", "outfit_render")),
@@ -538,8 +693,11 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             stage=str(job.get("stage", "queued")),
             engine=job.get("engine"),
             render_uri=job.get("render_uri"),
+            cutout_uri=cutout_uri,
             inter_pass_qa=job.get("inter_pass_qa") or {},
-            result=job.get("result") or {},
+            result=result_dict,
+            stage_history=stage_history,
+            stage_estimates=stage_estimates,
             error=job.get("error"),
         )
 

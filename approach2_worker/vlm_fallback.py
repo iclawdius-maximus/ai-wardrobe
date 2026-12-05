@@ -108,12 +108,13 @@ class LocalQwenVLMFallback:
                 "fabric_stretch": "medium",
                 "specs_cm": {"chest_cm": 104.0, "body_length_cm": 70.0},
                 "confidence": 0.9,
+                "flatlay_confidence": 0.92,
             }
         prompt = (
             "Extract garment size chart or tag info. Return ONLY valid JSON with keys: "
             "size_label (string), fabric_stretch ('rigid'|'low'|'medium'|'high'), "
             "specs_cm (object with optional chest_cm, waist_cm, hip_cm, shoulder_cm, sleeve_cm, body_length_cm, inseam_cm), "
-            "confidence (0..1 float)."
+            "confidence (0..1 float), flatlay_confidence (0..1 float indicating whether image is already a clean flat-lay)."
         )
         res = self._infer_json(image, prompt)
         res.setdefault("provider", "local_qwen25vl")

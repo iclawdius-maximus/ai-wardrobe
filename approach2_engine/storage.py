@@ -140,6 +140,32 @@ class Approach2Repository:
         self._subjects[subject_id] = row
         return row
 
+    def touch_subject_heartbeat(self, subject_id: str, iso_ts: Optional[str] = None) -> None:
+        """Best-effort persist `last_heartbeat_at` for a subject (additive, never raises)."""
+        sid = (subject_id or "").strip()
+        if not sid:
+            return
+        ts = iso_ts or _utc_now()
+        if self.use_supabase:
+            try:
+                assert self.session is not None
+                self.session.patch(
+                    self._rest("approach2_subjects"),
+                    params={"subject_id": f"eq.{sid}"},
+                    headers={"Prefer": "return=minimal"},
+                    json={"last_heartbeat_at": ts, "updated_at": ts},
+                    timeout=min(self.timeout, 10),
+                )
+            except Exception:
+                # Additive column may not exist on older DB schemas; in-memory state is authoritative.
+                pass
+            return
+        existing = self._subjects.get(sid)
+        if existing is not None:
+            self._subjects[sid] = {**existing, "last_heartbeat_at": ts, "updated_at": ts}
+        else:
+            self._subjects[sid] = {"subject_id": sid, "last_heartbeat_at": ts, "updated_at": ts}
+
     def get_subject(self, subject_id: str) -> Optional[Dict[str, Any]]:
         if self.use_supabase:
             return self._select_one("approach2_subjects", {"subject_id": f"eq.{subject_id}"})
@@ -521,6 +547,7 @@ class Approach2Repository:
         engine: Optional[str] = None,
         outfit_id: Optional[str] = None,
         stage: str = STAGE_QUEUED,
+        result: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         job_id = str(uuid.uuid4())
         row = {
@@ -533,7 +560,7 @@ class Approach2Repository:
             "payload": payload,
             "render_uri": None,
             "inter_pass_qa": {},
-            "result": {},
+            "result": dict(result) if isinstance(result, dict) else {},
             "error": None,
             "created_at": _utc_now(),
             "updated_at": _utc_now(),
@@ -788,3 +815,59 @@ class Approach2Repository:
             for j in self._jobs.values()
             if j.get("status") in ("pending", "running")
         ]
+
+    def list_subjects_needing_reconcile(self, limit: int = 25) -> List[str]:
+        """Return bounded unique subject_ids with active jobs or recently finished fanout-triggering jobs.
+
+        Covers both pending/running subjects AND subjects whose `garment_digitize` or
+        `avatar_pose` job just finished with zero remaining active jobs and zero pollers (B1).
+        """
+        cap = max(1, min(int(limit), 100))
+        seen: List[str] = []
+        seen_set: set[str] = set()
+
+        def _add_rows(rows: List[Dict[str, Any]]) -> None:
+            for row in rows:
+                sid = job_subject_id(row)
+                if sid and sid not in seen_set:
+                    seen_set.add(sid)
+                    seen.append(sid)
+                    if len(seen) >= cap:
+                        return
+
+        _add_rows(self.list_active_jobs())
+        if len(seen) >= cap:
+            return seen[:cap]
+
+        if self.use_supabase:
+            recent = self._select_many(
+                "approach2_jobs",
+                {
+                    "job_type": "in.(garment_digitize,avatar_pose,garment_pose_render)",
+                    "status": "in.(complete,failed)",
+                    "order": "updated_at.desc",
+                    "limit": str(cap * 2),
+                },
+            )
+        else:
+            recent = sorted(
+                (
+                    j
+                    for j in self._jobs.values()
+                    if j.get("job_type") in ("garment_digitize", "avatar_pose", "garment_pose_render")
+                    and j.get("status") in ("complete", "failed")
+                ),
+                key=lambda j: (str(j.get("updated_at") or ""), str(j.get("created_at") or "")),
+                reverse=True,
+            )[: cap * 2]
+
+        # Prioritize rows whose chain/fanout has not yet been dispatched
+        undispatched = [
+            r
+            for r in recent
+            if not (isinstance(r.get("result"), dict) and (r["result"].get("fanout_dispatched") or r["result"].get("chain_dispatched")))
+        ]
+        _add_rows(undispatched)
+        if len(seen) < cap:
+            _add_rows(recent)
+        return seen[:cap]

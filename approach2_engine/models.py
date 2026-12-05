@@ -76,6 +76,24 @@ class AvatarRequest(BaseModel):
     mode: Literal["mode3a", "mode3b"] = "mode3a"
 
 
+class PrewarmRequest(BaseModel):
+    subject_id: Optional[str] = None
+    gpu_id: Optional[str] = None
+
+
+class FanoutReconcileRequest(BaseModel):
+    subject_id: Optional[str] = None
+    job_id: Optional[str] = None
+
+
+class FanoutReconcileResponse(BaseModel):
+    ok: bool = True
+    subject_id: Optional[str] = None
+    advanced: int = 0
+    promoted: int = 0
+    reconciled_subjects: List[str] = Field(default_factory=list)
+
+
 class CanonicalPhotoTwin(BaseModel):
     avatar_id: str
     subject_id: str
@@ -85,6 +103,8 @@ class CanonicalPhotoTwin(BaseModel):
     px_per_cm: Optional[float] = None
     method: str
     job_id: Optional[str] = None
+    estimated_sec: Optional[int] = None
+    stage_estimates: Dict[str, int] = Field(default_factory=dict)
 
 
 class GarmentSpecsCmInput(BaseModel):
@@ -132,6 +152,33 @@ class GarmentDigitalTwin(BaseModel):
     spec_tier: int
     confidence: float
     job_id: Optional[str] = None
+
+
+class GarmentDigitizeAdmission(BaseModel):
+    """Async admission response for POST /v2/garments/digitize (B2 / Spec §5).
+
+    Returns immediately with `job_id`, `garment_id`, `estimated_sec`, and server-supplied
+    `stage_estimates`. Carries additive backward-compatible metadata fields so existing
+    callers inspecting `specs_cm` / `garment_photo_type` / `original_image_uri` remain intact.
+    """
+
+    job_id: str
+    garment_id: str
+    estimated_sec: int
+    stage_estimates: Dict[str, int] = Field(default_factory=dict)
+    status: str = "pending"
+    stage: str = "queued"
+    name: str = ""
+    slot: GarmentSlot = "inner_top"
+    size_label: str = "M"
+    category: str = ""
+    fabric_stretch: FabricStretch = "medium"
+    cutout_uri: str = ""
+    garment_photo_type: str = "flat-lay"
+    original_image_uri: Optional[str] = None
+    specs_cm: Dict[str, float] = Field(default_factory=dict)
+    spec_tier: int = 3
+    confidence: float = 0.60
 
 
 class OutfitStylingInput(BaseModel):
@@ -219,8 +266,11 @@ class JobStatusResponse(BaseModel):
     stage: str
     engine: Optional[str] = None
     render_uri: Optional[str] = None
+    cutout_uri: Optional[str] = None
     inter_pass_qa: Dict[str, Any] = Field(default_factory=dict)
     result: Dict[str, Any] = Field(default_factory=dict)
+    stage_history: List[Dict[str, Any]] = Field(default_factory=list)
+    stage_estimates: Dict[str, int] = Field(default_factory=dict)
     error: Optional[str] = None
 
 

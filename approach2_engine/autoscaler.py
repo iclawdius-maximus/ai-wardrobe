@@ -22,7 +22,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .config import EngineConfig
 from .storage import Approach2Repository
@@ -59,6 +59,7 @@ class ManagedPod:
     spawned_at: float
     cost_per_hr: Optional[float] = None
     adopted: bool = False
+    prewarm_released: bool = False
 
 
 def _find_bootstrap_path() -> Path:
@@ -130,6 +131,11 @@ def _spawn_runpod_worker(
         # J directive 2026-12-03: pod self-terminates on exit so billing stops
         # even if the engine machine is asleep (the autoscaler's blind spot).
         {"key": "RUNPOD_API_KEY", "value": cfg.runpod_api_key},
+        *(
+            [{"key": "APPROACH2_ENGINE_URL", "value": cfg.engine_public_url}]
+            if getattr(cfg, "engine_public_url", "")
+            else []
+        ),
     ]
     for k, v in WORKER_STACK_ENV.items():
         env_vars.append({"key": k, "value": v})
@@ -184,11 +190,19 @@ def choose_gpu_for_pending(pending_jobs: List[Dict[str, Any]]) -> str:
 class RunPodAutoscaler:
     """Background scale-to-zero RunPod worker pool controller."""
 
-    def __init__(self, cfg: EngineConfig, store: Approach2Repository) -> None:
+    def __init__(
+        self,
+        cfg: EngineConfig,
+        store: Approach2Repository,
+        *,
+        on_reconcile_subject: Optional[Callable[[str], Dict[str, Any]]] = None,
+    ) -> None:
         self.cfg = cfg
         self.store = store
         self.enabled: bool = bool(cfg.runpod_api_key and store.use_supabase)
+        self._on_reconcile_subject = on_reconcile_subject
         self._managed_pods: Dict[str, ManagedPod] = {}
+        self._heartbeats: Dict[str, float] = {}
         self._queue_empty_since: Optional[float] = None
         self._last_spawn_ts: float = 0.0
         self._last_tick_ts: Optional[float] = None
@@ -198,6 +212,110 @@ class RunPodAutoscaler:
         self._nudge_event = asyncio.Event()
         self._bootstrap_b64: Optional[str] = None
         self._events: List[str] = []
+
+    def set_reconcile_callback(self, fn: Optional[Callable[[str], Dict[str, Any]]]) -> None:
+        """Attach fan-out subject reconciliation callback (B1 eager dispatch)."""
+        self._on_reconcile_subject = fn
+
+    def has_warm_pod(self) -> bool:
+        """Return True when at least one managed worker pod is currently tracked."""
+        return len(self._managed_pods) > 0
+
+    def record_heartbeat(
+        self,
+        subject_id: Optional[str] = None,
+        *,
+        now: Optional[float] = None,
+    ) -> float:
+        """Record foreground app keep-alive heartbeat (in-memory + best-effort Supabase)."""
+        ts = float(now if now is not None else time.time())
+        sid = str(subject_id or "").strip()
+        key = sid or "__global__"
+        self._heartbeats[key] = ts
+        if sid:
+            try:
+                self.store.touch_subject_heartbeat(
+                    sid,
+                    iso_ts=datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(),
+                )
+            except Exception:
+                pass
+        return ts
+
+    def fresh_heartbeat_subjects(self, now: Optional[float] = None) -> List[str]:
+        """Return subject keys with fresh heartbeats (<= autoscaler_heartbeat_fresh_sec), pruning stale."""
+        ts = float(now if now is not None else time.time())
+        fresh_window = float(getattr(self.cfg, "autoscaler_heartbeat_fresh_sec", 180))
+        fresh: List[str] = []
+        for key, last_ts in list(self._heartbeats.items()):
+            if (ts - last_ts) <= fresh_window:
+                fresh.append(key)
+            else:
+                self._heartbeats.pop(key, None)
+        return fresh
+
+    def has_fresh_heartbeat(self, now: Optional[float] = None) -> bool:
+        """Return True while any subject has a fresh foreground keep-alive heartbeat."""
+        return len(self.fresh_heartbeat_subjects(now=now)) > 0
+
+    def release_prewarm(
+        self,
+        subject_id: Optional[str] = None,
+        *,
+        now: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Withdraw keep-alive protection immediately when app backgrounds.
+
+        NEVER spawns any pod. Marks the subject's heartbeat stale immediately;
+        if no fresh heartbeats remain, withdraws prewarm grace so tracked pods
+        fall back to the normal 60s idle countdown.
+        """
+        sid = str(subject_id or "").strip()
+        if sid:
+            self._heartbeats.pop(sid, None)
+        else:
+            self._heartbeats.pop("__global__", None)
+
+        remaining = self.fresh_heartbeat_subjects(now=now)
+        if not remaining:
+            for mp in self._managed_pods.values():
+                mp.prewarm_released = True
+            self._log(
+                f"keep-alive released (subject={sid or 'global'}); "
+                f"pods fall back to {self.cfg.autoscaler_idle_terminate_sec}s idle countdown"
+            )
+        return {
+            "ok": True,
+            "result": "released",
+            "subject_id": sid or None,
+            "active_heartbeats": len(remaining),
+            "keepalive_protected": len(remaining) > 0,
+        }
+
+    def _reconcile_fanout_subjects_sync(self, max_subjects: int = 25) -> Dict[str, Any]:
+        """B1: Eagerly reconcile fan-out chains for bounded active/recent subjects."""
+        if self._on_reconcile_subject is None:
+            return {"subjects": 0, "advanced": 0, "promoted": 0}
+        try:
+            subject_ids = self.store.list_subjects_needing_reconcile(limit=max_subjects)
+        except Exception as exc:
+            self._log(f"WARN list_subjects_needing_reconcile failed: {exc}")
+            return {"subjects": 0, "advanced": 0, "promoted": 0}
+
+        total_advanced = 0
+        total_promoted = 0
+        for sid in subject_ids:
+            try:
+                res = self._on_reconcile_subject(sid) or {}
+                total_advanced += int(res.get("advanced") or 0)
+                total_promoted += int(res.get("promoted") or 0)
+            except Exception as exc:
+                self._log(f"WARN fanout reconcile({sid}) failed: {exc}")
+        return {
+            "subjects": len(subject_ids),
+            "advanced": total_advanced,
+            "promoted": total_promoted,
+        }
 
     def _log(self, msg: str) -> None:
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -226,6 +344,8 @@ class RunPodAutoscaler:
                 name = str(p.get("name") or "")
                 status = str(p.get("desiredStatus") or "")
                 if pid and name.startswith(MANAGED_POD_PREFIX) and status != "TERMINATED":
+                    if pid in self._managed_pods:
+                        continue
                     gpu_name = str(((p.get("machine") or {}).get("gpuDisplayName")) or GPU_4090)
                     self._managed_pods[pid] = ManagedPod(
                         pod_id=pid,
@@ -243,18 +363,30 @@ class RunPodAutoscaler:
             self._log(f"WARN adopt_orphans failed: {exc}")
             return 0
 
-    def request_prewarm(self, gpu_id: Optional[str] = None) -> Dict[str, Any]:
-        """Keep-alive/prewarm: guarantee >=1 warm worker (spawn ONLY if none live).
+    def request_prewarm(
+        self,
+        gpu_id: Optional[str] = None,
+        subject_id: Optional[str] = None,
+        *,
+        now: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Keep-alive/prewarm: guarantee >=1 warm worker (spawn ONLY if none live)
+        and refresh foreground heartbeat protection (<=180s, max 1 warm pod).
 
-        J 2026-12-04 keep-alive contract: the app pings on launch/focus. If a
-        worker pod is already live (checked against REAL RunPod state, not just
-        in-memory — safe across engine restarts), the request is a no-op. If
-        none live, one spawns. Unused pods die via the normal idle countdown,
-        so an abandoned keep-alive costs <= ~$0.05.
+        J 2026-12-05 always-warm contract: the app pings every 60s while active.
+        If a worker pod is already live (checked against REAL RunPod state, not just
+        in-memory — safe across engine restarts), the request is a no-op spawnwise
+        while refreshing the subject's keep-alive grant. Respects `max_pods` cap.
         """
+        ts = float(now if now is not None else time.time())
+        self.record_heartbeat(subject_id=subject_id, now=ts)
+
         if not self.enabled:
-            return {"ok": False, "reason": "autoscaler disabled"}
-        now = time.time()
+            return {
+                "ok": False,
+                "reason": "autoscaler disabled",
+                "heartbeat_fresh": True,
+            }
 
         # Keep-alive: honor ACTUAL live pods. Reconcile tracked state first so
         # a restarted engine re-adopts its pods instead of double-spawning.
@@ -264,13 +396,23 @@ class RunPodAutoscaler:
                 "ok": True,
                 "result": "keepalive_noop",
                 "pods": len(self._managed_pods),
+                "heartbeat_fresh": True,
                 **({"adopted": adopted} if adopted else {}),
             }
 
         if len(self._managed_pods) >= self.cfg.autoscaler_max_pods:
-            return {"ok": True, "result": "pods_at_max", "pods": len(self._managed_pods)}
-        if (now - self._last_spawn_ts) < 30:
-            return {"ok": True, "result": "spawn_throttled"}
+            return {
+                "ok": True,
+                "result": "pods_at_max",
+                "pods": len(self._managed_pods),
+                "heartbeat_fresh": True,
+            }
+        if (ts - self._last_spawn_ts) < 30:
+            return {
+                "ok": True,
+                "result": "spawn_throttled",
+                "heartbeat_fresh": True,
+            }
         gpu = gpu_id or GPU_4090  # FASHN + perception fit 24GB; fastest boot profile
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_pw"
         b64 = self._get_bootstrap_b64()
@@ -286,19 +428,23 @@ class RunPodAutoscaler:
                 pod_id=pid,
                 name=str(spawned.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
                 gpu_id=gpu,
-                spawned_at=now,
+                spawned_at=ts,
                 cost_per_hr=spawned.get("costPerHr"),
             )
-            self._last_spawn_ts = now
-            self._log(f"PREWARMED pod id={pid} gpu='{gpu}' (onboarding preboot)")
-            return {"ok": True, "pod_id": pid, "gpu": gpu}
+            self._last_spawn_ts = ts
+            self._log(f"PREWARMED pod id={pid} gpu='{gpu}' (always-warm keepalive)")
+            return {"ok": True, "pod_id": pid, "gpu": gpu, "heartbeat_fresh": True}
         return {"ok": False, "error": "spawn returned no pod id"}
 
-    def reconcile_once_sync(self) -> Dict[str, Any]:
-        """Single reconciliation tick: sync live pods -> scale up if pending -> scale to zero after idle."""
-        now = time.time()
-        self._last_tick_ts = now
+    def reconcile_once_sync(self, *, now: Optional[float] = None) -> Dict[str, Any]:
+        """Single reconciliation tick: eager fan-out reconcile -> sync live pods -> scale up -> scale to zero."""
+        ts = float(now if now is not None else time.time())
+        self._last_tick_ts = ts
         summary: Dict[str, Any] = {"action": "noop", "pending": 0, "active": 0, "pods": len(self._managed_pods)}
+
+        # 0. B1: Eagerly reconcile fan-out chains for active/recent subjects before inspecting queue
+        fanout_summary = self._reconcile_fanout_subjects_sync()
+        summary["fanout"] = fanout_summary
 
         if not self.enabled:
             return summary
@@ -319,7 +465,7 @@ class RunPodAutoscaler:
                             pod_id=pid,
                             name=name,
                             gpu_id=gpu_name,
-                            spawned_at=now,
+                            spawned_at=ts,
                             cost_per_hr=p.get("costPerHr"),
                             adopted=True,
                         )
@@ -348,12 +494,12 @@ class RunPodAutoscaler:
                 elif len(self._managed_pods) < self.cfg.autoscaler_max_pods:
                     # Spawn a 2nd pod only if L40 is needed for outfit_render while only 4090 is running,
                     # or if backlog >= 3 and last spawn was >= 90s ago
-                    if desired_gpu == GPU_L40 and not has_l40 and (now - self._last_spawn_ts) >= 30:
+                    if desired_gpu == GPU_L40 and not has_l40 and (ts - self._last_spawn_ts) >= 30:
                         need_spawn = True
-                    elif len(pending) >= 3 and (now - self._last_spawn_ts) >= 90:
+                    elif len(pending) >= 3 and (ts - self._last_spawn_ts) >= 90:
                         need_spawn = True
 
-                if need_spawn and (now - self._last_spawn_ts) >= 20:
+                if need_spawn and (ts - self._last_spawn_ts) >= 20:
                     run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
                     b64 = self._get_bootstrap_b64()
                     fallback_gpu = GPU_4090 if desired_gpu == GPU_L40 else GPU_L40
@@ -372,10 +518,10 @@ class RunPodAutoscaler:
                             pod_id=pid,
                             name=str(spawned_pod.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
                             gpu_id=used_gpu,
-                            spawned_at=now,
+                            spawned_at=ts,
                             cost_per_hr=spawned_pod.get("costPerHr"),
                         )
-                        self._last_spawn_ts = now
+                        self._last_spawn_ts = ts
                         self._log(
                             f"SPAWNED pod id={pid} gpu='{used_gpu}' costPerHr=${spawned_pod.get('costPerHr')} "
                             f"pending_jobs={len(pending)} types={[j.get('job_type') for j in pending[:5]]}"
@@ -393,12 +539,24 @@ class RunPodAutoscaler:
                 self._queue_empty_since = None
                 return summary
 
-            # Prewarm grace: a recently prewarmed pod (no jobs yet) gets extra
-            # runway so its ~4-6min bootstrap isn't cut short by the idle
-            # terminator. Once the grace expires with no work, it's reaped too.
+            # Always-warm keep-alive grant (spec §2): while any foreground heartbeat is
+            # fresh (<=180s), protect max 1 warm pod from idle-terminate even when queue is empty.
+            fresh_subjects = self.fresh_heartbeat_subjects(now=ts)
+            protected_count = min(1, len(fresh_subjects), self.cfg.autoscaler_max_pods)
+            summary["keepalive_protected"] = protected_count > 0
+
+            if len(self._managed_pods) <= protected_count:
+                self._queue_empty_since = None
+                summary["action"] = "keepalive_protected"
+                return summary
+
+            # Prewarm grace: a recently prewarmed pod (no jobs yet, not explicitly released)
+            # gets extra runway so its ~4-6min bootstrap isn't cut short by the idle
+            # terminator. Explicit release withdraws prewarm grace immediately.
             prewarm_grace_active = any(
-                (now - mp.spawned_at) < self.cfg.autoscaler_prewarm_grace_sec
+                (ts - mp.spawned_at) < self.cfg.autoscaler_prewarm_grace_sec
                 and not mp.adopted
+                and not mp.prewarm_released
                 for mp in self._managed_pods.values()
             )
             effective_idle_limit = (
@@ -408,18 +566,26 @@ class RunPodAutoscaler:
             )
 
             if self._queue_empty_since is None:
-                self._queue_empty_since = now
+                self._queue_empty_since = ts
                 self._log(
-                    f"queue empty with {len(self._managed_pods)} pod(s) active; "
-                    f"idle countdown started ({effective_idle_limit}"
+                    f"queue empty with {len(self._managed_pods)} pod(s) active "
+                    f"(protected={protected_count}); idle countdown started ({effective_idle_limit}"
                     f"{'+prewarm_grace' if prewarm_grace_active else ''}s)"
                 )
                 return summary
 
-            idle_sec = now - self._queue_empty_since
+            idle_sec = ts - self._queue_empty_since
             if idle_sec >= effective_idle_limit:
+                # Keep up to `protected_count` newest pod(s); terminate excess/all others.
+                ordered_pods = sorted(
+                    self._managed_pods.values(),
+                    key=lambda mp: mp.spawned_at,
+                    reverse=True,
+                )
+                to_terminate = ordered_pods[protected_count:]
                 terminated_ids: List[str] = []
-                for pid in list(self._managed_pods.keys()):
+                for mp in to_terminate:
+                    pid = mp.pod_id
                     try:
                         _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
                         self._managed_pods.pop(pid, None)
@@ -484,12 +650,17 @@ class RunPodAutoscaler:
             self._task = None
 
     def status_snapshot(self) -> Dict[str, Any]:
-        idle_sec = round(time.time() - self._queue_empty_since, 1) if self._queue_empty_since else 0.0
+        now = time.time()
+        idle_sec = round(now - self._queue_empty_since, 1) if self._queue_empty_since else 0.0
+        fresh_hb = self.fresh_heartbeat_subjects(now=now)
         return {
             "enabled": self.enabled,
             "max_pods": self.cfg.autoscaler_max_pods,
             "poll_sec": self.cfg.autoscaler_poll_sec,
             "idle_terminate_sec": self.cfg.autoscaler_idle_terminate_sec,
+            "heartbeat_fresh_sec": self.cfg.autoscaler_heartbeat_fresh_sec,
+            "active_heartbeats": len(fresh_hb),
+            "keepalive_protected": len(fresh_hb) > 0,
             "queue_empty_sec": idle_sec,
             "managed_pods": [
                 {
