@@ -412,6 +412,7 @@ class PerceptionSuite:
             return rgba, "synthetic"
 
         slot_classes: Dict[str, tuple] = {
+            "shoes": (SEGFORMER_LEFT_SHOE, SEGFORMER_RIGHT_SHOE),
             "bottom": (SEGFORMER_PANTS, SEGFORMER_SKIRT, SEGFORMER_DRESS),
             "inner_top": (SEGFORMER_UPPER_CLOTHES, SEGFORMER_DRESS),
             "mid_layer": (SEGFORMER_UPPER_CLOTHES, SEGFORMER_DRESS),

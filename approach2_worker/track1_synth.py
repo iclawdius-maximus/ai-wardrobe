@@ -99,7 +99,12 @@ from .metric_fit_guide import (
     landmarks_from_keypoints,
     project_garment_metric_bounds,
 )
-from .perception import PerceptionBundle, PerceptionSuite
+from .perception import (
+    SEGFORMER_LEFT_SHOE,
+    SEGFORMER_RIGHT_SHOE,
+    PerceptionBundle,
+    PerceptionSuite,
+)
 from .pixel_lock import apply_pixel_lock
 from .vram_manager import VRAMResidencyManager
 from .zindex_compiler import CompiledOutfitPlan, compile_outfit_plan
@@ -912,7 +917,9 @@ class _BaseTrack1Engine:
                 wear_items: List[str] = []
                 for p_idx, lyr in enumerate(stage_layers, start=2):
                     sl = str(lyr.get("slot", ""))
-                    if sl == "bottom":
+                    if sl == "shoes":
+                        wear_items.append(f"the shoes from Picture {p_idx}")
+                    elif sl == "bottom":
                         wear_items.append(f"the jeans from Picture {p_idx}")
                     elif sl == "inner_top":
                         wear_items.append(f"the graphic t-shirt from Picture {p_idx} worn untucked")
@@ -1049,8 +1056,15 @@ class _BaseTrack1Engine:
                         c_rgb = c_rgb_aligned
                         c_perc = self.perception.analyze_person(c_rgb)
                 # TASK 1 (v33, mandatory, always on): clamp candidate garment mask to dilated avatar foreground (45px)
+                cand_garm_for_lock = c_perc.garment_mask
+                stage_slots_set = {str(l.get("slot", "")) for l in stage_layers}
+                if "shoes" in stage_slots_set and getattr(c_perc, "parsing_map", None) is not None:
+                    shoe_m = np.isin(
+                        c_perc.parsing_map, (SEGFORMER_LEFT_SHOE, SEGFORMER_RIGHT_SHOE)
+                    ).astype(np.float32)
+                    cand_garm_for_lock = np.maximum(cand_garm_for_lock, shoe_m)
                 clamped_garm, dropped_offbody_px = _clamp_garment_mask_to_avatar(
-                    c_perc.garment_mask, ref_perc.foreground_matte, radius_px=45
+                    cand_garm_for_lock, ref_perc.foreground_matte, radius_px=45
                 )
                 print(
                     f"[track1A] TASK 1 GARMENT_MASK_CLAMP (attempt {attempt_num}, r=45px): "

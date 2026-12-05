@@ -19,12 +19,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional
 
-GarmentSlot = Literal["bottom", "inner_top", "mid_layer", "outerwear", "one_piece"]
+GarmentSlot = Literal["shoes", "bottom", "inner_top", "mid_layer", "outerwear", "one_piece"]
 TuckMode = Literal["untucked", "tucked", "french_tuck"]
 OuterwearClosure = Literal["open", "zipped", "buttoned"]
 SleeveStyle = Literal["full", "rolled"]
 
 MaskStrategy = Literal[
+    "footwear_region",
     "full_bottom",
     "waistband_override",
     "full_torso",
@@ -36,9 +37,10 @@ MaskStrategy = Literal[
 ]
 
 DEFAULT_SLOT_Z: Dict[str, int] = {
+    "shoes": 5,
     "bottom": 10,
-    "one_piece": 15,
     "inner_top": 20,
+    "one_piece": 20,
     "mid_layer": 25,
     "outerwear": 30,
 }
@@ -191,6 +193,7 @@ def compile_outfit_plan(
         )
 
     by_slot: Dict[str, List[LayerInput]] = {
+        "shoes": [],
         "bottom": [],
         "one_piece": [],
         "inner_top": [],
@@ -207,9 +210,11 @@ def compile_outfit_plan(
     tuck_inverted = is_tucked and has_bottom and has_inner_top
 
     ordered: List[LayerInput] = []
+    ordered.extend(by_slot["shoes"])
     if tuck_inverted:
         # Case 2 (V2 §3B): Tucked -> inner_top FIRST, then bottom with waistband-override!
         ordered.extend(by_slot["inner_top"])
+        ordered.extend(by_slot["one_piece"])
         ordered.extend(by_slot["bottom"])
     else:
         # Case 1 (V2 §3B): Untucked -> bottom FIRST, then inner_top overlapping waistband
@@ -222,7 +227,25 @@ def compile_outfit_plan(
 
     compiled_passes: List[CompiledPass] = []
     for idx, layer in enumerate(ordered, start=1):
-        if layer.slot == "bottom":
+        if layer.slot == "shoes":
+            compiled_passes.append(
+                CompiledPass(
+                    pass_index=idx,
+                    garment_id=layer.garment_id,
+                    slot=layer.slot,
+                    z_index=layer.z_index,
+                    size=layer.size,
+                    mask_strategy="footwear_region",
+                    feather_px=6,
+                    freeze_rules=[
+                        "pixel_lock_face_hair_hands_bg",
+                        "preserve_feet_pose_floor_plane",
+                    ],
+                    layer=layer,
+                )
+            )
+
+        elif layer.slot == "bottom":
             if tuck_inverted:
                 # Waistband-override pixel-lock: freeze everything above waist_row - 12px
                 band = 12 if styling.tuck_mode == "tucked" else 18
@@ -387,7 +410,7 @@ def compile_outfit_plan(
             )
         ]
     else:
-        stage_a = [l for l in ordered if l.slot in ("bottom", "inner_top", "one_piece")]
+        stage_a = [l for l in ordered if l.slot in ("shoes", "bottom", "inner_top", "one_piece")]
         stage_b = [l for l in ordered if l.slot in ("mid_layer", "outerwear")]
         track1_stages = []
         if stage_a:

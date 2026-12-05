@@ -56,6 +56,7 @@ def _normalize_garment_photo_type(raw: Any) -> str:
 
 # Tier 3 category prior specs (cm) when neither size chart nor flat-lay measurements exist
 CATEGORY_PRIOR_SPECS_CM: Dict[str, Dict[str, float]] = {
+    "shoes": {"foot_length_cm": 27.0},
     "bottom": {"waist_cm": 84.0, "hip_cm": 102.0, "inseam_cm": 76.0, "rise_cm": 27.5},
     "inner_top": {"chest_cm": 104.0, "waist_cm": 100.0, "shoulder_cm": 45.5, "sleeve_cm": 22.5, "body_length_cm": 70.0},
     "mid_layer": {"chest_cm": 116.0, "waist_cm": 110.0, "shoulder_cm": 50.0, "sleeve_cm": 64.0, "body_length_cm": 72.0},

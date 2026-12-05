@@ -12,13 +12,18 @@ measured by the exact same standard.
 
 from __future__ import annotations
 
+import enum
 import hashlib
+import importlib
+import inspect
 import json
 import os
+import sys
 import time
+import typing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 import numpy as np
 from PIL import Image
@@ -53,7 +58,9 @@ from .metric_fit_guide import (
 )
 from .perception import (
     SEGFORMER_DRESS,
+    SEGFORMER_LEFT_SHOE,
     SEGFORMER_PANTS,
+    SEGFORMER_RIGHT_SHOE,
     SEGFORMER_SKIRT,
     SEGFORMER_UPPER_CLOTHES,
     PerceptionBundle,
@@ -373,7 +380,9 @@ def _extract_slot_garment_mask(
     clamped_f = np.clip(clamped_garment_mask.astype(np.float32), 0.0, 1.0)
     parsing = getattr(perc, "parsing_map", None)
     if parsing is not None and parsing.shape[:2] == clamped_f.shape[:2]:
-        if slot == "bottom":
+        if slot == "shoes":
+            slot_classes = (SEGFORMER_LEFT_SHOE, SEGFORMER_RIGHT_SHOE)
+        elif slot == "bottom":
             slot_classes = (SEGFORMER_PANTS, SEGFORMER_SKIRT)
         elif slot in ("inner_top", "mid_layer", "outerwear"):
             slot_classes = (SEGFORMER_UPPER_CLOTHES, SEGFORMER_DRESS)
@@ -435,7 +444,10 @@ def _cleanup_carried_garment_mask(
     if not np.any(binary):
         return np.zeros((h, w), dtype=np.float32)
 
-    if slot == "bottom":
+    if slot == "shoes":
+        band_min_y = float(max(0, landmarks.ankle_y - max(20, int(round(0.12 * h)))))
+        band_max_y = float(h)
+    elif slot == "bottom":
         band_min_y = float(min(landmarks.waist_y, landmarks.ankle_y))
         band_max_y = float(max(landmarks.waist_y, landmarks.ankle_y))
     elif slot in ("inner_top", "mid_layer"):
@@ -713,6 +725,142 @@ def _ensure_fashn15_weights(weights_dir: str) -> str:
     return weights_dir
 
 
+_FASHN_CATEGORY_ATTR_NAMES = (
+    "SUPPORTED_CATEGORIES",
+    "VALID_CATEGORIES",
+    "ACCEPTED_CATEGORIES",
+    "CATEGORIES",
+    "CATEGORY_MAP",
+    "CATEGORY_TO_ID",
+    "Category",
+    "CategoryLiteral",
+    "categories",
+    "supported_categories",
+    "valid_categories",
+)
+
+
+def _extract_category_strings(obj: Any) -> Set[str]:
+    """Extract lowercase category string values from Literal annotations, Enums, dicts, or collections."""
+    found: Set[str] = set()
+    if obj is None:
+        return found
+    if isinstance(obj, str):
+        val = obj.strip().lower()
+        if val:
+            found.add(val)
+        return found
+    args = typing.get_args(obj)
+    if args:
+        for arg in args:
+            found.update(_extract_category_strings(arg))
+        return found
+    if isinstance(obj, type) and issubclass(obj, enum.Enum):
+        for member in obj:
+            if isinstance(member.value, str):
+                found.add(member.value.strip().lower())
+            found.add(member.name.strip().lower())
+        return found
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str):
+                found.add(k.strip().lower())
+            if isinstance(v, str):
+                found.add(v.strip().lower())
+        return found
+    if isinstance(obj, (list, tuple, set, frozenset)):
+        for item in obj:
+            found.update(_extract_category_strings(item))
+        return found
+    return found
+
+
+def _inspect_callable_category_annotation(fn: Any) -> Set[str]:
+    """Inspect a callable's `category` parameter type annotation for accepted string literals."""
+    found: Set[str] = set()
+    if fn is None or not callable(fn):
+        return found
+    target = fn if inspect.isfunction(fn) or inspect.ismethod(fn) else getattr(fn, "__call__", fn)
+    try:
+        hints = typing.get_type_hints(target)
+        if "category" in hints:
+            found.update(_extract_category_strings(hints["category"]))
+    except Exception:
+        pass
+    try:
+        sig = inspect.signature(target)
+        param = sig.parameters.get("category")
+        if param is not None and param.annotation is not inspect.Parameter.empty:
+            ann = param.annotation
+            if isinstance(ann, str):
+                # Handle stringified annotations (`from __future__ import annotations`)
+                # e.g. "Literal['tops', 'bottoms', 'one-pieces']"
+                import re as _re
+
+                for lit in _re.findall(r"""['"]([A-Za-z0-9_-]+)['"]""", ann):
+                    found.add(lit.strip().lower())
+            else:
+                found.update(_extract_category_strings(ann))
+    except Exception:
+        pass
+    return found
+
+
+def inspect_fashn_supported_categories(pipe: Any = None) -> Set[str]:
+    """At runtime, inspect the active FASHN pipe and/or installed `fashn_vton` package
+    to discover which `category` string values are accepted (e.g. tops, bottoms, one-pieces, footwear).
+    """
+    categories: Set[str] = set()
+
+    def _scan_object(obj: Any) -> None:
+        if obj is None:
+            return
+        for attr in _FASHN_CATEGORY_ATTR_NAMES:
+            val = getattr(obj, attr, None)
+            if val is not None:
+                categories.update(_extract_category_strings(val))
+        categories.update(_inspect_callable_category_annotation(obj))
+        cls = type(obj) if not isinstance(obj, type) else obj
+        for attr in _FASHN_CATEGORY_ATTR_NAMES:
+            val = getattr(cls, attr, None)
+            if val is not None:
+                categories.update(_extract_category_strings(val))
+
+    if pipe is not None:
+        _scan_object(pipe)
+
+    # Also inspect the installed `fashn_vton` package / submodules if available in this runtime.
+    for mod_name in ("fashn_vton", "fashn_vton.pipeline", "fashn_vton.types", "fashn_vton.utils"):
+        mod = sys.modules.get(mod_name)
+        if mod is None and mod_name == "fashn_vton":
+            try:
+                mod = importlib.import_module("fashn_vton")
+            except Exception:
+                mod = None
+        if mod is None:
+            continue
+        _scan_object(mod)
+        tryon_cls = getattr(mod, "TryOnPipeline", None)
+        if tryon_cls is not None:
+            _scan_object(tryon_cls)
+            _scan_object(getattr(tryon_cls, "__call__", None))
+
+    return categories
+
+
+def resolve_fashn_footwear_category(pipe: Any = None) -> Optional[str]:
+    """Return the accepted FASHN footwear category string if supported at runtime, else None.
+
+    Checks `pipe` and the installed `fashn_vton` package without hardcoding support.
+    """
+    supported = inspect_fashn_supported_categories(pipe)
+    if "footwear" in supported:
+        return "footwear"
+    if "shoes" in supported:
+        return "shoes"
+    return None
+
+
 class SinglePassVTONAdapter:
     """Uniform single-garment masked inpainting interface over FASHN v1.5 / CatVTON / FitDiT."""
 
@@ -733,6 +881,7 @@ class SinglePassVTONAdapter:
         vram: VRAMResidencyManager,
         *,
         synthetic_mode: bool = False,
+        track1_fallback: Optional[Track1QwenEngine] = None,
     ) -> None:
         if backend not in self.BACKEND_TO_GROUP:
             raise ValueError(f"Unsupported Track 2 backend: {backend}")
@@ -741,6 +890,58 @@ class SinglePassVTONAdapter:
         self.model_id = self.BACKEND_TO_MODEL[backend]
         self.vram = vram
         self.synthetic_mode = synthetic_mode
+        self.track1_fallback = track1_fallback
+        self.last_pass_backend: str = backend
+        self._pending_pass_context: Optional[Dict[str, Any]] = None
+
+    def _infer_via_track1_qwen(
+        self,
+        person_rgb: np.ndarray,
+        garment_rgb: np.ndarray,
+        slot: str,
+        *,
+        seed: int = 42,
+    ) -> np.ndarray:
+        """Route an individual layer pass (e.g., unsupported footwear, legwear, base_layer) to Track-1 Qwen."""
+        h, w = person_rgb.shape[:2]
+        ctx = self._pending_pass_context or {}
+        layer_dict = dict(ctx.get("layer_dict") or {})
+        gid = str(layer_dict.get("garment_id") or f"qwen_{slot}")
+        layer_dict.setdefault("garment_id", gid)
+        layer_dict["slot"] = slot
+        layer_dict.setdefault("size", str(ctx.get("size") or "M"))
+        raw_styling = ctx.get("raw_styling") or {}
+        px_per_cm = float(ctx.get("px_per_cm") or 4.8)
+        fit_deltas = ctx.get("fit_deltas")
+
+        engine = self.track1_fallback
+        if engine is None:
+            engine = Track1QwenEngine(
+                self.vram,
+                PerceptionSuite(self.vram, synthetic_mode=self.synthetic_mode),
+                synthetic_mode=self.synthetic_mode,
+            )
+            self.track1_fallback = engine
+
+        self.last_pass_backend = "track1_qwen"
+        res = engine.render_outfit(
+            avatar_rgb=person_rgb,
+            garment_images_by_id={gid: garment_rgb},
+            raw_layers=[layer_dict],
+            raw_styling=raw_styling,
+            px_per_cm=px_per_cm,
+            fit_deltas=fit_deltas,
+            seed=seed,
+            width=w,
+            height=h,
+        )
+        out_rgb = res.render_rgb
+        if out_rgb.shape[:2] != (h, w):
+            out_rgb = np.array(
+                Image.fromarray(out_rgb).convert("RGB").resize((w, h), Image.LANCZOS),
+                dtype=np.uint8,
+            )
+        return out_rgb
 
     def _load_backend(self) -> Any:
         import torch
@@ -792,7 +993,12 @@ class SinglePassVTONAdapter:
     ) -> np.ndarray:
         """Synthesize one garment onto `person_rgb` via selected Track 2 VTON backend."""
         h, w = person_rgb.shape[:2]
+        self.last_pass_backend = self.backend
         if self.synthetic_mode:
+            if self.backend == "fashn15" and slot == "shoes":
+                footwear_cat = resolve_fashn_footwear_category(None)
+                if footwear_cat is None:
+                    self.last_pass_backend = "track1_qwen"
             g_resized = np.array(
                 Image.fromarray(garment_rgb).convert("RGB").resize((w, h), Image.LANCZOS),
                 dtype=np.float32,
@@ -814,7 +1020,22 @@ class SinglePassVTONAdapter:
 
         if self.backend == "fashn15":
             resolved_photo_type = normalize_garment_photo_type(garment_photo_type)
-            cat = "bottoms" if slot == "bottom" else ("one-pieces" if slot == "one_piece" else "tops")
+            if slot == "shoes":
+                footwear_cat = resolve_fashn_footwear_category(pipe)
+                if footwear_cat is None:
+                    supported = sorted(inspect_fashn_supported_categories(pipe))
+                    print(
+                        f"[track2] FASHN15 FOOTWEAR CHECK: footwear unsupported by installed fashn_vton "
+                        f"(detected categories={supported}) -> falling back to Track-1 Qwen pass"
+                    )
+                    return self._infer_via_track1_qwen(person_rgb, garment_rgb, slot, seed=seed)
+                cat = footwear_cat
+                print(
+                    f"[track2] FASHN15 FOOTWEAR CHECK: runtime accepted category={cat} "
+                    f"(garment_photo_type={resolved_photo_type})"
+                )
+            else:
+                cat = "bottoms" if slot == "bottom" else ("one-pieces" if slot == "one_piece" else "tops")
             if slot == "outerwear":
                 print(
                     "[track2] FASHN15 CATEGORY: slot=outerwear mapped to category=tops "
@@ -825,16 +1046,26 @@ class SinglePassVTONAdapter:
                 f"[track2] FASHN15 CALL: category={cat} garment_photo_type={resolved_photo_type} "
                 f"source_image={garment_image_kind} steps=30 cfg=1.5 seed={seed} res={w}x{h}"
             )
-            raw_out = pipe(
-                person_image=person_pil,
-                garment_image=garm_pil,
-                category=cat,
-                garment_photo_type=resolved_photo_type,
-                num_timesteps=30,
-                guidance_scale=1.5,
-                seed=seed,
-                segmentation_free=True,
-            ).images[0]
+            try:
+                raw_out = pipe(
+                    person_image=person_pil,
+                    garment_image=garm_pil,
+                    category=cat,
+                    garment_photo_type=resolved_photo_type,
+                    num_timesteps=30,
+                    guidance_scale=1.5,
+                    seed=seed,
+                    segmentation_free=True,
+                ).images[0]
+            except (ValueError, KeyError, TypeError) as pipe_exc:
+                if slot == "shoes":
+                    print(
+                        f"[track2] FASHN15 FOOTWEAR FALLBACK: pipe rejected category={cat!r} "
+                        f"({pipe_exc}) -> falling back to Track-1 Qwen pass"
+                    )
+                    return self._infer_via_track1_qwen(person_rgb, garment_rgb, slot, seed=seed)
+                raise
+            self.last_pass_backend = "fashn15"
             cand = np.array(raw_out.convert("RGB").resize((w, h), Image.LANCZOS), dtype=np.float32)
             peak_alloc_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
             peak_res_gb = torch.cuda.max_memory_reserved() / 1e9 if torch.cuda.is_available() else 0.0
@@ -878,9 +1109,14 @@ class Track2OcclusionDAG:
         self.vram = vram
         self.perception = perception
         self.backend = backend
-        self.adapter = SinglePassVTONAdapter(backend, vram, synthetic_mode=synthetic_mode)
         self.track1_fallback = track1_fallback or Track1QwenEngine(
             vram, perception, synthetic_mode=synthetic_mode
+        )
+        self.adapter = SinglePassVTONAdapter(
+            backend,
+            vram,
+            synthetic_mode=synthetic_mode,
+            track1_fallback=self.track1_fallback,
         )
         self.synthetic_mode = synthetic_mode
 
@@ -1710,21 +1946,41 @@ class Track2OcclusionDAG:
                     cpass, landmarks, feather_override_px=feather
                 )
                 pass_seed = compute_garment_pass_seed(seed, cpass.garment_id, attempt=attempt)
-                cand_rgb = self.adapter.infer_single_pass(
-                    current_rgb,
-                    g_rgb,
-                    pass_mask.edit_mask,
-                    cpass.slot,
-                    seed=pass_seed,
-                    apply_box_mask=(self.backend != "fashn15"),
-                    garment_photo_type=photo_type,
-                    garment_image_kind=g_img_kind,
-                )
+                self.adapter._pending_pass_context = {
+                    "layer_dict": layer_dict,
+                    "size": cpass.size,
+                    "raw_styling": raw_styling,
+                    "px_per_cm": px_per_cm,
+                    "fit_deltas": effective_fit_deltas,
+                }
+                try:
+                    cand_rgb = self.adapter.infer_single_pass(
+                        current_rgb,
+                        g_rgb,
+                        pass_mask.edit_mask,
+                        cpass.slot,
+                        seed=pass_seed,
+                        apply_box_mask=(self.backend != "fashn15"),
+                        garment_photo_type=photo_type,
+                        garment_image_kind=g_img_kind,
+                    )
+                finally:
+                    self.adapter._pending_pass_context = None
+                pass_backend_used = getattr(self.adapter, "last_pass_backend", self.backend)
                 cand_perc = self.perception.analyze_person(cand_rgb)
 
                 # TASK 1 (v33/v34): mandatory 45px dilated avatar-foreground garment mask clamp
+                cand_garm_for_clamp = cand_perc.garment_mask
+                if cpass.slot == "shoes":
+                    shoe_slot_m = _extract_slot_garment_mask(
+                        cand_perc,
+                        "shoes",
+                        np.ones_like(cand_perc.garment_mask, dtype=np.float32),
+                        fallback_edit_mask=pass_mask.edit_mask,
+                    )
+                    cand_garm_for_clamp = np.maximum(cand_garm_for_clamp, shoe_slot_m)
                 clamped_garm, dropped_offbody_px = _clamp_garment_mask_to_avatar(
-                    cand_perc.garment_mask, ref_perc.foreground_matte, radius_px=45
+                    cand_garm_for_clamp, ref_perc.foreground_matte, radius_px=45
                 )
                 print(
                     f"[track2] TASK 1 GARMENT_MASK_CLAMP (pass {cpass.pass_index} attempt {attempt}, r=45px): "
@@ -1957,6 +2213,7 @@ class Track2OcclusionDAG:
                     "total_passes": total_passes,
                     "garment_id": cpass.garment_id,
                     "slot": cpass.slot,
+                    "backend_used": pass_backend_used,
                     "garment_photo_type": photo_type,
                     "garment_image_kind": g_img_kind,
                     "mask_strategy": cpass.mask_strategy,

@@ -130,6 +130,17 @@ def project_garment_metric_bounds(
     w, h = landmarks.width, landmarks.height
     dil_px = int(round(dilation_cm * ppc))
 
+    if slot == "shoes":
+        top_y = _clamp_int(landmarks.ankle_y - int(round(6.0 * ppc)), landmarks.hip_y + 20, h - 1)
+        bottom_y = h - 1
+        half_foot_w = max(
+            int(round((landmarks.hip_right_x - landmarks.hip_left_x) * 0.80)),
+            int(round(16.0 * ppc)),
+        )
+        left_x = _clamp_int(landmarks.center_x - half_foot_w - dil_px, 0, w - 1)
+        right_x = _clamp_int(landmarks.center_x + half_foot_w + dil_px, 0, w - 1)
+        return GarmentMetricBoundsPx(slot=slot, top_y=top_y, bottom_y=bottom_y, left_x=left_x, right_x=right_x)
+
     if slot == "bottom":
         rise_cm = specs.get("riseCm", specs.get("rise_cm", 27.0))
         inseam_cm = specs.get("inseamCm", specs.get("inseam_cm", 76.0))
@@ -380,6 +391,31 @@ def build_closed_outerwear_mask(
     )
 
 
+def build_shoes_mask(
+    landmarks: BodyLandmarksPx,
+    specs_cm: Optional[Dict[str, float]] = None,
+    *,
+    feather_px: int = 6,
+) -> GeneratedPassMask:
+    """Build footwear region mask anchored at ankle-to-floor plane."""
+    bounds = project_garment_metric_bounds(landmarks, "shoes", specs_cm)
+    h, w = landmarks.height, landmarks.width
+    raw = np.zeros((h, w), dtype=np.float32)
+    raw[bounds.top_y : bounds.bottom_y + 1, bounds.left_x : bounds.right_x + 1] = 1.0
+    edit_mask = _feather_mask(raw, feather_px)
+    upper_lock_y = max(0, bounds.top_y - feather_px)
+    edit_mask[:upper_lock_y, :] = 0.0
+    protected = edit_mask < 0.02
+    protected[:upper_lock_y, :] = True
+    return GeneratedPassMask(
+        edit_mask=edit_mask,
+        protected_mask=protected,
+        seam_band_mask=_extract_seam_band(edit_mask),
+        target_bounds=bounds,
+        metadata={"strategy": "footwear_region", "upper_lock_y": upper_lock_y},
+    )
+
+
 def build_mask_for_pass(
     compiled_pass: CompiledPass,
     landmarks: BodyLandmarksPx,
@@ -391,6 +427,8 @@ def build_mask_for_pass(
     feather = feather_override_px if feather_override_px is not None else compiled_pass.feather_px
     strat = compiled_pass.mask_strategy
 
+    if strat == "footwear_region":
+        return build_shoes_mask(landmarks, specs, feather_px=feather)
     if strat == "waistband_override":
         return build_bottom_mask(
             landmarks,
@@ -631,7 +669,25 @@ def derive_keyed_fit_deltas(
         explicit_specs = layer.get("specs_cm") or (layer.get("garment") or {}).get("specsCm") or {}
         g_specs = _lookup_garment_specs_cm(slot, size, explicit_specs)
 
-        if slot == "bottom":
+        if slot == "shoes":
+            directive = (
+                f"footwear anchored firmly to the floor plane at ankle/feet (~{ankle_pct}%), "
+                "preserving exact feet stance, ground contact shadow, and natural ankle alignment"
+            )
+            results.append(
+                {
+                    "garment_id": gid,
+                    "slot": slot,
+                    "size": size,
+                    "verdict": "Fitted",
+                    "primary_ease_cm": 0.0,
+                    "fit_directive": directive,
+                    "landmark_pcts": landmark_pcts,
+                    "body_measurements_cm": body_meas,
+                    "garment_measurements_cm": g_specs,
+                }
+            )
+        elif slot == "bottom":
             g_waist = g_specs.get("waist_cm", 81.3)
             g_inseam = g_specs.get("inseam_cm", 76.2)
             waist_ease = round(g_waist - body_waist_cm, 1)
@@ -723,7 +779,12 @@ def build_spatial_drape_prompt(
         fit_dir = finfo.get("fit_directive")
         fit_clause = f" ({verdict}: {fit_dir})" if fit_dir else f" ({verdict})"
 
-        if slot == "bottom":
+        if slot == "shoes":
+            parts.append(
+                f"Wearing footwear/shoes from Picture {idx} size {size}{fit_clause}, "
+                "anchored naturally to the floor plane while preserving the person's exact feet pose and stance."
+            )
+        elif slot == "bottom":
             parts.append(f"Wearing jeans/bottom from Picture {idx} size {size}{fit_clause}.")
         elif slot == "inner_top":
             tuck_txt = (
