@@ -14,7 +14,7 @@ from typing import Dict
 # --- Google Drive Persistent Weight Cache (V2 §5B) ---
 DEFAULT_DRIVE_CACHE_DIR = "/content/drive/MyDrive/ai-wardrobe-a2-cache"
 
-WORKER_BUNDLE_VERSION = "v56"
+WORKER_BUNDLE_VERSION = "v57"
 DEFAULT_STORAGE_BUCKET = "approach2-artifacts"
 DEFAULT_ENGINE_URL = "https://ai-wardrobe-approach2-engine.fly.dev"
 FLATLAY_SKIP_NORMALIZE_CONFIDENCE: float = 0.90
