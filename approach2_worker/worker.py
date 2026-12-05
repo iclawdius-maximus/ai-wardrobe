@@ -924,6 +924,26 @@ class Approach2Worker:
 
             if not passed or best_rgb is None:
                 log(f"AVATAR_POSE QA FAILED job={job_id} pose={pose_id}: {fail_reason}")
+                pose_debug_uri: Optional[str] = None
+                pose_debug_size: Optional[str] = None
+                if best_rgb is not None:
+                    try:
+                        h_dbg, w_dbg = int(best_rgb.shape[0]), int(best_rgb.shape[1])
+                        pose_debug_size = f"{w_dbg}x{h_dbg}"
+                        debug_seed = best_qa.get("seed", base_seed)
+                        debug_filename = f"avatar_pose_debug_seed{debug_seed}.png"
+                        pose_debug_uri = self._save_and_upload_png(
+                            best_rgb, job_id, debug_filename
+                        )
+                        log(
+                            f"AVATAR_POSE DEBUG UPLOADED job={job_id} pose={pose_id} "
+                            f"size={pose_debug_size} uri={pose_debug_uri}"
+                        )
+                    except Exception as dbg_exc:
+                        log(
+                            f"WARN avatar_pose debug artifact upload failed "
+                            f"job={job_id} pose={pose_id}: {dbg_exc}"
+                        )
                 return {
                     "status": "failed",
                     "stage": "failed_qa",
@@ -936,6 +956,9 @@ class Approach2Worker:
                         "pose_id": pose_id,
                         "retried": retried,
                         "progress_message": fail_reason,
+                        "pose_debug_uri": pose_debug_uri,
+                        "pose_debug_size": pose_debug_size,
+                        "pose_input_uri": avatar_uri,
                         "vram": self.vram.telemetry(),
                     },
                     "error": fail_reason,
@@ -969,6 +992,7 @@ class Approach2Worker:
                     "subject_id": subject_id,
                     "pose_id": pose_id,
                     "pose_uri": pose_uri,
+                    "pose_input_uri": avatar_uri,
                     "storage_path": remote_path,
                     "arcface_cosine": best_qa.get("arcface_cosine"),
                     "body_height_px": best_qa.get("body_height_px"),

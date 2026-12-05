@@ -32,7 +32,7 @@ from approach2_engine.models import (
     OutfitRenderRequest,
 )
 from approach2_engine.storage import Approach2Repository
-from approach2_worker.config import WorkerConfig
+from approach2_worker.config import DEFAULT_STORAGE_BUCKET, WorkerConfig
 from approach2_worker.perception import PerceptionBundle
 from approach2_worker.poses import (
     FANOUT_MAX_CONCURRENT_PER_SUBJECT,
@@ -729,6 +729,122 @@ def test_worker_avatar_pose_qa_thresholds_seed_retry_and_storage_path(tmp_path: 
     tall_img[10:120, 30:66] = (90, 80, 70)
     norm_img = scale_normalize_pose_height(tall_img, current_height_px=110.0, target_height_px=100.0)
     assert norm_img.shape == tall_img.shape
+
+
+def test_worker_avatar_pose_qa_failure_uploads_debug_artifact_and_resists_upload_error(
+    tmp_path: Path,
+) -> None:
+    from PIL import Image
+
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="https://supa.example.com",
+        supabase_service_key="secret-key",
+        synthetic_mode=True,
+    )
+    supa = Approach2SupabaseClient(
+        url="https://supa.example.com",
+        service_role_key="secret-key",
+        bucket=DEFAULT_STORAGE_BUCKET,
+    )
+    supa.get_render_cache = MagicMock(return_value=None)  # type: ignore[method-assign]
+
+    upload_posts: List[Dict[str, Any]] = []
+
+    def _fake_post(url: str, headers: Dict[str, str], data: bytes, timeout: int):
+        upload_posts.append({"url": url, "headers": headers, "data": data, "timeout": timeout})
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        return resp
+
+    supa.session.post = _fake_post  # type: ignore[method-assign]
+
+    worker = Approach2Worker(cfg, supa=supa)
+
+    neutral_path = tmp_path / "neutral_ref.png"
+    neutral_arr = np.full((128, 96, 3), (238, 240, 243), dtype=np.uint8)
+    neutral_arr[14:114, 28:68] = (120, 110, 105)
+    Image.fromarray(neutral_arr).save(neutral_path)
+
+    base_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    low_vec = np.array([0.07, float(np.sqrt(1.0 - 0.07**2)), 0.0, 0.0], dtype=np.float32)
+
+    worker.track1_qwen.generate_avatar_pose = lambda rgb, spec, *, seed=42: rgb.copy()  # type: ignore[method-assign]
+    worker.perception.analyze_person = lambda rgb: _make_fake_perc(  # type: ignore[method-assign]
+        128, 96, body_height_px=100.0, face_vec=base_vec
+    )
+    worker.perception.compose_mode3a_studio_twin = lambda rgb: (  # type: ignore[method-assign]
+        rgb.copy(),
+        _make_fake_perc(128, 96, body_height_px=100.0, face_vec=low_vec),
+    )
+
+    out_fail = worker.process_job(
+        {
+            "id": "job_pose_qa_dbg",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_dbg_mode3a",
+                "subject_id": "subj_dbg",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "three_quarter_turn",
+                "seed": 42,
+            },
+        }
+    )
+
+    assert out_fail["status"] == "failed"
+    assert out_fail["stage"] == "failed_qa"
+    assert out_fail["render_uri"] is None
+
+    expected_remote_path = "jobs/job_pose_qa_dbg/avatar_pose_debug_seed59.png"
+    expected_upload_url = (
+        f"https://supa.example.com/storage/v1/object/{DEFAULT_STORAGE_BUCKET}/{expected_remote_path}"
+    )
+    expected_public_uri = (
+        f"https://supa.example.com/storage/v1/object/public/{DEFAULT_STORAGE_BUCKET}/{expected_remote_path}"
+    )
+    assert len(upload_posts) == 1
+    assert upload_posts[0]["url"] == expected_upload_url
+    assert upload_posts[0]["headers"]["Content-Type"] == "image/png"
+    assert upload_posts[0]["data"].startswith(b"\x89PNG\r\n\x1a\n")
+
+    assert out_fail["result"]["pose_debug_uri"] == expected_public_uri
+    assert out_fail["result"]["pose_debug_size"] == "96x128"
+    assert out_fail["result"]["pose_input_uri"] == str(neutral_path)
+
+    qa = out_fail["inter_pass_qa"]
+    assert qa["pose_id"] == "three_quarter_turn"
+    assert qa["passed"] is False
+    assert qa["retried"] is True
+    assert qa["seed"] == 59
+    assert qa["arcface_cosine"] == 0.07
+    assert qa["ip1_arcface"] == 0.07
+    assert qa["arcface_threshold"] == 0.58
+
+    # Upload failure MUST NOT crash the QA-failure path
+    supa.upload_file = MagicMock(side_effect=RuntimeError("storage timeout"))  # type: ignore[method-assign]
+    out_fail_no_upload = worker.process_job(
+        {
+            "id": "job_pose_qa_dbg_err",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_dbg_mode3a",
+                "subject_id": "subj_dbg",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "three_quarter_turn",
+                "seed": 42,
+            },
+        }
+    )
+    assert out_fail_no_upload["status"] == "failed"
+    assert out_fail_no_upload["stage"] == "failed_qa"
+    assert out_fail_no_upload["result"]["pose_debug_uri"] is None
+    assert out_fail_no_upload["result"]["pose_debug_size"] == "96x128"
+    assert out_fail_no_upload["result"]["pose_input_uri"] == str(neutral_path)
+    assert out_fail_no_upload["inter_pass_qa"]["passed"] is False
+    assert out_fail_no_upload["inter_pass_qa"]["arcface_cosine"] == 0.07
+    supa.upload_file.assert_called_once()
+    assert supa.upload_file.call_args.args[1] == "jobs/job_pose_qa_dbg_err/avatar_pose_debug_seed59.png"
 
 
 def test_worker_garment_pose_render_writes_pose_scoped_layer_asset(tmp_path: Path) -> None:
