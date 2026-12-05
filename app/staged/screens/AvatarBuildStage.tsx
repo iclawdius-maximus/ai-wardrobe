@@ -31,7 +31,7 @@ export function AvatarBuildStage({
   onApproved,
   onCancelToCapture,
 }: AvatarBuildStageProps) {
-  const { subjectId, bodyDraft, avatar, setAvatar, setBodyDraft } = useWardrobe();
+  const { subjectId, bodyDraft, avatar, graduated, setAvatar, setBodyDraft } = useWardrobe();
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
@@ -99,10 +99,10 @@ export function AvatarBuildStage({
 
   if (!running && !errorMsg && readyProfile) {
     return (
-      <View style={styles.confirmRoot}>
+      <View style={[styles.confirmRoot, graduated && styles.confirmRootPostGrad]}>
         <View style={styles.headerCenter}>
           <TelemetryChip
-            label="Step 2 of 5 · Studio twin ready"
+            label={graduated ? 'Studio twin ready' : 'Step 2 of 5 · Studio twin ready'}
             tone="step"
             showDot
             uppercase
@@ -152,7 +152,7 @@ export function AvatarBuildStage({
 
   return (
     <ProcessingStage
-      stepChip="Step 2 of 5 · Body profile"
+      stepChip={graduated ? 'Updating body profile' : 'Step 2 of 5 · Body profile'}
       title="Building your body profile"
       errorTitle="Could not calibrate body"
       etaLabel="Usually under 2 minutes"
@@ -162,7 +162,7 @@ export function AvatarBuildStage({
       elapsedSec={elapsedSec}
       errorMessage={errorMsg}
       retakeLabel="Retake photo"
-      isOnboarding
+      isOnboarding={!graduated}
       onCancel={handleCancel}
       onRetake={handleCancel}
     />
@@ -177,6 +177,9 @@ const styles = StyleSheet.create({
     paddingBottom: SPACING.xl,
     paddingHorizontal: SPACING.page,
     justifyContent: 'space-between',
+  },
+  confirmRootPostGrad: {
+    paddingTop: 58,
   },
   headerCenter: {
     alignItems: 'center',

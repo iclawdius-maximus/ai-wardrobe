@@ -41,8 +41,8 @@ export interface WardrobeContextValue {
   activeLayerIds: string[];
   savedOutfits: SavedOutfit[];
   graduated: boolean;
-  /** Active view when graduated: 'closet' (S6), 'reveal' (S5 compose), 'add_garment' (S3->S4->S5 loop), or 'mirror' (live layer swiper). */
-  postGradView: 'closet' | 'reveal' | 'add_garment' | 'mirror';
+  /** Active view when graduated: 'closet' (S6 tabs), 'reveal' (S5 compose), 'add_garment' (S3->S4->S5 loop), 'mirror' (Mirror tab), or 'retake_body' (S1->S2 body update). */
+  postGradView: 'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body';
   /** Current stage index (0..4) while in the onboarding slider. */
   stageIndex: OnboardingStageIndex;
   /** Highest unlocked stage index (0..4) for swipe gating. */
@@ -79,7 +79,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
   const [activeLayerIds, setActiveLayerIds] = useState<string[]>([]);
   const [savedOutfits, setSavedOutfits] = useState<SavedOutfit[]>([]);
   const [graduated, setGraduated] = useState(false);
-  const [postGradView, setPostGradView] = useState<'closet' | 'reveal' | 'add_garment' | 'mirror'>('closet');
+  const [postGradView, setPostGradView] = useState<'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body'>('closet');
 
   const [stageIndex, setStageIndexState] = useState<OnboardingStageIndex>(0);
   const [bodyDraft, setBodyDraft] = useState<BodyCaptureDraft | null>(null);
@@ -270,9 +270,13 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
 
   const retakeBody = useCallback(() => {
     setBodyDraft(null);
-    setGraduated(false);
-    setStageIndexState(0);
-  }, []);
+    if (graduated) {
+      setPostGradView('retake_body');
+      setStageIndexState(0);
+    } else {
+      setStageIndexState(0);
+    }
+  }, [graduated]);
 
   const value = useMemo<WardrobeContextValue>(
     () => ({

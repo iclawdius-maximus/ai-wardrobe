@@ -14,6 +14,7 @@ import { ReticleOverlay } from '../components/ReticleOverlay';
 import {
   ICON_ALERT_DANGER,
   ICON_CAMERA_ON_LIME,
+  ICON_CHEVRON_LEFT_INK,
   ICON_RETAKE_ON_LIME,
 } from '../components/StudioIcons';
 import { TelemetryChip } from '../components/TelemetryChip';
@@ -24,6 +25,7 @@ import { checkBodyCaptureFrame } from '../utils/frameCoverage';
 interface BodyCaptureStageProps {
   isActive: boolean;
   onCaptureReady: () => void;
+  onBack?: () => void;
 }
 
 /**
@@ -33,8 +35,12 @@ interface BodyCaptureStageProps {
  * - One line: `Stand 6–8 ft back. Whole body in frame.`
  * - Bottom Studio Plaster sheet with Safety Lime CTA `[ Capture ]` + `Use photo from library`
  */
-export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageProps) {
-  const { setBodyDraft } = useWardrobe();
+export function BodyCaptureStage({
+  isActive,
+  onCaptureReady,
+  onBack,
+}: BodyCaptureStageProps) {
+  const { setBodyDraft, graduated } = useWardrobe();
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -186,8 +192,39 @@ export function BodyCaptureStage({ isActive, onCaptureReady }: BodyCaptureStageP
       />
 
       {/* Top instruction header */}
-      <View style={styles.topHud} pointerEvents="box-none">
-        <TelemetryChip label="Step 1 of 5 · Body" tone="step" showDot uppercase />
+      <View
+        style={[styles.topHud, graduated && styles.topHudPostGrad]}
+        pointerEvents="box-none"
+      >
+        <View style={styles.topRow}>
+          {onBack ? (
+            <TouchableOpacity
+              testID="body-capture-back"
+              style={styles.backBtn}
+              onPress={onBack}
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
+              hitSlop={{ top: 8, right: 8, bottom: 8, left: 8 }}
+            >
+              <Image
+                source={{ uri: ICON_CHEVRON_LEFT_INK }}
+                style={styles.backIcon}
+                contentFit="contain"
+              />
+            </TouchableOpacity>
+          ) : (
+            <View style={styles.backSpacer} />
+          )}
+
+          <TelemetryChip
+            label={graduated ? 'Update body' : 'Step 1 of 5 · Body'}
+            tone="step"
+            showDot
+            uppercase
+          />
+
+          <View style={styles.backSpacer} />
+        </View>
         <Text style={styles.instruction}>
           Stand 6–8 ft back. Whole body in frame.
         </Text>
@@ -294,6 +331,32 @@ const styles = StyleSheet.create({
     right: SPACING.page,
     alignItems: 'center',
     gap: 10,
+  },
+  topHudPostGrad: {
+    top: 58,
+  },
+  topRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.cameraGlassBg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backIcon: {
+    width: 18,
+    height: 18,
+  },
+  backSpacer: {
+    width: 38,
   },
   instruction: {
     color: STUDIO.cameraInk,
