@@ -23,7 +23,14 @@ from approach2_engine.cache_key import (
 )
 from approach2_engine.config import EngineConfig
 from approach2_engine.fanout import PoseFanoutOrchestrator
-from approach2_engine.models import GarmentDigitizeRequest, OutfitCreateRequest, OutfitLayerInput, OutfitRenderRequest
+from approach2_engine.models import (
+    AvatarRequest,
+    FanoutReconcileRequest,
+    GarmentDigitizeRequest,
+    OutfitCreateRequest,
+    OutfitLayerInput,
+    OutfitRenderRequest,
+)
 from approach2_engine.storage import Approach2Repository
 from approach2_worker.config import WorkerConfig
 from approach2_worker.perception import PerceptionBundle
@@ -112,6 +119,46 @@ def _seed_subject_with_avatar(repo: Approach2Repository, subject_id: str = "subj
         },
     )
     return avatar_id
+
+
+def _create_completed_avatar_job(
+    repo: Approach2Repository,
+    *,
+    subject_id: str,
+    avatar_id: str,
+    mode: str = "mode3a",
+    render_uri: Optional[str] = None,
+    status: str = "complete",
+) -> Dict[str, Any]:
+    job = repo.enqueue_job(
+        job_type="avatar",
+        engine="track1_qwen" if mode == "mode3b" else "perception",
+        payload={
+            "avatar_id": avatar_id,
+            "subject_id": subject_id,
+            "front_image_url": f"https://cdn.example.com/captures/{subject_id}/front.jpg",
+            "mode": mode,
+        },
+    )
+    resolved_uri = (
+        render_uri
+        if render_uri is not None
+        else f"https://cdn.example.com/jobs/{job['id']}/avatar_twin.png"
+    )
+    result: Dict[str, Any] = {"avatar_id": avatar_id, "method": f"{mode}-real-matte"}
+    if resolved_uri:
+        result["preview_uri"] = resolved_uri
+    updated = repo.update_job(
+        str(job["id"]),
+        {
+            "status": status,
+            "stage": status,
+            "render_uri": resolved_uri or None,
+            "result": result,
+        },
+    )
+    assert updated is not None
+    return updated
 
 
 def _create_completed_digitize_job(
@@ -754,3 +801,261 @@ def test_worker_garment_pose_render_writes_pose_scoped_layer_asset(tmp_path: Pat
     )
     assert expected_storage == "captures/subj_r/poses/three_quarter_turn/layer_20_inner_top_g_tee_9.png"
     assert any(path == expected_storage for path, _ in uploaded)
+
+
+# ---------------------------------------------------------------------------
+# 6. Avatar completion -> proactive P1 pose fan-out (garment-less)
+# ---------------------------------------------------------------------------
+
+
+def test_avatar_complete_enqueues_non_neutral_p1_poses_only_and_is_idempotent(
+    monkeypatch,
+) -> None:
+    repo = Approach2Repository()
+    app_mod = _load_engine_app(monkeypatch)
+    app = app_mod.create_app(
+        config=EngineConfig(
+            supabase_url="",
+            supabase_service_key="",
+            gemini_api_key="",
+            vlm_provider="none",
+        ),
+        repo=repo,
+    )
+    post_avatar = app.routes_map[("POST", "/v2/avatar")]
+    post_reconcile = app.routes_map[("POST", "/v2/fanout/reconcile")]
+
+    # Admit avatar via POST /v2/avatar
+    twin = post_avatar(
+        AvatarRequest(
+            subject_id="subj_av_fan",
+            front_image_url="https://cdn.example.com/captures/subj_av_fan/front.jpg",
+            mode="mode3a",
+        )
+    )
+    assert twin.job_id is not None
+
+    # Pending avatar job must NOT dispatch any pose fan-out yet
+    orch: PoseFanoutOrchestrator = app.state.fanout
+    pending_job = repo.get_job(twin.job_id)
+    assert pending_job is not None
+    assert orch.on_job_observed(pending_job) == {}
+    assert [
+        j for j in repo.list_jobs_for_subject("subj_av_fan", limit=50) if j["job_type"] == "avatar_pose"
+    ] == []
+
+    # Simulate worker completing the avatar job
+    twin_uri = f"https://cdn.example.com/jobs/{twin.job_id}/avatar_twin.png"
+    repo.update_job(
+        twin.job_id,
+        {
+            "status": "complete",
+            "stage": "complete",
+            "render_uri": twin_uri,
+            "result": {
+                "avatar_id": twin.avatar_id,
+                "preview_uri": twin_uri,
+                "method": "mode3a-real-matte",
+            },
+        },
+    )
+
+    # Subject with newly completed avatar job is discovered by reconcile scan
+    assert "subj_av_fan" in repo.list_subjects_needing_reconcile(limit=10)
+
+    # POST /v2/fanout/reconcile immediately enqueues the 2 P1 non-neutral avatar_pose jobs
+    rec1 = post_reconcile(
+        FanoutReconcileRequest(subject_id="subj_av_fan", job_id=twin.job_id)
+    )
+    assert rec1.ok is True
+    assert rec1.advanced == 1
+
+    all_jobs = repo.list_jobs_for_subject("subj_av_fan", limit=50)
+    pose_jobs = [j for j in all_jobs if j["job_type"] == "avatar_pose"]
+    render_jobs = [j for j in all_jobs if j["job_type"] == "garment_pose_render"]
+
+    assert len(pose_jobs) == 2
+    assert {j["payload"]["pose_id"] for j in pose_jobs} == set(P1_NON_NEUTRAL_POSE_IDS)
+    assert NEUTRAL_POSE_ID not in {j["payload"]["pose_id"] for j in pose_jobs}
+    assert all(j["payload"]["avatar_id"] == twin.avatar_id for j in pose_jobs)
+    assert all(j["payload"]["avatar_uri"] == twin_uri for j in pose_jobs)
+    assert all(j["payload"]["chained_garments"] == [] for j in pose_jobs)
+    # Garment-less: zero garment_pose_render jobs enqueued
+    assert render_jobs == []
+
+    # Dedup flag persisted on the avatar job
+    refreshed_av = repo.get_job(twin.job_id)
+    assert refreshed_av is not None
+    assert refreshed_av["result"].get("pose_fanout_dispatched") is True
+
+    # Strictly idempotent on re-reconcile (direct, on_job_observed, reconcile_subject, and route)
+    assert orch.on_avatar_complete(refreshed_av) == {
+        "enqueued": [],
+        "skipped": ["already_dispatched"],
+    }
+    assert orch.reconcile_subject("subj_av_fan") == {"advanced": 0, "promoted": 0}
+    rec2 = post_reconcile(
+        FanoutReconcileRequest(subject_id="subj_av_fan", job_id=twin.job_id)
+    )
+    assert rec2.advanced == 0
+    pose_jobs_after = [
+        j for j in repo.list_jobs_for_subject("subj_av_fan", limit=50) if j["job_type"] == "avatar_pose"
+    ]
+    assert len(pose_jobs_after) == 2
+
+
+def test_avatar_complete_chains_later_digitize_without_duplicate_pose_generation() -> None:
+    repo = Approach2Repository()
+    subject_id = "subj_av_chain"
+    avatar_id = f"av_{subject_id}_mode3a"
+    orch = PoseFanoutOrchestrator(repo)
+
+    av_job = _create_completed_avatar_job(
+        repo, subject_id=subject_id, avatar_id=avatar_id
+    )
+    av_res = orch.reconcile_subject(subject_id)
+    assert av_res["advanced"] == 1
+
+    pose_jobs = [
+        j for j in repo.list_jobs_for_subject(subject_id, limit=50) if j["job_type"] == "avatar_pose"
+    ]
+    assert len(pose_jobs) == 2
+
+    # Case A: Garment digitized while avatar_pose jobs are still pending -> dedups & chains (0 new pose jobs)
+    dig1 = _create_completed_digitize_job(
+        repo, subject_id=subject_id, avatar_id=avatar_id, garment_id="g_tee_pending"
+    )
+    res_dig1 = orch.on_job_observed(dig1)
+    assert res_dig1["enqueued"] == []
+    assert set(res_dig1["chained"]) == set(P1_NON_NEUTRAL_POSE_IDS)
+
+    pose_jobs_still = [
+        j for j in repo.list_jobs_for_subject(subject_id, limit=50) if j["job_type"] == "avatar_pose"
+    ]
+    assert len(pose_jobs_still) == 2
+    for pj in pose_jobs_still:
+        assert [g["garment_id"] for g in pj["payload"]["chained_garments"]] == ["g_tee_pending"]
+
+    # Complete both avatar_pose jobs -> caches pose twins and chains g_tee_pending renders
+    for pj in pose_jobs_still:
+        pid = pj["payload"]["pose_id"]
+        done_pj = repo.update_job(
+            str(pj["id"]),
+            {
+                "status": "complete",
+                "stage": "complete",
+                "render_uri": f"https://cdn.example.com/captures/{subject_id}/poses/{pid}/avatar_pose.png",
+            },
+        )
+        assert done_pj is not None
+        orch.on_job_observed(done_pj)
+
+    # Case B: Second garment digitized after pose twins are cached -> skips pose gen & enqueues renders directly
+    dig2 = _create_completed_digitize_job(
+        repo,
+        subject_id=subject_id,
+        avatar_id=avatar_id,
+        garment_id="g_jacket_cached",
+        slot="outerwear",
+    )
+    res_dig2 = orch.on_job_observed(dig2)
+    assert len(res_dig2["enqueued"]) == 2
+    assert all(j["job_type"] == "garment_pose_render" for j in res_dig2["enqueued"])
+    assert {j["payload"]["pose_id"] for j in res_dig2["enqueued"]} == set(P1_NON_NEUTRAL_POSE_IDS)
+
+    # Still exactly 2 avatar_pose jobs total across the entire lifecycle
+    all_pose_jobs = [
+        j for j in repo.list_jobs_for_subject(subject_id, limit=50) if j["job_type"] == "avatar_pose"
+    ]
+    assert len(all_pose_jobs) == 2
+
+
+def test_avatar_complete_missing_avatar_uri_skips_cleanly() -> None:
+    repo = Approach2Repository()
+    subject_id = "subj_av_missing"
+    avatar_id = f"av_{subject_id}_mode3a"
+    orch = PoseFanoutOrchestrator(repo)
+
+    # Completed avatar job with NO render_uri / preview_uri and NO subject record
+    av_job = _create_completed_avatar_job(
+        repo,
+        subject_id=subject_id,
+        avatar_id=avatar_id,
+        render_uri="",
+    )
+
+    res = orch.on_avatar_complete(av_job)
+    assert res == {"enqueued": [], "skipped": ["missing_avatar"]}
+    assert orch.reconcile_subject(subject_id) == {"advanced": 0, "promoted": 0}
+
+    all_jobs = repo.list_jobs_for_subject(subject_id, limit=50)
+    assert [j for j in all_jobs if j["job_type"] == "avatar_pose"] == []
+    assert [j for j in all_jobs if j["job_type"] == "garment_pose_render"] == []
+
+    # Failed avatar job also skipped cleanly
+    failed_av = _create_completed_avatar_job(
+        repo,
+        subject_id="subj_av_failed",
+        avatar_id="av_subj_av_failed_mode3a",
+        status="failed",
+    )
+    assert orch.on_job_observed(failed_av) == {}
+    assert [
+        j
+        for j in repo.list_jobs_for_subject("subj_av_failed", limit=50)
+        if j["job_type"] == "avatar_pose"
+    ] == []
+
+
+def test_worker_reconcile_hook_fires_on_avatar_job_completion(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from PIL import Image
+
+    img_path = tmp_path / "front.png"
+    Image.new("RGB", (64, 96), (120, 140, 160)).save(img_path)
+
+    cfg = WorkerConfig(
+        cache_dir=tmp_path / "cache",
+        supabase_url="https://supa.test",
+        supabase_service_key="svc-secret-av",
+        engine_url="https://engine.test",
+        synthetic_mode=True,
+    )
+    supa = MagicMock(spec=Approach2SupabaseClient)
+    supa.recover_stale_running_jobs.return_value = 0
+    supa.upload_file.side_effect = lambda _p, remote: f"https://cdn.test/{remote}"
+    avatar_job_row = {
+        "id": "job-avatar-hook-1",
+        "job_type": "avatar",
+        "engine": "perception",
+        "payload": {
+            "avatar_id": "av_subj_avhook_mode3a",
+            "subject_id": "subj_avhook",
+            "front_image_url": str(img_path),
+            "mode": "mode3a",
+        },
+    }
+    supa.fetch_next_pending_job.return_value = avatar_job_row
+    supa.claim_job.return_value = avatar_job_row
+
+    post_calls: List[Dict[str, Any]] = []
+
+    def _fake_post(url: str, headers: Dict[str, str], json: Dict[str, Any], timeout: int):
+        post_calls.append({"url": url, "headers": headers, "json": json, "timeout": timeout})
+        resp = MagicMock()
+        resp.ok = True
+        return resp
+
+    monkeypatch.setattr("approach2_worker.worker.requests.post", _fake_post)
+
+    worker = Approach2Worker(cfg, supa=supa)
+    worker.run_loop(run_once=True)
+
+    assert len(post_calls) == 1
+    assert post_calls[0]["url"] == "https://engine.test/v2/fanout/reconcile"
+    assert post_calls[0]["json"] == {
+        "job_id": "job-avatar-hook-1",
+        "subject_id": "subj_avhook",
+    }
+

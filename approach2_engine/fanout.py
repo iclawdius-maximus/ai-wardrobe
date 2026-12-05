@@ -1,5 +1,11 @@
 """Proactive Garment-Pose Fan-Out Orchestrator (Addendum A).
 
+When an `avatar` job completes:
+  - For each ACTIVE non-neutral P1 pose (`three_quarter_turn`, `hand_on_hip`):
+    - If the posed twin asset does NOT exist yet, dedup active `avatar_pose` jobs
+      per `(avatar_id, pose_id)` and enqueue `avatar_pose` (garment-less; later
+      digitizes chain behind or hit the cached pose twins directly).
+
 When a `garment_digitize` job completes:
   - For each ACTIVE non-neutral P1 pose (`three_quarter_turn`, `hand_on_hip`):
     1. If the posed twin asset does NOT exist yet:
@@ -451,6 +457,58 @@ class PoseFanoutOrchestrator:
         self.store.update_job(str(job["id"]), {"result": result})
         return {"enqueued": enqueued, "chained": chained, "skipped": skipped}
 
+    def on_avatar_complete(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        """Trigger proactive P1 pose-twin generation when an `avatar` job completes."""
+        status = str(job.get("status") or "").strip().lower()
+        if job.get("job_type") != "avatar" or status != "complete":
+            return {"enqueued": [], "skipped": []}
+
+        result = dict(job.get("result") or {})
+        if result.get("pose_fanout_dispatched"):
+            return {"enqueued": [], "skipped": ["already_dispatched"]}
+
+        payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        subject_id = job_subject_id(job) or ""
+        avatar_id = str(payload.get("avatar_id") or result.get("avatar_id") or "").strip()
+        if not avatar_id and subject_id:
+            subj = self.store.get_subject(subject_id) or {}
+            avatar_id = str(subj.get("avatar_id") or "").strip()
+        if not subject_id and avatar_id:
+            subject_id = subject_id_from_avatar_id(avatar_id) or ""
+
+        if not avatar_id or not self.store.resolve_avatar_uri(avatar_id):
+            return {"enqueued": [], "skipped": ["missing_avatar"]}
+
+        enqueued: List[Dict[str, Any]] = []
+        skipped: List[str] = []
+
+        # Iterate strictly over ACTIVE non-neutral P1 poses (neutral_standing NEVER gets a job).
+        # Garment-less: only enqueue `avatar_pose` twin jobs; later digitizes chain behind them.
+        for pose in get_active_non_neutral_poses():
+            cached_pose = self.store.get_cached_avatar_pose(avatar_id, pose.pose_id)
+            if cached_pose and cached_pose.get("render_uri"):
+                skipped.append(f"{pose.pose_id}:pose_cached")
+                continue
+
+            pose_res = self.ensure_avatar_pose(
+                avatar_id=avatar_id,
+                pose_id=pose.pose_id,
+                subject_id=subject_id,
+                chained_garment=None,
+            )
+            if pose_res.get("job") is not None and not pose_res.get("deduped"):
+                enqueued.append(pose_res["job"])
+            elif pose_res.get("deduped"):
+                skipped.append(f"{pose.pose_id}:pose_deduped")
+            elif pose_res.get("cache_hit"):
+                skipped.append(f"{pose.pose_id}:pose_cached")
+            else:
+                skipped.append(f"{pose.pose_id}:{pose_res.get('status') or 'skipped'}")
+
+        result["pose_fanout_dispatched"] = True
+        self.store.update_job(str(job["id"]), {"result": result})
+        return {"enqueued": enqueued, "skipped": skipped}
+
     def on_avatar_pose_finished(self, job: Dict[str, Any]) -> Dict[str, Any]:
         """Chain waiting `garment_pose_render` jobs once `avatar_pose` completes, and free slot."""
         if job.get("job_type") != "avatar_pose":
@@ -522,6 +580,8 @@ class PoseFanoutOrchestrator:
         jt = str(job.get("job_type") or "").strip().lower()
         status = str(job.get("status") or "").strip().lower()
         stage = str(job.get("stage") or "").strip().lower()
+        if jt == "avatar" and status == "complete":
+            return self.on_avatar_complete(job)
         if jt == "garment_digitize" and (status == "complete" or stage == "usable"):
             return self.on_garment_digitize_complete(job)
         if jt == "avatar_pose" and status in ("complete", "failed"):
@@ -544,7 +604,11 @@ class PoseFanoutOrchestrator:
             st = str(job.get("status") or "")
             stg = str(job.get("stage") or "")
             res = job.get("result") if isinstance(job.get("result"), dict) else {}
-            if jt == "avatar_pose" and st in ("complete", "failed") and not res.get("chain_dispatched"):
+            if jt == "avatar" and st == "complete" and not res.get("pose_fanout_dispatched"):
+                out = self.on_avatar_complete(job)
+                if out.get("skipped") != ["missing_avatar"]:
+                    advanced += 1
+            elif jt == "avatar_pose" and st in ("complete", "failed") and not res.get("chain_dispatched"):
                 self.on_avatar_pose_finished(job)
                 advanced += 1
             elif (

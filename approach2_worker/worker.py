@@ -453,7 +453,7 @@ class Approach2Worker:
         subject_id: Optional[str] = None,
     ) -> bool:
         """B1 fire-and-forget post-completion hook to Engine POST /v2/fanout/reconcile."""
-        if job_type not in ("garment_digitize", "avatar_pose", "garment_pose_render"):
+        if job_type not in ("avatar", "garment_digitize", "avatar_pose", "garment_pose_render"):
             return False
         engine_url = str(getattr(self.config, "engine_url", "") or "").strip().rstrip("/")
         if not engine_url:

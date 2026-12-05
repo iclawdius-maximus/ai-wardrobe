@@ -843,7 +843,7 @@ class Approach2Repository:
             recent = self._select_many(
                 "approach2_jobs",
                 {
-                    "job_type": "in.(garment_digitize,avatar_pose,garment_pose_render)",
+                    "job_type": "in.(avatar,garment_digitize,avatar_pose,garment_pose_render)",
                     "status": "in.(complete,failed)",
                     "order": "updated_at.desc",
                     "limit": str(cap * 2),
@@ -854,7 +854,8 @@ class Approach2Repository:
                 (
                     j
                     for j in self._jobs.values()
-                    if j.get("job_type") in ("garment_digitize", "avatar_pose", "garment_pose_render")
+                    if j.get("job_type")
+                    in ("avatar", "garment_digitize", "avatar_pose", "garment_pose_render")
                     and j.get("status") in ("complete", "failed")
                 ),
                 key=lambda j: (str(j.get("updated_at") or ""), str(j.get("created_at") or "")),
@@ -865,7 +866,14 @@ class Approach2Repository:
         undispatched = [
             r
             for r in recent
-            if not (isinstance(r.get("result"), dict) and (r["result"].get("fanout_dispatched") or r["result"].get("chain_dispatched")))
+            if not (
+                isinstance(r.get("result"), dict)
+                and (
+                    r["result"].get("fanout_dispatched")
+                    or r["result"].get("chain_dispatched")
+                    or r["result"].get("pose_fanout_dispatched")
+                )
+            )
         ]
         _add_rows(undispatched)
         if len(seen) < cap:
