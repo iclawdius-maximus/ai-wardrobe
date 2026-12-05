@@ -8,7 +8,7 @@ for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "env.p
         os.environ[k.strip()] = v.strip().strip('"').strip("'")
 pod_id = sys.argv[1]
 req = urllib.request.Request("https://api.runpod.io/graphql",
-    data=json.dumps({"query": f'mutation Terminate {{ podTerminate(input: {{podId: "{pod_id}"}}) {{ id }} }}'}).encode(),
+    data=json.dumps({"query": f'mutation Terminate {{ podTerminate(input: {{podId: "{pod_id}"}}) }}'}).encode(),
     headers={"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["RUNPOD_API_KEY"]},
     method="POST")
 resp = json.load(urllib.request.urlopen(req))
