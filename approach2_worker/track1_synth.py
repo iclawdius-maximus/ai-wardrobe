@@ -657,18 +657,37 @@ class _BaseTrack1Engine:
             getattr(pose_spec, "prompt_template", None)
             or (pose_spec.get("prompt_template") if isinstance(pose_spec, dict) else None)
             or (
-                "Repose this exact person into a natural standing studio pose, keeping exact face, "
-                "hair, skin tone, body proportions, height, fitted base clothing, and plain #EEF0F3 "
-                "studio backdrop verbatim."
+                "Photorealistic full-body studio photograph reposing the exact same person from "
+                "Picture 1 into a natural standing studio pose, keeping the exact face, hair, "
+                "skin tone, body proportions, height, fitted base clothing, lighting, and plain "
+                "#EEF0F3 studio backdrop from Picture 1 verbatim."
             )
         )
+        av_pil, av_meta = _pillarbox_avatar(neutral_rgb, w, h)
+        print(
+            f"[track1A] AVATAR_POSE PILLARBOX src={av_meta['src_w']}x{av_meta['src_h']} "
+            f"-> canvas={w}x{h} scale={av_meta['scale']:.4f} "
+            f"pad=({av_meta['pad_x']},{av_meta['pad_y']}) bg={av_meta['bg_rgb']}"
+        )
         out = self._run_multiref_edit(
-            [_resize_pil(neutral_rgb, w, h)],
+            [av_pil],
             str(prompt),
             seed=seed,
             width=w,
             height=h,
         )
+        pad_x = int(av_meta["pad_x"])
+        pad_y = int(av_meta["pad_y"])
+        new_w = int(av_meta["new_w"])
+        new_h = int(av_meta["new_h"])
+        if (
+            out.shape[0] == h
+            and out.shape[1] == w
+            and (pad_x > 0 or pad_y > 0)
+            and pad_y + new_h <= h
+            and pad_x + new_w <= w
+        ):
+            out = out[pad_y : pad_y + new_h, pad_x : pad_x + new_w]
         if out.shape[0] != src_h or out.shape[1] != src_w:
             out = np.array(_resize_pil(out, src_w, src_h), dtype=np.uint8)
         return out

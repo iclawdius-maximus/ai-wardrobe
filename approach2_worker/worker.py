@@ -855,9 +855,11 @@ class Approach2Worker:
 
             best_rgb: Optional[np.ndarray] = None
             best_qa: Dict[str, Any] = {}
+            best_arcface: float = float("-inf")
+            best_fail_reason: str = "Pose QA gate failed"
             passed = False
             retried = False
-            fail_reason = "Pose QA gate failed"
+            last_fail_reason = "Pose QA gate failed"
 
             for attempt_idx in range(attempts):
                 attempt_seed = base_seed + (attempt_idx * POSE_RETRY_SEED_OFFSET)
@@ -865,7 +867,7 @@ class Approach2Worker:
                     retried = True
                     log(
                         f"Retrying avatar_pose job={job_id} pose={pose_id} "
-                        f"with seed={attempt_seed} (prev fail: {fail_reason})"
+                        f"with seed={attempt_seed} (prev fail: {last_fail_reason})"
                     )
                 raw_posed = self.track1_qwen.generate_avatar_pose(
                     neutral_rgb, pose_spec, seed=attempt_seed
@@ -908,9 +910,10 @@ class Approach2Worker:
                     "retried": retried,
                     "passed": attempt_passed,
                 }
-                best_rgb = matted_rgb
-                best_qa = qa_record
                 if attempt_passed:
+                    best_rgb = matted_rgb
+                    best_qa = qa_record
+                    best_arcface = arcface_cos
                     passed = True
                     break
                 reasons = []
@@ -920,7 +923,16 @@ class Approach2Worker:
                     reasons.append(
                         f"body_height_delta={height_delta_pct * 100:.2f}% > {POSE_BODY_HEIGHT_TOLERANCE_PCT * 100:.1f}%"
                     )
-                fail_reason = f"Pose QA gate failed ({', '.join(reasons)})"
+                last_fail_reason = f"Pose QA gate failed ({', '.join(reasons)})"
+                if best_rgb is None or arcface_cos > best_arcface:
+                    best_rgb = matted_rgb
+                    best_qa = qa_record
+                    best_arcface = arcface_cos
+                    best_fail_reason = last_fail_reason
+
+            if best_qa:
+                best_qa["retried"] = retried
+            fail_reason = best_fail_reason
 
             if not passed or best_rgb is None:
                 log(f"AVATAR_POSE QA FAILED job={job_id} pose={pose_id}: {fail_reason}")

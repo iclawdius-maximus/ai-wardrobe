@@ -85,10 +85,11 @@ POSE_CATALOG: Dict[str, PoseSpec] = {
         rollout="P1",
         arcface_min_cosine=POSE_YAW_MIN_ARCFACE,
         prompt_template=(
-            "Repose this exact person into a relaxed three-quarter turn angled 30 degrees "
-            "to the side, looking at the camera, keeping exact face, hair, skin tone, "
-            "body proportions, height, fitted base clothing, and plain #EEF0F3 studio "
-            "backdrop verbatim."
+            "Photorealistic full-body studio photograph reposing the exact same person from "
+            "Picture 1 into a relaxed three-quarter turn angled 30 degrees to the side, "
+            "looking at the camera, keeping the exact face, hair, skin tone, body proportions, "
+            "height, fitted base clothing, lighting, and plain #EEF0F3 studio backdrop from "
+            "Picture 1 verbatim."
         ),
     ),
     "hand_on_hip": PoseSpec(
@@ -100,10 +101,11 @@ POSE_CATALOG: Dict[str, PoseSpec] = {
         rollout="P1",
         arcface_min_cosine=POSE_FRONTAL_MIN_ARCFACE,
         prompt_template=(
-            "Repose this exact person standing with one hand resting naturally on their "
-            "hip and weight subtly shifted to the opposite leg, facing the camera, keeping "
-            "exact face, hair, skin tone, body proportions, height, fitted base clothing, "
-            "and plain #EEF0F3 studio backdrop verbatim."
+            "Photorealistic full-body studio photograph reposing the exact same person from "
+            "Picture 1 standing with one hand resting naturally on their hip and weight subtly "
+            "shifted to the opposite leg, facing the camera, keeping the exact face, hair, "
+            "skin tone, body proportions, height, fitted base clothing, lighting, and plain "
+            "#EEF0F3 studio backdrop from Picture 1 verbatim."
         ),
     ),
 }

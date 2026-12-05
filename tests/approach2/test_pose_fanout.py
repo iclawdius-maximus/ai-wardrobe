@@ -796,7 +796,7 @@ def test_worker_avatar_pose_qa_failure_uploads_debug_artifact_and_resists_upload
     assert out_fail["stage"] == "failed_qa"
     assert out_fail["render_uri"] is None
 
-    expected_remote_path = "jobs/job_pose_qa_dbg/avatar_pose_debug_seed59.png"
+    expected_remote_path = "jobs/job_pose_qa_dbg/avatar_pose_debug_seed42.png"
     expected_upload_url = (
         f"https://supa.example.com/storage/v1/object/{DEFAULT_STORAGE_BUCKET}/{expected_remote_path}"
     )
@@ -816,7 +816,7 @@ def test_worker_avatar_pose_qa_failure_uploads_debug_artifact_and_resists_upload
     assert qa["pose_id"] == "three_quarter_turn"
     assert qa["passed"] is False
     assert qa["retried"] is True
-    assert qa["seed"] == 59
+    assert qa["seed"] == 42
     assert qa["arcface_cosine"] == 0.07
     assert qa["ip1_arcface"] == 0.07
     assert qa["arcface_threshold"] == 0.58
@@ -844,7 +844,7 @@ def test_worker_avatar_pose_qa_failure_uploads_debug_artifact_and_resists_upload
     assert out_fail_no_upload["inter_pass_qa"]["passed"] is False
     assert out_fail_no_upload["inter_pass_qa"]["arcface_cosine"] == 0.07
     supa.upload_file.assert_called_once()
-    assert supa.upload_file.call_args.args[1] == "jobs/job_pose_qa_dbg_err/avatar_pose_debug_seed59.png"
+    assert supa.upload_file.call_args.args[1] == "jobs/job_pose_qa_dbg_err/avatar_pose_debug_seed42.png"
 
 
 def test_worker_garment_pose_render_writes_pose_scoped_layer_asset(tmp_path: Path) -> None:
@@ -1174,4 +1174,190 @@ def test_worker_reconcile_hook_fires_on_avatar_job_completion(
         "job_id": "job-avatar-hook-1",
         "subject_id": "subj_avhook",
     }
+
+
+def test_generate_avatar_pose_pillarboxes_input_and_preserves_aspect_on_return() -> None:
+    """FIX 1: generate_avatar_pose uses _pillarbox_avatar (zero aspect stretch) and un-pads
+    before resizing back to the neutral frame dimensions.
+    """
+    from approach2_worker.perception import PerceptionSuite
+    from approach2_worker.track1_synth import Track1QwenEngine
+    from approach2_worker.vram_manager import VRAMResidencyManager
+
+    vram = VRAMResidencyManager()
+    engine = Track1QwenEngine(
+        vram,
+        PerceptionSuite(vram, synthetic_mode=True),
+        synthetic_mode=False,
+    )
+
+    # 9:16 portrait input (576x1024) on #EEF0F3 studio bg with a centered 200x200 red square
+    bg = (238, 240, 243)
+    src_h, src_w = 1024, 576
+    neutral = np.full((src_h, src_w, 3), bg, dtype=np.uint8)
+    neutral[412:612, 188:388] = (200, 40, 40)
+
+    captured: Dict[str, Any] = {}
+
+    def _fake_multiref(images, prompt, *, seed=42, width=768, height=1024):
+        captured["images"] = images
+        captured["prompt"] = prompt
+        captured["seed"] = seed
+        captured["size"] = (width, height)
+        # Identity echo of the 768x1024 pillarboxed canvas
+        return np.array(images[0], dtype=np.uint8)
+
+    engine._run_multiref_edit = _fake_multiref  # type: ignore[method-assign]
+
+    out = engine.generate_avatar_pose(neutral, POSE_CATALOG["three_quarter_turn"], seed=77)
+
+    assert captured["size"] == (768, 1024)
+    assert captured["seed"] == 77
+    assert "Picture 1" in captured["prompt"]
+    assert len(captured["images"]) == 1
+    in_arr = np.array(captured["images"][0], dtype=np.uint8)
+    assert in_arr.shape == (1024, 768, 3)
+
+    # Left/right pillarbox margins (pad_x = (768-576)//2 = 96) carry sampled studio bg
+    assert tuple(in_arr[500, 10].tolist()) == bg
+    assert tuple(in_arr[500, 757].tolist()) == bg
+
+    # Square inside pillarboxed canvas MUST keep 1:1 aspect ratio (200x200, zero stretch)
+    red_in = (in_arr[:, :, 0] > 180) & (in_arr[:, :, 1] < 80)
+    ys_in, xs_in = np.where(red_in)
+    assert (xs_in.max() - xs_in.min() + 1) == 200
+    assert (ys_in.max() - ys_in.min() + 1) == 200
+
+    # Output MUST match neutral frame dims AND preserve the 200x200 square un-squashed
+    assert out.shape == (src_h, src_w, 3)
+    red_out = (out[:, :, 0] > 180) & (out[:, :, 1] < 80)
+    ys_out, xs_out = np.where(red_out)
+    assert (xs_out.max() - xs_out.min() + 1) == 200
+    assert (ys_out.max() - ys_out.min() + 1) == 200
+
+    # Also verify non-canvas source resolution (e.g. 1080x1920) scales isotropically back
+    hi_h, hi_w = 1920, 1080
+    neutral_hi = np.full((hi_h, hi_w, 3), bg, dtype=np.uint8)
+    neutral_hi[760:1160, 340:740] = (40, 180, 60)  # 400x400 green square
+    out_hi = engine.generate_avatar_pose(neutral_hi, {}, seed=11)
+    assert "Picture 1" in captured["prompt"]  # fallback prompt also uses Picture 1
+    assert out_hi.shape == (hi_h, hi_w, 3)
+    green_out = (out_hi[:, :, 1] > 150) & (out_hi[:, :, 0] < 90)
+    ys_hi, xs_hi = np.where(green_out)
+    w_hi = int(xs_hi.max() - xs_hi.min() + 1)
+    h_hi = int(ys_hi.max() - ys_hi.min() + 1)
+    assert abs(w_hi - h_hi) <= 4  # preserves 1:1 aspect ratio after uniform down+up scale
+
+
+def test_pose_prompt_templates_align_with_qwen_picture1_convention() -> None:
+    """FIX 2: Non-neutral pose prompt templates follow the repo's Qwen-Image-Edit-2511
+    `Picture 1` VLM conditioning convention used by render_outfit & accessories.
+    """
+    for pose_id in P1_NON_NEUTRAL_POSE_IDS:
+        spec = POSE_CATALOG[pose_id]
+        assert "Picture 1" in spec.prompt_template
+        assert "verbatim" in spec.prompt_template.lower()
+
+
+def test_worker_avatar_pose_keeps_highest_arcface_attempt_and_seed(tmp_path: Path) -> None:
+    """FIX 3: When multiple avatar_pose attempts fail QA, keep the attempt with the HIGHEST
+    arcface (its RGB, QA metrics, and seed for the debug artifact filename).
+    """
+    import io
+    from PIL import Image
+
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="https://supa.example.com",
+        supabase_service_key="secret-key",
+        synthetic_mode=True,
+    )
+    uploaded: List[tuple[str, bytes]] = []
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.return_value = None
+
+    def _upload(local_path: Path, remote_path: str) -> str:
+        uploaded.append((remote_path, local_path.read_bytes()))
+        return f"https://cdn.example.com/{remote_path}"
+
+    fake_supa.upload_file.side_effect = _upload
+    worker = Approach2Worker(cfg, supa=fake_supa)
+
+    neutral_path = tmp_path / "neutral_best.png"
+    neutral_arr = np.full((128, 96, 3), (238, 240, 243), dtype=np.uint8)
+    Image.fromarray(neutral_arr).save(neutral_path)
+
+    base_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
+    def _vec(cos_val: float) -> np.ndarray:
+        return np.array([cos_val, float(np.sqrt(max(0.0, 1.0 - cos_val**2))), 0.0, 0.0], dtype=np.float32)
+
+    worker.perception.analyze_person = lambda rgb: _make_fake_perc(  # type: ignore[method-assign]
+        128, 96, body_height_px=100.0, face_vec=base_vec
+    )
+
+    # Case A: attempt 0 (seed=42, arcface=0.45) beats attempt 1 (seed=59, arcface=0.07)
+    def _gen_by_seed(rgb: np.ndarray, spec: Any, *, seed: int = 42) -> np.ndarray:
+        color = (10, 20, 30) if seed == 42 else (210, 220, 230)
+        return np.full_like(rgb, color, dtype=np.uint8)
+
+    worker.track1_qwen.generate_avatar_pose = _gen_by_seed  # type: ignore[method-assign]
+    scores_a = iter([0.45, 0.07])
+    worker.perception.compose_mode3a_studio_twin = lambda rgb: (  # type: ignore[method-assign]
+        rgb.copy(),
+        _make_fake_perc(128, 96, body_height_px=100.0, face_vec=_vec(next(scores_a))),
+    )
+
+    out_a = worker.process_job(
+        {
+            "id": "job_best_first",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_b_mode3a",
+                "subject_id": "subj_b",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "three_quarter_turn",
+                "seed": 42,
+            },
+        }
+    )
+    assert out_a["status"] == "failed"
+    assert out_a["stage"] == "failed_qa"
+    assert out_a["inter_pass_qa"]["seed"] == 42
+    assert out_a["inter_pass_qa"]["arcface_cosine"] == 0.45
+    assert out_a["inter_pass_qa"]["retried"] is True
+    assert "0.450" in out_a["error"]
+    assert uploaded[-1][0] == "jobs/job_best_first/avatar_pose_debug_seed42.png"
+    uploaded_img_a = np.array(Image.open(io.BytesIO(uploaded[-1][1])).convert("RGB"))
+    assert tuple(uploaded_img_a[0, 0].tolist()) == (10, 20, 30)
+
+    # Case B: attempt 1 (seed=59, arcface=0.51) beats attempt 0 (seed=42, arcface=0.08)
+    scores_b = iter([0.08, 0.51])
+    worker.perception.compose_mode3a_studio_twin = lambda rgb: (  # type: ignore[method-assign]
+        rgb.copy(),
+        _make_fake_perc(128, 96, body_height_px=100.0, face_vec=_vec(next(scores_b))),
+    )
+
+    out_b = worker.process_job(
+        {
+            "id": "job_best_second",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_b_mode3a",
+                "subject_id": "subj_b",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "three_quarter_turn",
+                "seed": 42,
+            },
+        }
+    )
+    assert out_b["status"] == "failed"
+    assert out_b["stage"] == "failed_qa"
+    assert out_b["inter_pass_qa"]["seed"] == 59
+    assert out_b["inter_pass_qa"]["arcface_cosine"] == 0.51
+    assert out_b["inter_pass_qa"]["retried"] is True
+    assert "0.510" in out_b["error"]
+    assert uploaded[-1][0] == "jobs/job_best_second/avatar_pose_debug_seed59.png"
+    uploaded_img_b = np.array(Image.open(io.BytesIO(uploaded[-1][1])).convert("RGB"))
+    assert tuple(uploaded_img_b[0, 0].tolist()) == (210, 220, 230)
 
