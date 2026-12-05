@@ -1692,3 +1692,384 @@ def test_generate_avatar_pose_direct_and_multiref_edit_steering_contract(monkeyp
     assert load_modes == ["int8", "nf4_safe_all"]
     assert engine2._loaded_quant_mode == "nf4_safe_all"
 
+
+# ---------------------------------------------------------------------------
+# 8. GPU routing for pose jobs (L40 48GB), no-L40 wait, & worker pose_requires_l40
+# ---------------------------------------------------------------------------
+
+
+def test_choose_gpu_for_pending_routes_pose_jobs_to_l40_and_preserves_4090_jobs() -> None:
+    from approach2_engine.autoscaler import (
+        GPU_4090,
+        GPU_L40,
+        choose_gpu_for_pending,
+    )
+
+    assert GPU_L40 == "NVIDIA L40"
+    assert GPU_4090 == "NVIDIA GeForce RTX 4090"
+
+    # Pose jobs MUST resolve to NVIDIA L40 (even when garment_pose_render uses engine='track2_vton')
+    assert choose_gpu_for_pending([{"job_type": "avatar_pose", "engine": "track1_qwen"}]) == GPU_L40
+    assert choose_gpu_for_pending([{"job_type": "avatar_pose"}]) == GPU_L40
+    assert (
+        choose_gpu_for_pending([{"job_type": "garment_pose_render", "engine": "track2_vton"}])
+        == GPU_L40
+    )
+    assert choose_gpu_for_pending([{"job_type": "garment_pose_render"}]) == GPU_L40
+    assert (
+        choose_gpu_for_pending(
+            [
+                {"job_type": "garment_digitize", "engine": "perception"},
+                {"job_type": "avatar_pose", "engine": "track1_qwen"},
+            ]
+        )
+        == GPU_L40
+    )
+
+    # Track-1 outfit_render still resolves to L40
+    assert choose_gpu_for_pending([{"job_type": "outfit_render", "engine": "track1_qwen"}]) == GPU_L40
+    assert choose_gpu_for_pending([{"job_type": "outfit_render", "engine": "auto"}]) == GPU_L40
+
+    # Avatar, perception, digitize, vlm_audit, and track2_* outfit_render stay on RTX 4090
+    assert choose_gpu_for_pending([{"job_type": "avatar", "engine": "perception"}]) == GPU_4090
+    assert choose_gpu_for_pending([{"job_type": "avatar", "engine": "track1_qwen"}]) == GPU_4090
+    assert choose_gpu_for_pending([{"job_type": "garment_digitize", "engine": "perception"}]) == GPU_4090
+    assert choose_gpu_for_pending([{"job_type": "measure", "engine": "perception"}]) == GPU_4090
+    assert choose_gpu_for_pending([{"job_type": "vlm_audit", "engine": "perception"}]) == GPU_4090
+    assert (
+        choose_gpu_for_pending([{"job_type": "outfit_render", "engine": "track2_vton"}])
+        == GPU_4090
+    )
+    assert (
+        choose_gpu_for_pending([{"job_type": "outfit_render", "engine": "track2_dag_fashn15"}])
+        == GPU_4090
+    )
+    assert choose_gpu_for_pending([]) == GPU_4090
+
+
+def test_autoscaler_waits_without_spawning_4090_when_l40_unavailable_for_pose_jobs(
+    monkeypatch,
+) -> None:
+    from approach2_engine.autoscaler import (
+        GPU_4090,
+        GPU_L40,
+        ManagedPod,
+        RunPodAutoscaler,
+    )
+
+    repo = Approach2Repository()
+    repo.use_supabase = True
+    pending_box: Dict[str, List[Dict[str, Any]]] = {
+        "jobs": [
+            {"id": "p1", "job_type": "avatar_pose", "engine": "track1_qwen"},
+            {"id": "p2", "job_type": "avatar_pose", "engine": "track1_qwen"},
+        ]
+    }
+    repo.list_pending_queued_jobs = MagicMock(side_effect=lambda: list(pending_box["jobs"]))  # type: ignore[method-assign]
+    repo.list_active_jobs = MagicMock(side_effect=lambda: list(pending_box["jobs"]))  # type: ignore[method-assign]
+
+    cfg = EngineConfig(
+        supabase_url="https://supa.test",
+        supabase_service_key="svc-key",
+        gemini_api_key="",
+        vlm_provider="none",
+        runpod_api_key="rp-test-key",
+        autoscaler_max_pods=2,
+    )
+    autoscaler = RunPodAutoscaler(cfg=cfg, store=repo)
+    autoscaler._bootstrap_b64 = "ZHVtbXk="
+
+    live_pods: List[Dict[str, Any]] = []
+    spawn_attempts: List[str] = []
+    l40_available = {"ok": False}
+
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
+
+    def _fake_spawn(_cfg, gpu_id: str, run_id: str, _b64: str) -> Dict[str, Any]:
+        spawn_attempts.append(gpu_id)
+        if gpu_id == GPU_L40 and not l40_available["ok"]:
+            raise RuntimeError("RunPod GraphQL error: no NVIDIA L40 supply")
+        pod = {
+            "id": f"pod-{len(spawn_attempts)}",
+            "name": f"a2-worker-as-{run_id}",
+            "costPerHr": 0.82 if gpu_id == GPU_L40 else 0.89,
+            "machine": {"gpuDisplayName": gpu_id},
+            "desiredStatus": "RUNNING",
+        }
+        live_pods.append(pod)
+        return pod
+
+    monkeypatch.setattr("approach2_engine.autoscaler._spawn_runpod_worker", _fake_spawn)
+
+    # Tick 1: L40 unavailable for avatar_pose -> MUST NOT fall back to 4090; stays queued
+    t0 = 20_000.0
+    s1 = autoscaler.reconcile_once_sync(now=t0)
+    assert s1["action"] == "waiting_l40"
+    assert s1["waiting_gpu"] == GPU_L40
+    assert s1["pods"] == 0
+    assert spawn_attempts == [GPU_L40]
+    assert GPU_4090 not in spawn_attempts
+    assert len(autoscaler._managed_pods) == 0
+
+    # Tick 2 (15s later): garment_pose_render also waits cleanly and retries L40 next tick
+    pending_box["jobs"] = [{"id": "gpr1", "job_type": "garment_pose_render", "engine": "track2_vton"}]
+    s2 = autoscaler.reconcile_once_sync(now=t0 + 15.0)
+    assert s2["action"] == "waiting_l40"
+    assert spawn_attempts == [GPU_L40, GPU_L40]
+    assert len(autoscaler._managed_pods) == 0
+
+    # Tick 3 (15s later): L40 becomes available -> spawns L40 immediately
+    l40_available["ok"] = True
+    s3 = autoscaler.reconcile_once_sync(now=t0 + 30.0)
+    assert s3["action"].startswith("spawned:")
+    assert s3["pods"] == 1
+    assert spawn_attempts == [GPU_L40, GPU_L40, GPU_L40]
+    spawned_mp = next(iter(autoscaler._managed_pods.values()))
+    assert spawned_mp.gpu_id == GPU_L40
+    assert spawned_mp.cost_per_hr == 0.82
+
+    # Tick 4: When a 4090 is ALREADY running and pose jobs arrive, L40 unavailability
+    # MUST NOT spawn a duplicate 4090
+    live_pods[:] = [
+        {
+            "id": "pod-4090",
+            "name": "a2-worker-as-4090",
+            "desiredStatus": "RUNNING",
+            "costPerHr": 0.89,
+            "machine": {"gpuDisplayName": GPU_4090},
+        }
+    ]
+    autoscaler._managed_pods = {
+        "pod-4090": ManagedPod(
+            pod_id="pod-4090",
+            name="a2-worker-as-4090",
+            gpu_id=GPU_4090,
+            spawned_at=t0,
+            cost_per_hr=0.89,
+        )
+    }
+    autoscaler._last_spawn_ts = t0
+    l40_available["ok"] = False
+    spawn_attempts.clear()
+    pending_box["jobs"] = [
+        {"id": "p3", "job_type": "avatar_pose", "engine": "track1_qwen"},
+        {"id": "d1", "job_type": "garment_digitize", "engine": "perception"},
+    ]
+    s4 = autoscaler.reconcile_once_sync(now=t0 + 60.0)
+    assert s4["action"] == "waiting_l40"
+    assert spawn_attempts == [GPU_L40]
+    assert set(autoscaler._managed_pods.keys()) == {"pod-4090"}
+
+    # Tick 5: Non-pose Track-1 outfit_render still falls back to 4090 when L40 unavailable
+    live_pods.clear()
+    autoscaler._managed_pods.clear()
+    autoscaler._last_spawn_ts = 0.0
+    spawn_attempts.clear()
+    pending_box["jobs"] = [{"id": "or1", "job_type": "outfit_render", "engine": "track1_qwen"}]
+    s5 = autoscaler.reconcile_once_sync(now=t0 + 90.0)
+    assert s5["action"].startswith("spawned:")
+    assert spawn_attempts == [GPU_L40, GPU_4090]
+
+
+def test_worker_pose_path_fails_fast_with_pose_requires_l40_below_int8(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """On the pose path (`avatar_pose` and `garment_pose_render`), Track-1 MUST fail fast
+    with `error == 'pose_requires_l40'` whenever quantization or CUDA OOM fallback would
+    land below the mosaic-free `int8` floor (e.g. `nf4` / `nf4_safe_all`), without wasting
+    seed retries or QA cycles.
+    """
+    import pytest
+    from PIL import Image
+    from approach2_worker import worker as worker_mod
+    from approach2_worker.perception import PerceptionSuite
+    from approach2_worker.track1_synth import (
+        POSE_REQUIRES_L40_ERROR,
+        PoseRequiresL40Error,
+        Track1QwenEngine,
+    )
+    from approach2_worker.vram_manager import VRAMResidencyManager
+
+    class _FakeScheduler:
+        def __init__(self, cfg: Dict[str, Any]) -> None:
+            self.config = dict(cfg)
+
+        @classmethod
+        def from_config(cls, cfg: Dict[str, Any]) -> "_FakeScheduler":
+            return cls(cfg)
+
+    fake_diffusers = types.ModuleType("diffusers")
+    fake_diffusers.FlowMatchEulerDiscreteScheduler = _FakeScheduler  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "diffusers", fake_diffusers)
+
+    class _FakeGen:
+        def manual_seed(self, _s: int) -> "_FakeGen":
+            return self
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(  # type: ignore[attr-defined]
+        is_available=lambda: False,
+        reset_peak_memory_stats=lambda: None,
+        max_memory_allocated=lambda: 0,
+        max_memory_reserved=lambda: 0,
+    )
+    fake_torch.Generator = lambda device="cpu": _FakeGen()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    # --- Part A: Direct generate_avatar_pose OOM & floor checks ---
+    vram = VRAMResidencyManager()
+    engine = Track1QwenEngine(
+        vram,
+        PerceptionSuite(vram, synthetic_mode=True),
+        synthetic_mode=False,
+    )
+    neutral = np.full((128, 96, 3), (238, 240, 243), dtype=np.uint8)
+    load_modes: List[str] = []
+    oom_load_modes: set[str] = {"int8"}
+    oom_forward = {"armed": False}
+
+    class _FakePipe:
+        def __init__(self) -> None:
+            self.scheduler = _FakeScheduler({"default": True})
+
+        def enable_lora(self) -> None:
+            pass
+
+        def __call__(self, **kwargs: Any) -> Any:
+            if oom_forward["armed"]:
+                raise RuntimeError("CUDA out of memory during transformer forward")
+            return types.SimpleNamespace(
+                images=[Image.new("RGB", (kwargs["width"], kwargs["height"]), (200, 200, 200))]
+            )
+
+    def _fake_load() -> _FakePipe:
+        qm = engine._resolve_quant_mode()
+        load_modes.append(qm)
+        if qm in oom_load_modes:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 5.29 GiB")
+        engine._loaded_quant_mode = qm
+        engine._default_scheduler_config = {"default": True}
+        engine.last_lora_note = "loaded:lightning8"
+        return _FakePipe()
+
+    engine._load_pipeline = _fake_load  # type: ignore[method-assign]
+
+    # A1: int8 load OOM -> MUST raise PoseRequiresL40Error and NEVER load nf4_safe_all
+    with pytest.raises(PoseRequiresL40Error) as exc_info:
+        engine.generate_avatar_pose(neutral, POSE_CATALOG["three_quarter_turn"], seed=42)
+    assert exc_info.value.error_code == POSE_REQUIRES_L40_ERROR == "pose_requires_l40"
+    assert load_modes == ["int8"]
+
+    # A2: int8 forward OOM -> MUST raise PoseRequiresL40Error and NEVER retry nf4_safe_all
+    load_modes.clear()
+    oom_load_modes.clear()
+    oom_forward["armed"] = True
+    vram.evict(engine.group_name)
+    with pytest.raises(PoseRequiresL40Error):
+        engine.generate_avatar_pose(neutral, POSE_CATALOG["three_quarter_turn"], seed=42)
+    assert load_modes == ["int8"]
+
+    # A3: bf16 load OOM -> steps down to int8 (still mosaic-free) and succeeds
+    load_modes.clear()
+    oom_forward["armed"] = False
+    oom_load_modes.update({"bf16"})
+    vram.evict(engine.group_name)
+    engine.debug_flags = {"quant_mode": "bf16"}
+    out_bf16_stepdown = engine.generate_avatar_pose(neutral, POSE_CATALOG["hand_on_hip"], seed=42)
+    assert out_bf16_stepdown.shape == neutral.shape
+    assert load_modes == ["bf16", "int8"]
+
+    # A4: Explicit quant_mode below int8 (`nf4_safe_all` / `nf4`) -> fails fast before loading
+    load_modes.clear()
+    vram.evict(engine.group_name)
+    engine.debug_flags = {"quant_mode": "nf4_safe_all"}
+    with pytest.raises(PoseRequiresL40Error):
+        engine.generate_avatar_pose(neutral, POSE_CATALOG["hand_on_hip"], seed=42)
+    assert load_modes == []
+
+    # --- Part B: Worker `avatar_pose` job fails fast with error='pose_requires_l40' ---
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="https://supa.example.com",
+        supabase_service_key="secret",
+        synthetic_mode=True,
+    )
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.return_value = None
+    worker = Approach2Worker(cfg, supa=fake_supa)
+    worker.track1_qwen.synthetic_mode = False
+
+    neutral_path = tmp_path / "neutral_l40_guard.png"
+    Image.fromarray(neutral).save(neutral_path)
+
+    worker.perception.analyze_person = lambda rgb: _make_fake_perc(128, 96)  # type: ignore[method-assign]
+    compose_spy = MagicMock()
+    worker.perception.compose_mode3a_studio_twin = compose_spy  # type: ignore[method-assign]
+
+    worker_load_modes: List[str] = []
+
+    def _worker_oom_load() -> Any:
+        qm = worker.track1_qwen._resolve_quant_mode()
+        worker_load_modes.append(qm)
+        raise RuntimeError("CUDA out of memory. Tried to allocate 5.29 GiB")
+
+    worker.track1_qwen._load_pipeline = _worker_oom_load  # type: ignore[method-assign]
+
+    out_pose = worker.process_job(
+        {
+            "id": "job_pose_4090_oom",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_l40_mode3a",
+                "subject_id": "subj_l40",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "three_quarter_turn",
+                "seed": 42,
+            },
+        }
+    )
+    assert out_pose["status"] == "failed"
+    assert out_pose["stage"] == "failed"
+    assert out_pose["error"] == "pose_requires_l40"
+    assert out_pose["render_uri"] is None
+    assert out_pose["result"]["error_code"] == "pose_requires_l40"
+    assert worker_load_modes == ["int8"]  # single attempt; no nf4_safe_all, no seed+17 retry
+    compose_spy.assert_not_called()
+    fake_supa.upload_file.assert_not_called()
+
+    # --- Part C: Worker `garment_pose_render` job fails fast with error='pose_requires_l40' ---
+    garment_path = tmp_path / "garment_l40_guard.png"
+    Image.fromarray(np.full((64, 64, 3), (40, 80, 120), dtype=np.uint8)).save(garment_path)
+
+    orig_dag_cls = worker_mod.Track2OcclusionDAG
+
+    class _OomPoseDAG(orig_dag_cls):
+        def render_outfit(self, *args, **kwargs):
+            raise PoseRequiresL40Error("QUANT_MODE=int8 OOM during load on 24GB 4090")
+
+    monkeypatch.setattr(worker_mod, "Track2OcclusionDAG", _OomPoseDAG)
+    out_gpr = worker.process_job(
+        {
+            "id": "job_gpr_4090_oom",
+            "job_type": "garment_pose_render",
+            "payload": {
+                "avatar_id": "av_subj_l40_mode3a",
+                "subject_id": "subj_l40",
+                "pose_id": "hand_on_hip",
+                "pose_avatar_uri": str(neutral_path),
+                "garment_id": "g_acc_1",
+                "slot": "accessories",
+                "z_index": 50,
+                "size": "M",
+                "image_uri": str(garment_path),
+                "garment_photo_type": "flat-lay",
+            },
+        }
+    )
+    assert out_gpr["status"] == "failed"
+    assert out_gpr["stage"] == "failed"
+    assert out_gpr["error"] == "pose_requires_l40"
+    assert out_gpr["render_uri"] is None
+    assert out_gpr["result"]["error_code"] == "pose_requires_l40"
+
+

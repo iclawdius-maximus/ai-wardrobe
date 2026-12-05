@@ -55,9 +55,34 @@ SENSITIVE_SKIP_MODULES: List[str] = ["img_in", "txt_in", "proj_out", "norm_out",
 # shift_terminal=None) to match the 8-step Lightning LoRA training schedule.
 POSE_TRACK1_DEFAULT_QUANT_MODE = "int8"
 POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER = True
+POSE_REQUIRES_L40_ERROR = "pose_requires_l40"
+POSE_MOSAIC_FREE_QUANT_MODES = frozenset({"bf16", "int8", "nf8"})
+
+
+class PoseRequiresL40Error(RuntimeError):
+    """Fail-fast error raised on the Track-1 pose path when quantization would drop
+    below the mosaic-free `int8` floor (e.g. CUDA OOM on a 24 GB RTX 4090 attempting
+    to fall back to `nf4`/`nf4_safe_all`).
+    """
+
+    error_code: str = POSE_REQUIRES_L40_ERROR
+
+    def __init__(self, detail: str = "") -> None:
+        msg = f"{POSE_REQUIRES_L40_ERROR}: {detail}" if detail else POSE_REQUIRES_L40_ERROR
+        super().__init__(msg)
+        self.detail = detail
+
+
+def _is_below_mosaic_free_floor(quant_mode: Optional[str]) -> bool:
+    """Return True when `quant_mode` is below the mosaic-free `int8` floor."""
+    qm = str(quant_mode or "").strip().lower()
+    return qm not in POSE_MOSAIC_FREE_QUANT_MODES
+
 
 # Ordered CUDA OOM fallback ladder when a higher-precision quant_mode exceeds device VRAM
 # (e.g. a 24 GB RTX 4090 claiming a job configured for 48 GB L40 `int8`).
+# NOTE: On the pose path (`pose_require_mosaic_free=True`), stepping below `int8`
+# (to `nf4`/`nf4_safe_all`) is refused and fails fast with `PoseRequiresL40Error`.
 _OOM_QUANT_FALLBACK: Dict[str, str] = {
     "bf16": "int8",
     "int8": "nf4_safe_all",
@@ -694,12 +719,13 @@ class _BaseTrack1Engine:
         pose_dbg = dict(prev_dbg)
         if not str(pose_dbg.get("quant_mode") or "").strip():
             env_prec = str(os.environ.get("APPROACH2_QWEN_PRECISION") or "").strip().lower()
-            if env_prec in ("nf4_safe", "nf4_safe_all", "nf8", "int8", "bf16"):
+            if env_prec in ("nf8", "int8", "bf16"):
                 pose_dbg["quant_mode"] = "int8" if env_prec == "nf8" else env_prec
             else:
                 pose_dbg["quant_mode"] = POSE_TRACK1_DEFAULT_QUANT_MODE
         if "lightning_scheduler" not in pose_dbg:
             pose_dbg["lightning_scheduler"] = POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER
+        pose_dbg["pose_require_mosaic_free"] = True
         self.debug_flags = pose_dbg
         try:
             out = self._run_multiref_edit(
@@ -1669,8 +1695,18 @@ class Track1QwenEngine(_BaseTrack1Engine):
 
         _dbg = getattr(self, "debug_flags", None) or {}
         _is_control = bool(_dbg.get("lora_off_40step"))
+        _pose_strict = bool(_dbg.get("pose_require_mosaic_free"))
 
         desired_qm = self._resolve_quant_mode()
+        if _pose_strict and _is_below_mosaic_free_floor(desired_qm):
+            print(
+                f"[track1A] FAIL-FAST {POSE_REQUIRES_L40_ERROR}: QUANT_MODE={desired_qm!r} "
+                "is below mosaic-free floor ('int8') on pose path"
+            )
+            raise PoseRequiresL40Error(
+                f"quant_mode={desired_qm!r} is below mosaic-free floor ('int8'); "
+                "pose jobs require 48GB NVIDIA L40"
+            )
         if getattr(self, "_loaded_quant_mode", None) not in (None, desired_qm):
             print(f"[track1A] quant_mode changed ({self._loaded_quant_mode} -> {desired_qm}); evicting cached pipe")
             self.vram.evict(self.group_name)
@@ -1687,6 +1723,32 @@ class Track1QwenEngine(_BaseTrack1Engine):
             self._loaded_pipe = None
             self._loaded_quant_mode = None
 
+        def _handle_oom_or_raise(exc: RuntimeError, phase: str, cur_qm: str) -> str:
+            if "out of memory" not in str(exc).lower():
+                raise exc
+            next_qm = _OOM_QUANT_FALLBACK.get(cur_qm)
+            peak_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
+            if _pose_strict and (not next_qm or _is_below_mosaic_free_floor(next_qm)):
+                print(
+                    f"[track1A] FAIL-FAST {POSE_REQUIRES_L40_ERROR}: QUANT_MODE={cur_qm} "
+                    f"OOM during {phase} (peak={peak_gb:.2f}GB): {exc}; "
+                    f"refusing fallback to {next_qm or 'none'} on pose path"
+                )
+                self.vram.evict(self.group_name)
+                raise PoseRequiresL40Error(
+                    f"QUANT_MODE={cur_qm} OOM during {phase} (peak={peak_gb:.2f}GB); "
+                    f"refusing mosaic-prone fallback '{next_qm or 'none'}' on pose path"
+                ) from exc
+            if next_qm:
+                print(
+                    f"[track1A] WARN QUANT_MODE={cur_qm} OOM during {phase} (peak={peak_gb:.2f}GB): {exc} "
+                    f"-> retrying with {next_qm}"
+                )
+                self.vram.evict(self.group_name)
+                self.debug_flags = dict(getattr(self, "debug_flags", None) or {}, quant_mode=next_qm)
+                return next_qm
+            raise exc
+
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
 
@@ -1695,18 +1757,7 @@ class Track1QwenEngine(_BaseTrack1Engine):
                 pipe = self.vram.acquire(self.group_name, self._load_pipeline, evict_fn=_evict_qwen)
                 break
             except RuntimeError as load_exc:
-                next_qm = _OOM_QUANT_FALLBACK.get(desired_qm)
-                if "out of memory" in str(load_exc).lower() and next_qm:
-                    peak_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
-                    print(
-                        f"[track1A] WARN QUANT_MODE={desired_qm} OOM during load (peak={peak_gb:.2f}GB): {load_exc} "
-                        f"-> retrying with {next_qm}"
-                    )
-                    self.vram.evict(self.group_name)
-                    self.debug_flags = dict(getattr(self, "debug_flags", None) or {}, quant_mode=next_qm)
-                    desired_qm = next_qm
-                else:
-                    raise
+                desired_qm = _handle_oom_or_raise(load_exc, "load", desired_qm)
         gen = torch.Generator(device="cuda" if torch.cuda.is_available() else "cpu").manual_seed(seed)
         # H3 (v24): payload-driven base-model control — no Lightning LoRA,
         # 40 steps, true guidance. QwenImageEditPlusPipeline silently disables
@@ -1841,17 +1892,8 @@ class Track1QwenEngine(_BaseTrack1Engine):
                 result = pipe(**call_kwargs)
             except RuntimeError as fwd_exc:
                 loaded_qm = str(getattr(self, "_loaded_quant_mode", None) or desired_qm)
-                next_qm = _OOM_QUANT_FALLBACK.get(loaded_qm)
-                if "out of memory" in str(fwd_exc).lower() and next_qm:
-                    peak_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
-                    print(
-                        f"[track1A] WARN QUANT_MODE={loaded_qm} OOM during forward (peak={peak_gb:.2f}GB): {fwd_exc} "
-                        f"-> retrying with {next_qm}"
-                    )
-                    self.vram.evict(self.group_name)
-                    self.debug_flags = dict(getattr(self, "debug_flags", None) or {}, quant_mode=next_qm)
-                    return self._run_multiref_edit(images, prompt, seed=seed, width=width, height=height)
-                raise
+                _handle_oom_or_raise(fwd_exc, "forward", loaded_qm)
+                return self._run_multiref_edit(images, prompt, seed=seed, width=width, height=height)
         else:
             print(f"[track1A] PIPE CALL: cfg={_cfg} steps={_steps} imgs={len(images)} res={width}x{height}")
             try:
@@ -1873,17 +1915,8 @@ class Track1QwenEngine(_BaseTrack1Engine):
                 )
             except RuntimeError as fwd_exc:
                 loaded_qm = str(getattr(self, "_loaded_quant_mode", None) or desired_qm)
-                next_qm = _OOM_QUANT_FALLBACK.get(loaded_qm)
-                if "out of memory" in str(fwd_exc).lower() and next_qm:
-                    peak_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
-                    print(
-                        f"[track1A] WARN QUANT_MODE={loaded_qm} OOM during forward (peak={peak_gb:.2f}GB): {fwd_exc} "
-                        f"-> retrying with {next_qm}"
-                    )
-                    self.vram.evict(self.group_name)
-                    self.debug_flags = dict(getattr(self, "debug_flags", None) or {}, quant_mode=next_qm)
-                    return self._run_multiref_edit(images, prompt, seed=seed, width=width, height=height)
-                raise
+                _handle_oom_or_raise(fwd_exc, "forward", loaded_qm)
+                return self._run_multiref_edit(images, prompt, seed=seed, width=width, height=height)
         out = np.array(result.images[0].convert("RGB"), dtype=np.uint8)
         import hashlib as _hashlib
         peak_alloc_gb = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0

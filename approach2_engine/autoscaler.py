@@ -3,8 +3,13 @@
 Polls `approach2_jobs` every 15s (or immediately when nudged by a new job POST).
 - Spawns a RunPod SECURE pod when `status='pending' AND stage='queued'` jobs exist
   and no compatible worker pod is running:
-    * `NVIDIA L40` (48GB, ~$0.82/hr) for `outfit_render` (INT8 proven)
-    * `NVIDIA GeForce RTX 4090` (24GB) for `avatar`, `garment_digitize`, `measure`, or `track2_*`
+    * `NVIDIA L40` (48GB, $0.82/hr) for Track-1 INT8 `outfit_render` and garment pose jobs
+      (`avatar_pose`, `garment_pose_render`) — cheaper than 4090 ($0.82/hr < $0.89/hr)
+      AND mosaic-free (48GB fits INT8 + BF16 skip-modules without OOM fallback).
+      If L40 is unavailable, pose jobs stay queued and retry on the next tick rather
+      than burning a 4090 on guaranteed-mosaic renders.
+    * `NVIDIA GeForce RTX 4090` (24GB, $0.89/hr) for `avatar`, `garment_digitize`,
+      `measure`, `vlm_audit`, or `track2_*`
 - Caps concurrent managed pods at `max_pods` (default 2).
 - Adopts orphan `a2-worker-as-*` pods on startup so engine restarts never strand billing pods.
 - Terminates managed pods once all jobs complete and global queue stays empty >= 3 min (180s).
@@ -34,6 +39,8 @@ DEFAULT_IMAGE = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
 MANAGED_POD_PREFIX = "a2-worker-as-"
 GPU_L40 = "NVIDIA L40"
 GPU_4090 = "NVIDIA GeForce RTX 4090"
+# Pose jobs require 48GB L40 for mosaic-free INT8 w/ BF16 skip-modules ($0.82/hr < 4090 $0.89/hr).
+POSE_L40_JOB_TYPES = frozenset({"avatar_pose", "garment_pose_render"})
 
 # Verified diffusers 0.43 + transformers 5.x + hub 1.x worker env spec (v34b)
 WORKER_STACK_ENV: Dict[str, str] = {
@@ -178,10 +185,16 @@ def _terminate_runpod_worker(api_key: str, pod_id: str) -> None:
 
 
 def choose_gpu_for_pending(pending_jobs: List[Dict[str, Any]]) -> str:
-    """Pick L40 (48GB, $0.82/hr) for Track 1 INT8 outfit renders; RTX 4090 for perception/garment/track2."""
+    """Pick L40 (48GB, $0.82/hr) for Track 1 INT8 outfit renders and pose jobs
+    (`avatar_pose`, `garment_pose_render`); RTX 4090 (24GB, $0.89/hr) for
+    avatar/perception/digitize/track2. L40 ($0.82/hr) is cheaper than 4090 ($0.89/hr)
+    while keeping pose twins mosaic-free in INT8.
+    """
     for j in pending_jobs:
         jt = str(j.get("job_type") or "")
         eng = str(j.get("engine") or "")
+        if jt in POSE_L40_JOB_TYPES:
+            return GPU_L40
         if jt == "outfit_render" and not eng.startswith("track2_"):
             return GPU_L40
     return GPU_4090
@@ -487,13 +500,19 @@ class RunPodAutoscaler:
             if pending:
                 self._queue_empty_since = None
                 desired_gpu = choose_gpu_for_pending(pending)
+                has_pose_jobs = any(
+                    str(j.get("job_type") or "") in POSE_L40_JOB_TYPES for j in pending
+                )
+                has_non_pose_jobs = any(
+                    str(j.get("job_type") or "") not in POSE_L40_JOB_TYPES for j in pending
+                )
                 has_l40 = any("L40" in mp.gpu_id for mp in self._managed_pods.values())
                 need_spawn = False
                 if len(self._managed_pods) == 0:
                     need_spawn = True
                 elif len(self._managed_pods) < self.cfg.autoscaler_max_pods:
-                    # Spawn a 2nd pod only if L40 is needed for outfit_render while only 4090 is running,
-                    # or if backlog >= 3 and last spawn was >= 90s ago
+                    # Spawn a 2nd pod only if L40 is needed for outfit_render / pose jobs
+                    # while only 4090 is running, or if backlog >= 3 and last spawn was >= 90s ago
                     if desired_gpu == GPU_L40 and not has_l40 and (ts - self._last_spawn_ts) >= 30:
                         need_spawn = True
                     elif len(pending) >= 3 and (ts - self._last_spawn_ts) >= 90:
@@ -503,11 +522,30 @@ class RunPodAutoscaler:
                     run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
                     b64 = self._get_bootstrap_b64()
                     fallback_gpu = GPU_4090 if desired_gpu == GPU_L40 else GPU_L40
+                    # Pose jobs (`avatar_pose`, `garment_pose_render`) require 48GB L40 for
+                    # mosaic-free INT8 ($0.82/hr < 4090 $0.89/hr). When L40 is unavailable
+                    # and only pose jobs are waiting (or a non-L40 pod is already running),
+                    # do NOT burn a 4090 — leave pose jobs queued and retry on the next tick.
+                    skip_4090_fallback = (
+                        desired_gpu == GPU_L40
+                        and has_pose_jobs
+                        and (not has_non_pose_jobs or len(self._managed_pods) > 0)
+                    )
                     spawned_pod: Optional[Dict[str, Any]] = None
                     used_gpu = desired_gpu
                     try:
                         spawned_pod = _spawn_runpod_worker(self.cfg, desired_gpu, run_id, b64)
                     except Exception as exc:
+                        if skip_4090_fallback:
+                            self._last_error = f"L40 unavailable for pose jobs: {exc}"
+                            self._log(
+                                f"WARN spawn on {desired_gpu} failed ({exc}); "
+                                f"skipping {fallback_gpu} fallback for pose jobs — leaving queued to retry next tick "
+                                f"(pending_jobs={len(pending)} types={[j.get('job_type') for j in pending[:5]]})"
+                            )
+                            summary["action"] = "waiting_l40"
+                            summary["waiting_gpu"] = GPU_L40
+                            return summary
                         self._log(f"WARN spawn on {desired_gpu} failed ({exc}); retrying on {fallback_gpu}")
                         used_gpu = fallback_gpu
                         spawned_pod = _spawn_runpod_worker(self.cfg, fallback_gpu, run_id, b64)
@@ -528,6 +566,14 @@ class RunPodAutoscaler:
                         )
                         summary["action"] = f"spawned:{pid}"
                         summary["pods"] = len(self._managed_pods)
+                    elif skip_4090_fallback:
+                        self._log(
+                            f"WARN spawn on {desired_gpu} returned no pod; "
+                            f"leaving pose jobs queued to retry next tick "
+                            f"(pending_jobs={len(pending)} types={[j.get('job_type') for j in pending[:5]]})"
+                        )
+                        summary["action"] = "waiting_l40"
+                        summary["waiting_gpu"] = GPU_L40
                 return summary
 
             # 4. Scale TO ZERO when global queue (pending + running) is empty >= idle_terminate_sec

@@ -71,8 +71,10 @@ from .poses import (
 )
 from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
 from .track1_synth import (
+    POSE_REQUIRES_L40_ERROR,
     POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER,
     POSE_TRACK1_DEFAULT_QUANT_MODE,
+    PoseRequiresL40Error,
     Track1Flux2KleinEngine,
     Track1QwenEngine,
 )
@@ -234,7 +236,17 @@ def format_job_exception_patch(
     *,
     workspace_root: str = "/workspace",
 ) -> Dict[str, Any]:
-    """Build the Supabase job failure patch; enrich disk quota errors with du diagnostics."""
+    """Build the Supabase job failure patch; enrich disk quota & L40-floor errors."""
+    if isinstance(job_exc, PoseRequiresL40Error):
+        return {
+            "status": "failed",
+            "stage": "failed",
+            "error": POSE_REQUIRES_L40_ERROR,
+            "result": {
+                "error_code": POSE_REQUIRES_L40_ERROR,
+                "progress_message": str(job_exc),
+            },
+        }
     base_err = f"{type(job_exc).__name__}: {job_exc}"
     if is_disk_quota_error(job_exc):
         du_snap = capture_workspace_du_snapshot(workspace_root)
@@ -549,6 +561,7 @@ class Approach2Worker:
                 _dbg_flags["quant_mode"] = _prec
             if "lightning_scheduler" not in payload:
                 _dbg_flags["lightning_scheduler"] = POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER
+            _dbg_flags["pose_require_mosaic_free"] = True
 
         for _eng in (getattr(self, "track1_qwen", None), getattr(self, "track1_flux2", None)):
             if _eng is not None:
@@ -905,9 +918,36 @@ class Approach2Worker:
                         f"Retrying avatar_pose job={job_id} pose={pose_id} "
                         f"with seed={attempt_seed} (prev fail: {last_fail_reason})"
                     )
-                raw_posed = self.track1_qwen.generate_avatar_pose(
-                    neutral_rgb, pose_spec, seed=attempt_seed
-                )
+                try:
+                    raw_posed = self.track1_qwen.generate_avatar_pose(
+                        neutral_rgb, pose_spec, seed=attempt_seed
+                    )
+                except PoseRequiresL40Error as l40_exc:
+                    log(
+                        f"FAIL-FAST job={job_id} type=avatar_pose pose={pose_id}: {l40_exc}"
+                    )
+                    return {
+                        "status": "failed",
+                        "stage": "failed",
+                        "engine": "track1_qwen",
+                        "render_uri": None,
+                        "inter_pass_qa": {
+                            "asset_kind": "avatar_pose",
+                            "avatar_id": avatar_id,
+                            "pose_id": pose_id,
+                            "passed": False,
+                            "error_code": POSE_REQUIRES_L40_ERROR,
+                        },
+                        "result": {
+                            "avatar_id": avatar_id,
+                            "subject_id": subject_id,
+                            "pose_id": pose_id,
+                            "error_code": POSE_REQUIRES_L40_ERROR,
+                            "progress_message": str(l40_exc),
+                            "vram": self.vram.telemetry(),
+                        },
+                        "error": POSE_REQUIRES_L40_ERROR,
+                    }
                 matted_rgb, cand_perc = self.perception.compose_mode3a_studio_twin(raw_posed)
                 norm_delta = abs(cand_perc.body_height_px - baseline_perc.body_height_px) / max(
                     baseline_perc.body_height_px, 1.0
@@ -1227,22 +1267,49 @@ class Approach2Worker:
                     return None
                 return self.supa.get_render_cache(lkey, engine=cache_eng)
 
-            dag_res = dag.render_outfit(
-                avatar_rgb=pose_avatar_rgb,
-                garment_images_by_id={garment_id: g_rgb},
-                garment_source_images_by_id=garment_source_images,
-                raw_layers=single_layer,
-                raw_styling={"tuck_mode": "untucked", "outerwear_closure": "open", "sleeve_style": "full"},
-                px_per_cm=px_per_cm,
-                seed=seed,
-                aspect_fix=bool(payload.get("aspect_fix", True)),
-                allow_track1_escalation=False,
-                avatar_id=avatar_id,
-                cache_engine=LAYER_ASSET_ENGINE,
-                layer_asset_lookup=_pose_layer_lookup,
-                layer_asset_store=_pose_layer_store,
-                pose_id=pose_id,
-            )
+            try:
+                dag_res = dag.render_outfit(
+                    avatar_rgb=pose_avatar_rgb,
+                    garment_images_by_id={garment_id: g_rgb},
+                    garment_source_images_by_id=garment_source_images,
+                    raw_layers=single_layer,
+                    raw_styling={"tuck_mode": "untucked", "outerwear_closure": "open", "sleeve_style": "full"},
+                    px_per_cm=px_per_cm,
+                    seed=seed,
+                    aspect_fix=bool(payload.get("aspect_fix", True)),
+                    allow_track1_escalation=False,
+                    avatar_id=avatar_id,
+                    cache_engine=LAYER_ASSET_ENGINE,
+                    layer_asset_lookup=_pose_layer_lookup,
+                    layer_asset_store=_pose_layer_store,
+                    pose_id=pose_id,
+                )
+            except PoseRequiresL40Error as l40_exc:
+                log(
+                    f"FAIL-FAST job={job_id} type=garment_pose_render pose={pose_id} "
+                    f"garment={garment_id}: {l40_exc}"
+                )
+                return {
+                    "status": "failed",
+                    "stage": "failed",
+                    "engine": LAYER_ASSET_ENGINE,
+                    "render_uri": None,
+                    "inter_pass_qa": {
+                        "pose_id": pose_id,
+                        "passed": False,
+                        "error_code": POSE_REQUIRES_L40_ERROR,
+                    },
+                    "result": {
+                        "avatar_id": avatar_id,
+                        "subject_id": subject_id,
+                        "garment_id": garment_id,
+                        "pose_id": pose_id,
+                        "error_code": POSE_REQUIRES_L40_ERROR,
+                        "progress_message": str(l40_exc),
+                        "vram": self.vram.telemetry(),
+                    },
+                    "error": POSE_REQUIRES_L40_ERROR,
+                }
 
             qa_status, qa_error = evaluate_qa_job_outcome(dag_res.inter_pass_qa)
             if qa_status == "failed":
