@@ -338,3 +338,34 @@ Baseline GPU rate: RunPod Secure Cloud **RTX 4090 (24 GB)** at **~$0.59/hr** (`$
 | **P6 — Phase C Shop Item Integration** | `approach2_catalog_items` offline ingestion (shared BiRefNet + LAB + VLM + SigLIP pipeline); wardrobe-gap & pair-with scorer; transient shop-item try-on inside Mirror. | Gate: curated partner feed (≥500 SKUs) with clean product imagery; user can tap "Try on with my closet" and render on their real twin. |
 
 All phases are **strictly additive**: existing `approach2_outfits`, `approach2_render_cache` keys, `SavedOutfit` records, and S1–S5 onboarding flows continue working unchanged.
+
+---
+
+## Addendum A — Proactive garment-pose fan-out + Garment Queue (J, 2026-12-05)
+
+**Decision (supersedes "on-demand only" for P1):** garments are digitized on the neutral pose as today
+(zero UX change, zero regression), then the cloud **silently fans out** a background render of that
+garment on every active non-neutral pose. Results are cached per (garment, pose) so Mirror toggles are
+instant. Progress surfaces in a new **Garment Queue** screen.
+
+### A.1 Fan-out pipeline
+
+- Trigger: `garment_digitize` job success (per garment). The engine enqueues, per active non-neutral pose:
+  1. `avatar_pose` — pose the subject's twin (dedup per (avatar_id, pose_id); skip if cached)
+  2. `garment_pose_render` — FASHN pass of the garment on the posed twin, writes a pose-scoped RGBA layer asset
+- Ordering: an avatar_pose job must complete before garment_pose_render jobs for that pose. Engine emits garment_pose_render jobs only after the pose asset exists (or chains them).
+- Concurrency cap: max 2 fan-out (non-interactive) jobs per user in flight; remaining jobs stay queued and process as slots free. One 4090 session absorbs the whole burst of a typical closet import.
+- Cost model (P1, 2 active poses): ~62s FASHN pass × 2 ≈ $0.24/garment; avatar pose twin amortized ~$0.012/pose over N garments; no interactive latency added anywhere.
+- Fallback: Mirror renders on the neutral pose whenever a pose asset is absent — the queue is visibility, never a blocker.
+
+### A.2 Garment Queue screen + User Settings
+
+- **Garment Queue** screen: reads `approach2_jobs` (all job types: avatar, garment_digitize, avatar_pose, garment_pose_render, outfit_render) for the user's subject; shows per-job friendly title, status chip (pending/running/complete/failed), stage detail, relative time; auto-refresh ~5s while visible; failed rows expandable to error detail. Entry point: **User Settings** (and a small inline activity indicator on the Closet header when jobs are in flight, optional, if it fits the design language).
+- **User Settings** screen (new): entry point = gear/skills icon button on the main navigation header (all post-grad screens). Contains: **Avatar Upload** button (launches the existing `retake_body` graduated re-capture flow), **Garment Queue** row, and placeholder rows for future settings (style preferences, appearance).
+- Cache keys: pose-scoped layer assets keyed `avatar_hash:garment_id:pose_id:z_index` — neutral pose keys unchanged (zero invalidation, see §pose caching).
+- Data: no new tables; `approach2_jobs` gains job_type enum values `avatar_pose`, `garment_pose_render`, with `payload.pose_id`.
+
+### A.3 Phasing impact
+
+- P1 (poses) now = pose catalog + `avatar_pose` + fan-out worker job + Garment Queue + User Settings screen + neutral-fallback Mirror pose pill.
+- On-demand regeneration/removal (removing a pose, re-pose after body re-scan) remains as P2 semantics on top of the same job types.
