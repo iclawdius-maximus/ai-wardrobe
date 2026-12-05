@@ -18,6 +18,7 @@ import {
   ICON_HANGER_MUTED,
   ICON_MIRROR_ACTIVE,
   ICON_MIRROR_MUTED,
+  ICON_SETTINGS_INK,
 } from '../components/StudioIcons';
 import { useWardrobe } from '../state/wardrobeStore';
 import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
@@ -82,6 +83,7 @@ export function ClosetStage() {
     returnToCloset,
     startAddAnotherGarment,
     retakeBody,
+    openSettings,
   } = useWardrobe();
 
   const [activeTab, setActiveTab] = useState<ClosetTab>(() =>
@@ -358,19 +360,35 @@ export function ClosetStage() {
                   <Text style={styles.headerGhostText}>Cancel</Text>
                 </TouchableOpacity>
               ) : (
-                <TouchableOpacity
-                  testID="closet-body-btn"
-                  style={styles.headerGhost}
-                  onPress={retakeBody}
-                  accessibilityRole="button"
-                >
-                  <Image
-                    source={{ uri: ICON_BODY_INK }}
-                    style={styles.headerIcon}
-                    contentFit="contain"
-                  />
-                  <Text style={styles.headerGhostText}>Body</Text>
-                </TouchableOpacity>
+                <>
+                  <TouchableOpacity
+                    testID="closet-body-btn"
+                    style={styles.headerGhost}
+                    onPress={retakeBody}
+                    accessibilityRole="button"
+                  >
+                    <Image
+                      source={{ uri: ICON_BODY_INK }}
+                      style={styles.headerIcon}
+                      contentFit="contain"
+                    />
+                    <Text style={styles.headerGhostText}>Body</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID="header-settings-btn"
+                    style={styles.headerIconBtn}
+                    onPress={() => openSettings?.()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Settings"
+                    hitSlop={{ top: 6, right: 6, bottom: 6, left: 6 }}
+                  >
+                    <Image
+                      source={{ uri: ICON_SETTINGS_INK }}
+                      style={styles.headerSettingsIcon}
+                      contentFit="contain"
+                    />
+                  </TouchableOpacity>
+                </>
               )}
             </View>
           </View>
@@ -691,6 +709,20 @@ const styles = StyleSheet.create({
   headerIcon: {
     width: 14,
     height: 14,
+  },
+  headerIconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    backgroundColor: STUDIO.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerSettingsIcon: {
+    width: 17,
+    height: 17,
   },
   headerGhostText: {
     fontSize: 13.5,

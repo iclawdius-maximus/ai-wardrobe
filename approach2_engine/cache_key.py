@@ -10,6 +10,7 @@ import hashlib
 import json
 from typing import Any, Dict, Iterable, List, Optional
 
+from approach2_worker.poses import NEUTRAL_POSE_ID, is_neutral_pose, normalize_pose_id
 from approach2_worker.zindex_compiler import compile_outfit_plan
 
 
@@ -18,16 +19,34 @@ def compute_avatar_hash(avatar_id: str) -> str:
     return hashlib.sha256(str(avatar_id).encode("utf-8")).hexdigest()[:16]
 
 
+def compute_avatar_pose_cache_key(avatar_id: str, pose_id: str) -> str:
+    """Compute deterministic cache key for a posed avatar twin."""
+    avatar_hash = compute_avatar_hash(avatar_id)
+    clean_pose = normalize_pose_id(pose_id)
+    digest = hashlib.sha256(f"{avatar_hash}:{clean_pose}".encode("utf-8")).hexdigest()
+    return f"{digest}-avatar-pose"
+
+
 def compute_layer_asset_cache_key(
     avatar_id: str,
     garment_id: str,
     z_index: int,
+    pose_id: str = NEUTRAL_POSE_ID,
 ) -> str:
-    """Compute deterministic per-garment plain layer asset cache key (matches worker)."""
+    """Compute deterministic per-garment plain layer asset cache key (matches worker).
+
+    Neutral pose (`neutral_standing`) MUST remain byte-identical to pre-pose formula:
+        sha256(avatar_hash:garment_id:z_index) + '-layer'
+    Non-neutral poses use Addendum A pose-scoped formula:
+        sha256(avatar_hash:garment_id:pose_id:z_index) + '-layer'
+    """
     avatar_hash = compute_avatar_hash(avatar_id)
-    digest = hashlib.sha256(
-        f"{avatar_hash}:{str(garment_id)}:{int(z_index)}".encode("utf-8")
-    ).hexdigest()
+    if is_neutral_pose(pose_id):
+        raw = f"{avatar_hash}:{str(garment_id)}:{int(z_index)}"
+    else:
+        clean_pose = normalize_pose_id(pose_id)
+        raw = f"{avatar_hash}:{str(garment_id)}:{clean_pose}:{int(z_index)}"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     return f"{digest}-layer"
 
 
@@ -50,17 +69,23 @@ def compute_layer_context_cache_key(
     garment_id: str,
     z_index: int,
     context_garment_ids: Optional[Iterable[str]] = None,
+    pose_id: str = NEUTRAL_POSE_ID,
 ) -> str:
     """Compute deterministic context-pair draped layer asset cache key (matches worker).
 
-    Formula:
+    Neutral formula (unchanged):
         sha256(avatar_hash + ':' + garment_id + ':' + z_index + ':' + context_hash) + '-layer'
+    Non-neutral pose formula:
+        sha256(avatar_hash + ':' + garment_id + ':' + pose_id + ':' + z_index + ':' + context_hash) + '-layer'
     """
     av_hash = str(avatar_hash or "").strip()
     ctx_hash = compute_context_hash(context_garment_ids)
-    digest = hashlib.sha256(
-        f"{av_hash}:{str(garment_id)}:{int(z_index)}:{ctx_hash}".encode("utf-8")
-    ).hexdigest()
+    if is_neutral_pose(pose_id):
+        raw = f"{av_hash}:{str(garment_id)}:{int(z_index)}:{ctx_hash}"
+    else:
+        clean_pose = normalize_pose_id(pose_id)
+        raw = f"{av_hash}:{str(garment_id)}:{clean_pose}:{int(z_index)}:{ctx_hash}"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     return f"{digest}-layer"
 
 
@@ -69,8 +94,13 @@ def compute_outfit_cache_key(
     layers: List[Dict[str, Any]],
     styling: Dict[str, Any],
     engine_version: str = "a2-v2.0",
+    pose_id: str = NEUTRAL_POSE_ID,
 ) -> str:
-    """Compute a deterministic SHA-256 hex cache key invariant to input layer ordering."""
+    """Compute a deterministic SHA-256 hex cache key invariant to input layer ordering.
+
+    When `pose_id == 'neutral_standing'`, `pose_id` is omitted from the hashed dict
+    so 100% of existing neutral cached renders remain cache hits (zero invalidation).
+    """
     canonical_layers = sorted(
         [
             {
@@ -90,12 +120,14 @@ def compute_outfit_cache_key(
         ),
         "sleeve_style": str(styling.get("sleeve_style") or styling.get("sleeveStyle") or "full"),
     }
-    payload = {
+    payload: Dict[str, Any] = {
         "avatar_hash": compute_avatar_hash(avatar_id),
         "layers": canonical_layers,
         "styling": canonical_styling,
         "engine_version": engine_version,
     }
+    if not is_neutral_pose(pose_id):
+        payload["pose_id"] = normalize_pose_id(pose_id)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 

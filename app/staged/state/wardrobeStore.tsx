@@ -41,8 +41,15 @@ export interface WardrobeContextValue {
   activeLayerIds: string[];
   savedOutfits: SavedOutfit[];
   graduated: boolean;
-  /** Active view when graduated: 'closet' (S6 tabs), 'reveal' (S5 compose), 'add_garment' (S3->S4->S5 loop), 'mirror' (Mirror tab), or 'retake_body' (S1->S2 body update). */
-  postGradView: 'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body';
+  /** Active view when graduated: 'closet' (S6 tabs), 'reveal' (S5 compose), 'add_garment' (S3->S4->S5 loop), 'mirror' (Mirror tab), 'retake_body' (S1->S2 body update), 'settings' (User Settings), or 'garment_queue' (Garment Queue). */
+  postGradView:
+    | 'closet'
+    | 'reveal'
+    | 'add_garment'
+    | 'mirror'
+    | 'retake_body'
+    | 'settings'
+    | 'garment_queue';
   /** Current stage index (0..4) while in the onboarding slider. */
   stageIndex: OnboardingStageIndex;
   /** Highest unlocked stage index (0..4) for swipe gating. */
@@ -67,6 +74,8 @@ export interface WardrobeContextValue {
   openMirror: () => void;
   returnToCloset: () => void;
   retakeBody: () => void;
+  openSettings?: () => void;
+  openGarmentQueue?: () => void;
 }
 
 const WardrobeContext = createContext<WardrobeContextValue | undefined>(undefined);
@@ -79,7 +88,9 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
   const [activeLayerIds, setActiveLayerIds] = useState<string[]>([]);
   const [savedOutfits, setSavedOutfits] = useState<SavedOutfit[]>([]);
   const [graduated, setGraduated] = useState(false);
-  const [postGradView, setPostGradView] = useState<'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body'>('closet');
+  const [postGradView, setPostGradView] = useState<
+    'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body' | 'settings' | 'garment_queue'
+  >('closet');
 
   const [stageIndex, setStageIndexState] = useState<OnboardingStageIndex>(0);
   const [bodyDraft, setBodyDraft] = useState<BodyCaptureDraft | null>(null);
@@ -278,6 +289,16 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     }
   }, [graduated]);
 
+  const openSettings = useCallback(() => {
+    setGraduated(true);
+    setPostGradView('settings');
+  }, []);
+
+  const openGarmentQueue = useCallback(() => {
+    setGraduated(true);
+    setPostGradView('garment_queue');
+  }, []);
+
   const value = useMemo<WardrobeContextValue>(
     () => ({
       hydrated,
@@ -310,6 +331,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       openMirror,
       returnToCloset,
       retakeBody,
+      openSettings,
+      openGarmentQueue,
     }),
     [
       hydrated,
@@ -340,6 +363,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       openMirror,
       returnToCloset,
       retakeBody,
+      openSettings,
+      openGarmentQueue,
     ],
   );
 

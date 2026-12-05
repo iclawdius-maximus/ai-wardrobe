@@ -11,17 +11,23 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import type { AvatarLayerAsset } from '../../../lib/approach2/types';
+import { ICON_SETTINGS_INK } from '../components/StudioIcons';
 import { TelemetryChip } from '../components/TelemetryChip';
 import {
   fetchAvatarLayerAssets,
+  fetchAvatarPoses,
   runOutfitRenderStage,
 } from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
 import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
 import {
+  NEUTRAL_POSE_ID,
+  P1_POSE_CATALOG,
   SLOT_Z_INDEX,
+  type AvatarPoseSummary,
   type AvatarProfile,
   type DigitizedGarment,
+  type PoseId,
   type UiGarmentSlot,
 } from '../types';
 
@@ -598,9 +604,16 @@ export function MirrorStage() {
     toggleActiveLayer,
     setActiveRender,
     openComposeReveal,
+    openSettings,
   } = useWardrobe();
 
   const [layerVariantsByGarmentId, setLayerVariantsByGarmentId] = useState<LayerVariantsMap>({});
+  const [selectedPoseId, setSelectedPoseId] = useState<PoseId>(NEUTRAL_POSE_ID);
+  const [poseMenuOpen, setPoseMenuOpen] = useState(false);
+  const [poseLayerVariantsByPose, setPoseLayerVariantsByPose] = useState<
+    Record<string, LayerVariantsMap>
+  >({});
+  const [avatarPosesById, setAvatarPosesById] = useState<Record<string, AvatarPoseSummary>>({});
   const [settlingCount, setSettlingCount] = useState(0);
   const [comboRenderUri, setComboRenderUri] = useState<string | null>(null);
   const [renderInProgress, setRenderInProgress] = useState(false);
@@ -619,6 +632,10 @@ export function MirrorStage() {
   const avatarId = avatar?.avatarId ?? null;
   useEffect(() => {
     setLayerVariantsByGarmentId({});
+    setPoseLayerVariantsByPose({});
+    setAvatarPosesById({});
+    setSelectedPoseId(NEUTRAL_POSE_ID);
+    setPoseMenuOpen(false);
     if (!avatarId) {
       return;
     }
@@ -640,6 +657,50 @@ export function MirrorStage() {
       ctrl.abort();
     };
   }, [avatarId]);
+
+  // Lazily fetch pose twin metadata & pose-scoped RGBA layers when the user opens
+  // the pose picker or selects a non-neutral pose (never adds latency to neutral boot).
+  useEffect(() => {
+    if (!avatarId) return;
+    if (selectedPoseId === NEUTRAL_POSE_ID && !poseMenuOpen) return;
+
+    let cancelled = false;
+    const ctrl = new AbortController();
+
+    if (typeof fetchAvatarPoses === 'function') {
+      fetchAvatarPoses(avatarId, ctrl.signal)
+        .then((poses) => {
+          if (cancelled || !Array.isArray(poses)) return;
+          const map: Record<string, AvatarPoseSummary> = {};
+          for (const p of poses) {
+            if (p?.poseId) map[p.poseId] = p;
+          }
+          setAvatarPosesById(map);
+        })
+        .catch(() => {
+          // Graceful neutral fallback
+        });
+    }
+
+    if (selectedPoseId !== NEUTRAL_POSE_ID && typeof fetchAvatarLayerAssets === 'function') {
+      fetchAvatarLayerAssets(avatarId, ctrl.signal, selectedPoseId)
+        .then((assets) => {
+          if (cancelled || !Array.isArray(assets)) return;
+          setPoseLayerVariantsByPose((prev) => ({
+            ...prev,
+            [selectedPoseId]: mergeLayerAssetsIntoVariantMap({}, assets),
+          }));
+        })
+        .catch(() => {
+          // Graceful neutral fallback
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [avatarId, selectedPoseId, poseMenuOpen]);
 
   const selectedGarments = useMemo(() => {
     const picked = garments.filter((g) => activeLayerIds.includes(g.garmentId));
@@ -882,19 +943,49 @@ export function MirrorStage() {
 
   // Synchronous client-side layer stack (z-stable: bottom < inner_top < outerwear).
   // Smart context-pair picker selects exact draped context -> maximal subset context -> plain fallback.
-  // Mirror ALWAYS displays the asset stack over the base digital twin — never swaps to a full render.
-  const stackedLayerAssets = useMemo(
+  const neutralStackedLayerAssets = useMemo(
     () => selectCompositeLayerStack(selectedGarments, layerVariantsByGarmentId),
     [selectedGarments, layerVariantsByGarmentId],
   );
 
+  // Pose-scoped stack for non-neutral poses (Addendum A): falls back gracefully to
+  // neutral whenever the posed twin or any selected garment's pose layer isn't ready yet.
+  const isNonNeutralPose = selectedPoseId !== NEUTRAL_POSE_ID;
+  const activePoseEntry = useMemo(
+    () => P1_POSE_CATALOG.find((p) => p.poseId === selectedPoseId) ?? P1_POSE_CATALOG[0],
+    [selectedPoseId],
+  );
+  const activePoseSummary = isNonNeutralPose ? avatarPosesById[selectedPoseId] : undefined;
+  const poseBaseUri =
+    isNonNeutralPose && activePoseSummary?.status === 'complete' && activePoseSummary.imageUri
+      ? activePoseSummary.imageUri
+      : null;
+  const poseStackedLayerAssets = useMemo(() => {
+    if (!isNonNeutralPose) return [];
+    const poseMap = poseLayerVariantsByPose[selectedPoseId];
+    if (!poseMap) return [];
+    return selectCompositeLayerStack(selectedGarments, poseMap);
+  }, [isNonNeutralPose, poseLayerVariantsByPose, selectedPoseId, selectedGarments]);
+
+  const isPoseRenderReady =
+    isNonNeutralPose &&
+    Boolean(poseBaseUri) &&
+    (selectedGarments.length === 0 ||
+      poseStackedLayerAssets.length === selectedGarments.length);
+  const isPoseFallingBackToNeutral = isNonNeutralPose && !isPoseRenderReady;
+
+  const stackedLayerAssets = isPoseRenderReady
+    ? poseStackedLayerAssets
+    : neutralStackedLayerAssets;
+
   const hasLayerComposite = stackedLayerAssets.length > 0;
 
-  // PRIMARY DISPLAY: the rendered full-combo result for the CURRENT selection when it
-  // exists (instant for cached combos). Interim path (asset stack / cutout previews over
-  // the base twin) only while the current combo has no render yet. Never a blank frame.
-  const displayedUri = comboRenderUri ?? avatar?.avatarUri ?? null;
-  const isInterimPreview = !comboRenderUri;
+  // PRIMARY DISPLAY: when a non-neutral pose is ready, show the posed twin + pose layers;
+  // otherwise show the neutral rendered full-combo (or neutral interim stack). Never blank.
+  const displayedUri = isPoseRenderReady
+    ? poseBaseUri
+    : comboRenderUri ?? avatar?.avatarUri ?? null;
+  const isInterimPreview = isPoseRenderReady ? true : !comboRenderUri;
 
   // Fallback cutout preview overlay ONLY for selected garments that have NO layer asset yet
   // (never rendered on this avatar). Still displays zero pills or wait labels.
@@ -930,6 +1021,20 @@ export function MirrorStage() {
               mono
             />
           )}
+          <TouchableOpacity
+            testID="header-settings-btn"
+            style={styles.headerSettingsBtn}
+            onPress={() => openSettings?.()}
+            accessibilityRole="button"
+            accessibilityLabel="Settings"
+            hitSlop={{ top: 6, right: 6, bottom: 6, left: 6 }}
+          >
+            <Image
+              source={{ uri: ICON_SETTINGS_INK }}
+              style={styles.headerSettingsIcon}
+              contentFit="contain"
+            />
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -1015,6 +1120,79 @@ export function MirrorStage() {
               </Text>
             </View>
           )}
+
+          {/* P1 Pose Selector Pill (Addendum A): Neutral first, graceful neutral fallback */}
+          {Boolean(avatar) && (
+            <View style={styles.poseOverlayWrap} pointerEvents="box-none">
+              {isPoseFallingBackToNeutral && (
+                <View
+                  testID="mirror-pose-processing-hint"
+                  style={styles.poseHintChip}
+                  pointerEvents="none"
+                >
+                  <View style={styles.poseHintDot} />
+                  <Text style={styles.poseHintText}>
+                    Pose processing · showing Neutral
+                  </Text>
+                </View>
+              )}
+
+              {poseMenuOpen && (
+                <View testID="mirror-pose-strip" style={styles.poseStrip}>
+                  {P1_POSE_CATALOG.map((pose) => {
+                    const isSelected = pose.poseId === selectedPoseId;
+                    const summary = avatarPosesById[pose.poseId];
+                    const isReady = pose.isNeutral || summary?.status === 'complete';
+                    return (
+                      <TouchableOpacity
+                        key={pose.poseId}
+                        testID={`mirror-pose-option-${pose.poseId}`}
+                        style={[
+                          styles.poseOption,
+                          isSelected && styles.poseOptionSelected,
+                        ]}
+                        onPress={() => {
+                          setSelectedPoseId(pose.poseId);
+                          setPoseMenuOpen(false);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: isSelected }}
+                      >
+                        <View
+                          style={[
+                            styles.poseReadyDot,
+                            isReady ? styles.poseReadyDotReady : styles.poseReadyDotPending,
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.poseOptionText,
+                            isSelected && styles.poseOptionTextSelected,
+                          ]}
+                        >
+                          {pose.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+
+              <TouchableOpacity
+                testID="mirror-pose-pill"
+                style={styles.posePill}
+                onPress={() => setPoseMenuOpen((prev) => !prev)}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel={`Pose: ${activePoseEntry.label}`}
+                accessibilityState={{ expanded: poseMenuOpen }}
+              >
+                <Text style={styles.posePillText}>
+                  {activePoseEntry.label} {poseMenuOpen ? '▴' : '▾'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
       </View>
 
@@ -1088,9 +1266,24 @@ const styles = StyleSheet.create({
     color: STUDIO.ink,
   },
   headerRight: {
-    minWidth: 82,
-    alignItems: 'flex-end',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  headerSettingsBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    backgroundColor: STUDIO.surface,
+    alignItems: 'center',
     justifyContent: 'center',
+  },
+  headerSettingsIcon: {
+    width: 16,
+    height: 16,
   },
   stageWrap: {
     flex: 1,
@@ -1163,6 +1356,97 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: STUDIO.inkSecondary,
     textAlign: 'center',
+  },
+  poseOverlayWrap: {
+    position: 'absolute',
+    left: 10,
+    right: 10,
+    bottom: 10,
+    alignItems: 'flex-start',
+    gap: 6,
+  },
+  poseHintChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.glassBg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  poseHintDot: {
+    width: 6,
+    height: 6,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.accentLime,
+    borderWidth: 1,
+    borderColor: STUDIO.accentBorder,
+  },
+  poseHintText: {
+    ...MONO_TEXT,
+    fontSize: 10,
+    fontWeight: '600',
+    color: STUDIO.inkSecondary,
+  },
+  poseStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    padding: 5,
+    borderRadius: RADIUS.md,
+    backgroundColor: STUDIO.sheetBg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  poseOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.backdropPlasterLight,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  poseOptionSelected: {
+    backgroundColor: STUDIO.ink,
+    borderColor: STUDIO.ink,
+  },
+  poseReadyDot: {
+    width: 6,
+    height: 6,
+    borderRadius: RADIUS.pill,
+  },
+  poseReadyDotReady: {
+    backgroundColor: STUDIO.success,
+  },
+  poseReadyDotPending: {
+    backgroundColor: STUDIO.inkMuted,
+  },
+  poseOptionText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: STUDIO.ink,
+  },
+  poseOptionTextSelected: {
+    color: STUDIO.surface,
+  },
+  posePill: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.glassBg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  posePillText: {
+    ...MONO_TEXT,
+    fontSize: 11,
+    fontWeight: '700',
+    color: STUDIO.ink,
   },
   previewCutout: {
     position: 'absolute',

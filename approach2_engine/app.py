@@ -14,18 +14,34 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from approach2_worker.poses import (
+    NEUTRAL_POSE_ID,
+    get_active_poses,
+    get_pose_spec,
+    is_neutral_pose,
+    normalize_pose_id,
+)
+
 from .autoscaler import RunPodAutoscaler
 from .cache_key import build_compiled_plan, compute_avatar_hash, compute_outfit_cache_key
 from .config import EngineConfig, load_engine_config
+from .fanout import (
+    PoseFanoutOrchestrator,
+    SLOT_DEFAULT_Z_INDEX,
+    format_job_friendly_title,
+)
 from .fit_engine import evaluate_stacked_fit
 from .models import (
     AvatarLayerAsset,
     AvatarLayersResponse,
+    AvatarPoseEnqueueResponse,
+    AvatarPoseItem,
+    AvatarPosesResponse,
     AvatarRequest,
     BodyMeasurementProfile,
     CanonicalPhotoTwin,
@@ -37,7 +53,11 @@ from .models import (
     OutfitRenderRequest,
     OutfitRenderResponse,
     OutfitSpecResponse,
+    PoseCatalogItem,
+    PoseCatalogResponse,
     StackedFitReportResponse,
+    SubjectJobItem,
+    SubjectJobsResponse,
 )
 from .photogrammetry import solve_body_measurements
 from .storage import Approach2Repository, subject_id_from_avatar_id
@@ -76,6 +96,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
     )
 
     autoscaler = RunPodAutoscaler(cfg=cfg, store=store)
+    fanout = PoseFanoutOrchestrator(store=store, on_nudge=autoscaler.nudge)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -92,6 +113,8 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         lifespan=lifespan,
     )
     app.state.autoscaler = autoscaler
+    app.state.fanout = fanout
+    app.state.store = store
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -224,16 +247,29 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             conf = 0.60
 
         photo_type = _normalize_garment_photo_type(req.source)
+        digitize_payload: Dict[str, Any] = {
+            "garment_id": garment_id,
+            "name": req.name or garment_id,
+            "image_url": req.image_url,
+            "slot": req.slot,
+            "z_index": SLOT_DEFAULT_Z_INDEX.get(req.slot, 20),
+            "size_label": req.size_label,
+            "source": photo_type,
+            "normalize_flatlay": req.normalize_flatlay,
+        }
+        if req.subject_id:
+            digitize_payload["subject_id"] = req.subject_id
+        if req.avatar_id:
+            digitize_payload["avatar_id"] = req.avatar_id
+        elif req.subject_id:
+            subj = store.get_subject(req.subject_id) or {}
+            if subj.get("avatar_id"):
+                digitize_payload["avatar_id"] = str(subj["avatar_id"])
+
         job = store.enqueue_job(
             job_type="garment_digitize",
             engine="track1_qwen" if req.normalize_flatlay else "perception",
-            payload={
-                "garment_id": garment_id,
-                "image_url": req.image_url,
-                "slot": req.slot,
-                "source": photo_type,
-                "normalize_flatlay": req.normalize_flatlay,
-            },
+            payload=digitize_payload,
         )
         autoscaler.nudge()
 
@@ -291,11 +327,13 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             hydrated_accessories.append(ad)
 
         cache_layers = hydrated_layers + hydrated_accessories if hydrated_accessories else hydrated_layers
+        pose_id = normalize_pose_id(req.pose_id)
         cache_key = compute_outfit_cache_key(
             avatar_id=req.avatar_id,
             layers=cache_layers,
             styling=styling_dict,
             engine_version=cfg.engine_version,
+            pose_id=pose_id,
         )
         compiled_plan = build_compiled_plan(
             outfit_id,
@@ -318,6 +356,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             outfit_id,
             {
                 "avatar_id": req.avatar_id,
+                "pose_id": pose_id,
                 "cache_key": cache_key,
                 "styling": styling_dict,
                 "layers": hydrated_layers,
@@ -346,7 +385,22 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         if not outfit:
             raise HTTPException(status_code=404, detail=f"Outfit '{outfit_id}' not found")
 
-        cache_key = str(outfit["cache_key"])
+        pose_id = normalize_pose_id(req.pose_id or outfit.get("pose_id"))
+        if is_neutral_pose(pose_id):
+            cache_key = str(outfit["cache_key"])
+        else:
+            cache_layers = (
+                list(outfit.get("layers") or []) + list(outfit.get("accessories") or [])
+                if outfit.get("accessories")
+                else list(outfit.get("layers") or [])
+            )
+            cache_key = compute_outfit_cache_key(
+                avatar_id=str(outfit.get("avatar_id") or ""),
+                layers=cache_layers,
+                styling=outfit.get("styling") or {},
+                engine_version=cfg.engine_version,
+                pose_id=pose_id,
+            )
         engine = "track1_qwen" if req.engine == "auto" else req.engine
 
         if not req.force_rerender:
@@ -362,7 +416,15 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 )
 
         avatar_id = str(outfit.get("avatar_id") or "").strip()
-        avatar_uri = store.resolve_avatar_uri(avatar_id)
+        if is_neutral_pose(pose_id):
+            avatar_uri = store.resolve_avatar_uri(avatar_id)
+        else:
+            cached_pose = store.get_cached_avatar_pose(avatar_id, pose_id)
+            avatar_uri = (
+                str(cached_pose["render_uri"])
+                if cached_pose and cached_pose.get("render_uri")
+                else store.resolve_avatar_uri(avatar_id)
+            )
         if not avatar_uri:
             raise HTTPException(
                 status_code=422,
@@ -375,7 +437,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         # Dedup guard (J 2026-12-04): adopt an identical in-flight render instead
         # of enqueuing a duplicate GPU job (incident: 5 identical tee+pants jobs
         # for one combo from repeated Mirror probes).
-        in_flight = store.find_active_render_job(outfit_id)
+        in_flight = store.find_active_render_job(outfit_id, cache_key=cache_key)
         if in_flight:
             return OutfitRenderResponse(
                 outfit_id=outfit_id,
@@ -393,6 +455,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "outfit_id": outfit_id,
                 "avatar_id": avatar_id,
                 "avatar_uri": avatar_uri,
+                "pose_id": pose_id,
                 "cache_key": cache_key,
                 "engine": engine,
                 "engine_version": cfg.engine_version,
@@ -416,12 +479,58 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             job_id=str(job["id"]),
         )
 
-    # 6) GET /v2/jobs/{job_id}
+    # 6a) GET /v2/jobs?subject_id=... (Garment Queue — Addendum A)
+    @app.get("/v2/jobs", response_model=SubjectJobsResponse)
+    def list_subject_jobs(
+        subject_id: str,
+        limit: int = 50,
+    ) -> SubjectJobsResponse:
+        sid = (subject_id or "").strip()
+        if not sid:
+            raise HTTPException(status_code=400, detail="subject_id is required")
+        limit = max(1, min(int(limit), 200))
+        # Idempotently reconcile any newly completed digitize / avatar_pose chains
+        try:
+            fanout.reconcile_subject(sid)
+        except Exception:
+            pass
+        rows = store.list_jobs_for_subject(sid, limit=limit)
+        items: List[SubjectJobItem] = []
+        for row in rows:
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            items.append(
+                SubjectJobItem(
+                    id=str(row["id"]),
+                    job_type=str(row.get("job_type") or "outfit_render"),
+                    title=format_job_friendly_title(row),
+                    status=str(row.get("status") or "pending"),
+                    stage=str(row.get("stage") or "queued"),
+                    pose_id=str(payload.get("pose_id")) if payload.get("pose_id") else None,
+                    garment_id=str(payload.get("garment_id")) if payload.get("garment_id") else None,
+                    engine=row.get("engine"),
+                    render_uri=row.get("render_uri"),
+                    created_at=row.get("created_at"),
+                    updated_at=row.get("updated_at") or row.get("created_at"),
+                    error=row.get("error"),
+                )
+            )
+        return SubjectJobsResponse(subject_id=sid, jobs=items)
+
+    # 6b) GET /v2/jobs/{job_id}
     @app.get("/v2/jobs/{job_id}", response_model=JobStatusResponse)
     def get_job_status(job_id: str) -> JobStatusResponse:
         job = store.get_job(job_id)
         if not job:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+        # Automatically advance proactive pose fan-out / chains on terminal completion
+        if job.get("status") in ("complete", "failed"):
+            try:
+                fanout.on_job_observed(job)
+                refreshed = store.get_job(job_id)
+                if refreshed:
+                    job = refreshed
+            except Exception:
+                pass
         return JobStatusResponse(
             job_id=str(job["id"]),
             job_type=str(job.get("job_type", "outfit_render")),
@@ -455,27 +564,133 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
 
     # 8) GET /v2/avatar/{avatar_id}/layers & POST /v2/avatar/{avatar_id}/layers/refresh
     @app.get("/v2/avatar/{avatar_id}/layers", response_model=AvatarLayersResponse)
-    def get_avatar_layers(avatar_id: str) -> AvatarLayersResponse:
+    def get_avatar_layers(
+        avatar_id: str,
+        pose_id: Optional[str] = None,
+    ) -> AvatarLayersResponse:
         aid = avatar_id.strip()
         if not aid:
             raise HTTPException(status_code=400, detail="avatar_id is required")
-        rows = store.list_layer_assets_for_avatar(aid)
+        rows = store.list_layer_assets_for_avatar(aid, pose_id=pose_id)
+        resolved_pose = (
+            "all"
+            if str(pose_id or "").strip().lower() == "all"
+            else normalize_pose_id(pose_id)
+        )
         return AvatarLayersResponse(
             avatar_id=aid,
             avatar_hash=compute_avatar_hash(aid),
+            pose_id=resolved_pose,
             layers=[AvatarLayerAsset(**row) for row in rows],
         )
 
     @app.post("/v2/avatar/{avatar_id}/layers/refresh", response_model=AvatarLayersResponse)
-    def post_avatar_layers_refresh(avatar_id: str) -> AvatarLayersResponse:
+    def post_avatar_layers_refresh(
+        avatar_id: str,
+        pose_id: Optional[str] = None,
+    ) -> AvatarLayersResponse:
         aid = avatar_id.strip()
         if not aid:
             raise HTTPException(status_code=400, detail="avatar_id is required")
-        rows = store.list_layer_assets_for_avatar(aid)
+        rows = store.list_layer_assets_for_avatar(aid, pose_id=pose_id)
+        resolved_pose = (
+            "all"
+            if str(pose_id or "").strip().lower() == "all"
+            else normalize_pose_id(pose_id)
+        )
         return AvatarLayersResponse(
             avatar_id=aid,
             avatar_hash=compute_avatar_hash(aid),
+            pose_id=resolved_pose,
             layers=[AvatarLayerAsset(**row) for row in rows],
+        )
+
+    # 9) P1 Pose Catalog & Avatar Pose endpoints (Spec §5.5 + Addendum A)
+    @app.get("/v2/poses/catalog", response_model=PoseCatalogResponse)
+    def get_poses_catalog() -> PoseCatalogResponse:
+        return PoseCatalogResponse(
+            poses=[PoseCatalogItem(**spec.to_catalog_dict()) for spec in get_active_poses()]
+        )
+
+    @app.get("/v2/avatar/{avatar_id}/poses", response_model=AvatarPosesResponse)
+    def get_avatar_poses(avatar_id: str) -> AvatarPosesResponse:
+        aid = avatar_id.strip()
+        if not aid:
+            raise HTTPException(status_code=400, detail="avatar_id is required")
+        items: List[AvatarPoseItem] = []
+        for spec in get_active_poses():
+            if spec.is_neutral:
+                neutral_uri = store.resolve_avatar_uri(aid)
+                items.append(
+                    AvatarPoseItem(
+                        avatar_id=aid,
+                        pose_id=spec.pose_id,
+                        label=spec.label,
+                        status="complete" if neutral_uri else "missing",
+                        image_uri=neutral_uri,
+                    )
+                )
+                continue
+            cached = store.get_cached_avatar_pose(aid, spec.pose_id)
+            if cached and cached.get("render_uri"):
+                qa = cached.get("inter_pass_qa") if isinstance(cached.get("inter_pass_qa"), dict) else {}
+                items.append(
+                    AvatarPoseItem(
+                        avatar_id=aid,
+                        pose_id=spec.pose_id,
+                        label=spec.label,
+                        status="complete",
+                        image_uri=str(cached["render_uri"]),
+                        job_id=cached.get("job_id"),
+                        arcface_cosine=qa.get("arcface_cosine"),
+                        body_height_px=qa.get("body_height_px"),
+                    )
+                )
+                continue
+            active_job = store.find_active_pose_job(aid, spec.pose_id)
+            if active_job is not None:
+                items.append(
+                    AvatarPoseItem(
+                        avatar_id=aid,
+                        pose_id=spec.pose_id,
+                        label=spec.label,
+                        status=str(active_job.get("status") or "pending"),
+                        job_id=str(active_job["id"]),
+                    )
+                )
+            else:
+                items.append(
+                    AvatarPoseItem(
+                        avatar_id=aid,
+                        pose_id=spec.pose_id,
+                        label=spec.label,
+                        status="not_generated",
+                    )
+                )
+        return AvatarPosesResponse(avatar_id=aid, poses=items)
+
+    @app.post("/v2/avatar/{avatar_id}/poses/{pose_id}", response_model=AvatarPoseEnqueueResponse)
+    def post_avatar_pose(avatar_id: str, pose_id: str) -> AvatarPoseEnqueueResponse:
+        aid = avatar_id.strip()
+        if not aid:
+            raise HTTPException(status_code=400, detail="avatar_id is required")
+        spec = get_pose_spec(pose_id)
+        if spec is None or not spec.active:
+            raise HTTPException(status_code=400, detail=f"Unsupported or inactive pose_id '{pose_id}'")
+        res = fanout.ensure_avatar_pose(avatar_id=aid, pose_id=spec.pose_id)
+        if res.get("status") == "missing_avatar":
+            raise HTTPException(
+                status_code=422,
+                detail=f"Avatar reference image not found for avatar_id='{aid}'",
+            )
+        job = res.get("job")
+        return AvatarPoseEnqueueResponse(
+            avatar_id=aid,
+            pose_id=spec.pose_id,
+            status=str(res.get("status") or "pending"),
+            cache_hit=bool(res.get("cache_hit")),
+            image_uri=res.get("image_uri"),
+            job_id=str(job["id"]) if isinstance(job, dict) and job.get("id") else None,
         )
 
     return app

@@ -101,3 +101,47 @@ export const SLOT_Z_INDEX: Record<GarmentSlot, number> = {
   one_piece: 20,
   accessories: 40,
 };
+
+/** P1 Pose Catalog IDs (mirrors `approach2_worker/poses.py`). */
+export type PoseId = 'neutral_standing' | 'three_quarter_turn' | 'hand_on_hip';
+
+export const NEUTRAL_POSE_ID: PoseId = 'neutral_standing';
+
+export interface PoseCatalogEntry {
+  poseId: PoseId;
+  label: string;
+  isNeutral: boolean;
+}
+
+export const P1_POSE_CATALOG: readonly PoseCatalogEntry[] = [
+  { poseId: 'neutral_standing', label: 'Neutral', isNeutral: true },
+  { poseId: 'three_quarter_turn', label: '3/4 Turn', isNeutral: false },
+  { poseId: 'hand_on_hip', label: 'Hand on Hip', isNeutral: false },
+] as const;
+
+export interface AvatarPoseSummary {
+  avatarId: string;
+  poseId: PoseId | string;
+  label: string;
+  status: string;
+  imageUri?: string | null;
+  jobId?: string | null;
+  error?: string | null;
+}
+
+export type QueueJobStatus = 'pending' | 'running' | 'complete' | 'failed';
+
+export interface QueueJobItem {
+  id: string;
+  jobType: string;
+  title: string;
+  status: QueueJobStatus;
+  stage: string;
+  poseId?: string | null;
+  garmentId?: string | null;
+  engine?: string | null;
+  renderUri?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  error?: string | null;
+}

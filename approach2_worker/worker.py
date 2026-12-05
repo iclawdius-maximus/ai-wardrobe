@@ -53,12 +53,28 @@ os.environ.setdefault("USE_HUB_KERNELS", "0")
 # Defense in depth: disable hf-xet chunk reconstruction (trips RunPod mfs disk quota / os error 122).
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "0")
+from .inter_pass_qa import cosine_similarity
 from .perception import PerceptionSuite
+from .poses import (
+    NEUTRAL_POSE_ID,
+    POSE_BODY_HEIGHT_TOLERANCE_PCT,
+    POSE_MAX_SEED_RETRIES,
+    POSE_RETRY_SEED_OFFSET,
+    get_pose_spec,
+    is_neutral_pose,
+    normalize_pose_id,
+    pose_avatar_storage_path,
+    pose_layer_storage_path,
+)
 from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
 from .track1_synth import Track1Flux2KleinEngine, Track1QwenEngine
 from .track2_dag import (
+    LAYER_ASSET_ENGINE,
     Track2OcclusionDAG,
+    compute_avatar_hash,
+    compute_avatar_pose_cache_key,
     compute_context_hash,
+    compute_layer_asset_cache_key,
     normalize_garment_photo_type,
     resolve_layer_garment_photo_type,
     resolve_layer_source_image_uri,
@@ -228,6 +244,42 @@ def evaluate_qa_job_outcome(qa: Optional[Dict[str, Any]]) -> Tuple[str, Optional
     return "complete", None
 
 
+def scale_normalize_pose_height(
+    posed_rgb: np.ndarray,
+    current_height_px: float,
+    target_height_px: float,
+    bg_color: Tuple[int, int, int] = (238, 240, 243),
+) -> np.ndarray:
+    """Scale-normalize a posed studio twin so `body_height_px` stays within +/-2% of neutral."""
+    if current_height_px <= 1.0 or target_height_px <= 1.0:
+        return posed_rgb
+    rel_delta = abs(current_height_px - target_height_px) / target_height_px
+    if rel_delta <= POSE_BODY_HEIGHT_TOLERANCE_PCT:
+        return posed_rgb
+    h, w = posed_rgb.shape[:2]
+    scale = float(target_height_px) / float(current_height_px)
+    scale = max(0.5, min(2.0, scale))
+    new_w = max(1, int(round(w * scale)))
+    new_h = max(1, int(round(h * scale)))
+    resized = np.array(
+        Image.fromarray(posed_rgb[:, :, :3].astype(np.uint8)).resize(
+            (new_w, new_h), Image.LANCZOS
+        ),
+        dtype=np.uint8,
+    )
+    canvas = np.full((h, w, 3), bg_color, dtype=np.uint8)
+    src_y0 = max(0, (new_h - h) // 2)
+    src_x0 = max(0, (new_w - w) // 2)
+    dst_y0 = max(0, (h - new_h) // 2)
+    dst_x0 = max(0, (w - new_w) // 2)
+    copy_h = min(h - dst_y0, new_h - src_y0)
+    copy_w = min(w - dst_x0, new_w - src_x0)
+    canvas[dst_y0 : dst_y0 + copy_h, dst_x0 : dst_x0 + copy_w] = resized[
+        src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w
+    ]
+    return canvas
+
+
 def _load_image_rgb(
     uri: Optional[str],
     supa: Optional[Approach2SupabaseClient],
@@ -282,6 +334,21 @@ class Approach2Worker:
         Image.fromarray(rgb).save(local_path, format="PNG")
         if self.supa is not None:
             return self.supa.upload_file(local_path, f"jobs/{job_id}/{filename}")
+        return str(local_path)
+
+    def _save_and_upload_png_at_path(
+        self,
+        rgb: np.ndarray,
+        job_id: str,
+        filename: str,
+        remote_path: str,
+    ) -> str:
+        run_dir = self.config.cache_dir / "runs" / job_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        local_path = run_dir / filename
+        Image.fromarray(rgb).save(local_path, format="PNG")
+        if self.supa is not None:
+            return self.supa.upload_file(local_path, remote_path)
         return str(local_path)
 
     def _select_track2_backend(self, engine_name: str, vton_provider: Optional[str] = None) -> str:
@@ -412,6 +479,448 @@ class Approach2Worker:
                     "vlm_parse": tag_info,
                     "vram": self.vram.telemetry(),
                 },
+            }
+
+        if job_type == "avatar_pose":
+            pose_id = normalize_pose_id(payload.get("pose_id"))
+            pose_spec = get_pose_spec(pose_id)
+            if pose_spec is None or pose_spec.is_neutral:
+                err_msg = f"Invalid or neutral pose_id for avatar_pose: {pose_id!r}"
+                return {
+                    "status": "failed",
+                    "stage": "failed",
+                    "engine": "track1_qwen",
+                    "render_uri": None,
+                    "inter_pass_qa": {"pose_id": pose_id, "passed": False},
+                    "result": {"pose_id": pose_id, "vram": self.vram.telemetry()},
+                    "error": err_msg,
+                }
+
+            avatar_id = str(payload.get("avatar_id") or "").strip()
+            subject_id = (
+                str(payload.get("subject_id") or "").strip()
+                or subject_id_from_avatar_id(avatar_id)
+                or "subject"
+            )
+            avatar_uri = str(payload.get("avatar_uri") or "").strip() or None
+            if not avatar_uri and (avatar_id or subject_id) and self.supa is not None:
+                try:
+                    avatar_uri = self.supa.resolve_avatar_uri(
+                        avatar_id=avatar_id, subject_id=subject_id
+                    )
+                except Exception as resolve_exc:
+                    log(f"WARN avatar_pose avatar_uri resolve failed: {resolve_exc}")
+
+            neutral_rgb = _load_image_rgb_strict(avatar_uri, self.supa) if avatar_uri else None
+            if neutral_rgb is None:
+                return {
+                    "status": "failed",
+                    "stage": "failed",
+                    "engine": "track1_qwen",
+                    "render_uri": None,
+                    "inter_pass_qa": {"pose_id": pose_id, "passed": False},
+                    "result": {
+                        "avatar_id": avatar_id,
+                        "pose_id": pose_id,
+                        "vram": self.vram.telemetry(),
+                    },
+                    "error": MISSING_AVATAR_ERROR,
+                }
+
+            if neutral_rgb.ndim == 3 and neutral_rgb.shape[2] == 4:
+                neutral_rgb = neutral_rgb[:, :, :3]
+
+            # Dedup/cache short-circuit if pose twin already cached
+            pose_cache_key = compute_avatar_pose_cache_key(avatar_id, pose_id) if avatar_id else ""
+            if (
+                self.supa is not None
+                and pose_cache_key
+                and not bool(payload.get("force_rerender", False))
+            ):
+                cached_pose = self.supa.get_render_cache(pose_cache_key)
+                if cached_pose and cached_pose.get("render_uri"):
+                    return {
+                        "status": "complete",
+                        "stage": "complete",
+                        "engine": "track1_qwen",
+                        "render_uri": str(cached_pose["render_uri"]),
+                        "inter_pass_qa": cached_pose.get("inter_pass_qa") or {"pose_id": pose_id, "passed": True},
+                        "result": {
+                            "avatar_id": avatar_id,
+                            "subject_id": subject_id,
+                            "pose_id": pose_id,
+                            "pose_uri": str(cached_pose["render_uri"]),
+                            "cache_hit": True,
+                            "vram": self.vram.telemetry(),
+                        },
+                        "error": None,
+                    }
+
+            baseline_perc = self.perception.analyze_person(neutral_rgb)
+            base_seed = int(payload.get("seed") or 42)
+            min_arcface = float(pose_spec.arcface_min_cosine)
+            attempts = 1 + POSE_MAX_SEED_RETRIES
+
+            best_rgb: Optional[np.ndarray] = None
+            best_qa: Dict[str, Any] = {}
+            passed = False
+            retried = False
+            fail_reason = "Pose QA gate failed"
+
+            for attempt_idx in range(attempts):
+                attempt_seed = base_seed + (attempt_idx * POSE_RETRY_SEED_OFFSET)
+                if attempt_idx > 0:
+                    retried = True
+                    log(
+                        f"Retrying avatar_pose job={job_id} pose={pose_id} "
+                        f"with seed={attempt_seed} (prev fail: {fail_reason})"
+                    )
+                raw_posed = self.track1_qwen.generate_avatar_pose(
+                    neutral_rgb, pose_spec, seed=attempt_seed
+                )
+                matted_rgb, cand_perc = self.perception.compose_mode3a_studio_twin(raw_posed)
+                norm_delta = abs(cand_perc.body_height_px - baseline_perc.body_height_px) / max(
+                    baseline_perc.body_height_px, 1.0
+                )
+                if norm_delta > POSE_BODY_HEIGHT_TOLERANCE_PCT:
+                    matted_rgb = scale_normalize_pose_height(
+                        matted_rgb,
+                        cand_perc.body_height_px,
+                        baseline_perc.body_height_px,
+                    )
+                    matted_rgb, cand_perc = self.perception.compose_mode3a_studio_twin(matted_rgb)
+
+                arcface_cos = float(
+                    cosine_similarity(baseline_perc.face_embedding, cand_perc.face_embedding)
+                )
+                height_delta_pct = abs(
+                    float(cand_perc.body_height_px) - float(baseline_perc.body_height_px)
+                ) / max(float(baseline_perc.body_height_px), 1.0)
+
+                arcface_ok = arcface_cos >= min_arcface
+                height_ok = height_delta_pct <= POSE_BODY_HEIGHT_TOLERANCE_PCT
+                attempt_passed = arcface_ok and height_ok
+                qa_record: Dict[str, Any] = {
+                    "asset_kind": "avatar_pose",
+                    "avatar_id": avatar_id,
+                    "avatar_hash": compute_avatar_hash(avatar_id) if avatar_id else "",
+                    "subject_id": subject_id,
+                    "pose_id": pose_id,
+                    "ip1_arcface": round(arcface_cos, 4),
+                    "arcface_cosine": round(arcface_cos, 4),
+                    "arcface_threshold": min_arcface,
+                    "body_height_px": round(float(cand_perc.body_height_px), 2),
+                    "baseline_body_height_px": round(float(baseline_perc.body_height_px), 2),
+                    "height_delta_pct": round(height_delta_pct, 4),
+                    "seed": attempt_seed,
+                    "retried": retried,
+                    "passed": attempt_passed,
+                }
+                best_rgb = matted_rgb
+                best_qa = qa_record
+                if attempt_passed:
+                    passed = True
+                    break
+                reasons = []
+                if not arcface_ok:
+                    reasons.append(f"arcface={arcface_cos:.3f} < {min_arcface:.2f}")
+                if not height_ok:
+                    reasons.append(
+                        f"body_height_delta={height_delta_pct * 100:.2f}% > {POSE_BODY_HEIGHT_TOLERANCE_PCT * 100:.1f}%"
+                    )
+                fail_reason = f"Pose QA gate failed ({', '.join(reasons)})"
+
+            if not passed or best_rgb is None:
+                log(f"AVATAR_POSE QA FAILED job={job_id} pose={pose_id}: {fail_reason}")
+                return {
+                    "status": "failed",
+                    "stage": "failed_qa",
+                    "engine": "track1_qwen",
+                    "render_uri": None,
+                    "inter_pass_qa": best_qa,
+                    "result": {
+                        "avatar_id": avatar_id,
+                        "subject_id": subject_id,
+                        "pose_id": pose_id,
+                        "retried": retried,
+                        "progress_message": fail_reason,
+                        "vram": self.vram.telemetry(),
+                    },
+                    "error": fail_reason,
+                }
+
+            remote_path = pose_avatar_storage_path(subject_id, pose_id)
+            pose_uri = self._save_and_upload_png_at_path(
+                best_rgb, job_id, f"avatar_pose_{pose_id}.png", remote_path
+            )
+            if self.supa is not None and avatar_id and pose_cache_key:
+                try:
+                    av_hash = compute_avatar_hash(avatar_id)
+                    self.supa.upsert_render_cache(
+                        cache_key=pose_cache_key,
+                        outfit_id=f"pose:{av_hash}:{pose_id}",
+                        engine="track1_qwen",
+                        render_uri=pose_uri,
+                        inter_pass_qa=best_qa,
+                    )
+                except Exception as exc:
+                    log(f"WARN avatar_pose cache upsert failed: {exc}")
+
+            return {
+                "status": "complete",
+                "stage": "complete",
+                "engine": "track1_qwen",
+                "render_uri": pose_uri,
+                "inter_pass_qa": best_qa,
+                "result": {
+                    "avatar_id": avatar_id,
+                    "subject_id": subject_id,
+                    "pose_id": pose_id,
+                    "pose_uri": pose_uri,
+                    "storage_path": remote_path,
+                    "arcface_cosine": best_qa.get("arcface_cosine"),
+                    "body_height_px": best_qa.get("body_height_px"),
+                    "retried": retried,
+                    "vram": self.vram.telemetry(),
+                },
+                "error": None,
+            }
+
+        if job_type == "garment_pose_render":
+            pose_id = normalize_pose_id(payload.get("pose_id"))
+            pose_spec = get_pose_spec(pose_id)
+            if pose_spec is None or pose_spec.is_neutral:
+                return {
+                    "status": "failed",
+                    "stage": "failed",
+                    "engine": LAYER_ASSET_ENGINE,
+                    "render_uri": None,
+                    "inter_pass_qa": {"pose_id": pose_id, "passed": False},
+                    "result": {"pose_id": pose_id, "vram": self.vram.telemetry()},
+                    "error": f"Invalid or neutral pose_id for garment_pose_render: {pose_id!r}",
+                }
+
+            avatar_id = str(payload.get("avatar_id") or "").strip()
+            subject_id = (
+                str(payload.get("subject_id") or "").strip()
+                or subject_id_from_avatar_id(avatar_id)
+                or "subject"
+            )
+            garment_id = str(payload.get("garment_id") or "").strip()
+            slot = str(payload.get("slot") or "inner_top").strip()
+            z_index = int(payload.get("z_index") or 20)
+            size = str(payload.get("size") or "M").strip()
+            garment_uri = str(payload.get("image_uri") or "").strip()
+            photo_type = normalize_garment_photo_type(payload.get("garment_photo_type") or "flat-lay")
+            source_uri = str(payload.get("garment_source_image_uri") or garment_uri).strip()
+            seed = int(payload.get("seed") or 42)
+            px_per_cm = float(payload.get("px_per_cm") or 4.8)
+
+            pose_avatar_uri = str(payload.get("pose_avatar_uri") or "").strip() or None
+            if not pose_avatar_uri and avatar_id and self.supa is not None:
+                try:
+                    cached_pose = self.supa.get_render_cache(
+                        compute_avatar_pose_cache_key(avatar_id, pose_id)
+                    )
+                    if cached_pose and cached_pose.get("render_uri"):
+                        pose_avatar_uri = str(cached_pose["render_uri"])
+                except Exception as exc:
+                    log(f"WARN garment_pose_render pose lookup failed: {exc}")
+
+            pose_avatar_rgb = (
+                _load_image_rgb_strict(pose_avatar_uri, self.supa) if pose_avatar_uri else None
+            )
+            if pose_avatar_rgb is None:
+                err_msg = f"pose avatar missing for pose_id={pose_id} — cannot render garment_pose_render"
+                return {
+                    "status": "failed",
+                    "stage": "failed",
+                    "engine": LAYER_ASSET_ENGINE,
+                    "render_uri": None,
+                    "inter_pass_qa": {"pose_id": pose_id, "passed": False},
+                    "result": {
+                        "avatar_id": avatar_id,
+                        "garment_id": garment_id,
+                        "pose_id": pose_id,
+                        "vram": self.vram.telemetry(),
+                    },
+                    "error": err_msg,
+                }
+            if pose_avatar_rgb.ndim == 3 and pose_avatar_rgb.shape[2] == 4:
+                pose_avatar_rgb = pose_avatar_rgb[:, :, :3]
+
+            layer_key = compute_layer_asset_cache_key(
+                avatar_id=avatar_id,
+                garment_id=garment_id,
+                z_index=z_index,
+                pose_id=pose_id,
+            )
+            if self.supa is not None and not bool(payload.get("force_rerender", False)):
+                cached_layer = self.supa.get_render_cache(layer_key, engine=LAYER_ASSET_ENGINE)
+                if cached_layer and cached_layer.get("render_uri"):
+                    return {
+                        "status": "complete",
+                        "stage": "complete",
+                        "engine": LAYER_ASSET_ENGINE,
+                        "render_uri": str(cached_layer["render_uri"]),
+                        "inter_pass_qa": cached_layer.get("inter_pass_qa") or {"pose_id": pose_id, "passed": True},
+                        "result": {
+                            "avatar_id": avatar_id,
+                            "garment_id": garment_id,
+                            "pose_id": pose_id,
+                            "layer_cache_key": layer_key,
+                            "layer_uri": str(cached_layer["render_uri"]),
+                            "cache_hit": True,
+                            "vram": self.vram.telemetry(),
+                        },
+                        "error": None,
+                    }
+
+            g_arr = _load_image_rgb(garment_uri, self.supa)
+            if g_arr.ndim == 3 and g_arr.shape[2] == 4:
+                a = g_arr[:, :, 3:4].astype(np.float32) / 255.0
+                white = np.full_like(g_arr[:, :, :3].astype(np.float32), 255.0)
+                g_rgb = np.clip(g_arr[:, :, :3].astype(np.float32) * a + white * (1.0 - a), 0, 255).astype(np.uint8)
+            else:
+                g_rgb = g_arr[:, :, :3]
+
+            garment_source_images: Dict[str, np.ndarray] = {}
+            if photo_type == "model" and source_uri:
+                try:
+                    src_arr = _load_image_rgb_strict(source_uri, self.supa)
+                    if src_arr is not None:
+                        garment_source_images[garment_id] = src_arr[:, :, :3]
+                except Exception:
+                    pass
+
+            single_layer = [
+                {
+                    "garment_id": garment_id,
+                    "slot": slot,
+                    "z_index": z_index,
+                    "size": size,
+                    "image_uri": garment_uri,
+                    "garment_photo_type": photo_type,
+                    "garment_source_image_uri": source_uri,
+                }
+            ]
+
+            dag = Track2OcclusionDAG(
+                self.vram,
+                self.perception,
+                backend="fashn15",
+                track1_fallback=self.track1_qwen,
+                synthetic_mode=self.config.synthetic_mode,
+            )
+
+            stored_plain_uri: Optional[str] = None
+            stored_remote_path = pose_layer_storage_path(
+                subject_id, pose_id, garment_id, z_index, slot=slot
+            )
+
+            def _pose_layer_store(
+                z_idx: int,
+                s_slot: str,
+                gid: str,
+                lkey: str,
+                cache_eng: str,
+                rgba: np.ndarray,
+                meta: Dict[str, Any],
+            ) -> str:
+                nonlocal stored_plain_uri
+                variant = str(meta.get("variant") or "plain").strip().lower()
+                av_hash = str(meta.get("avatar_hash") or compute_avatar_hash(avatar_id))
+                if variant == "context":
+                    ctx_hash = str(
+                        meta.get("context_hash")
+                        or compute_context_hash(meta.get("rendered_over") or [])
+                    ).strip()
+                    rpath = (
+                        f"captures/{subject_id}/poses/{pose_id}/"
+                        f"layer_{int(z_idx)}_{s_slot}_{gid}_ctx_{ctx_hash}.png"
+                    )
+                    layer_outfit_id = f"layer:{av_hash}:{gid}:{pose_id}:ctx:{ctx_hash}"
+                    fname = f"layer_{int(z_idx)}_{s_slot}_{gid}_{pose_id}_ctx_{ctx_hash}.png"
+                else:
+                    rpath = pose_layer_storage_path(subject_id, pose_id, gid, z_idx, slot=s_slot)
+                    layer_outfit_id = f"layer:{av_hash}:{gid}:{pose_id}"
+                    fname = f"layer_{int(z_idx)}_{s_slot}_{gid}_{pose_id}.png"
+                uri = self._save_and_upload_png_at_path(rgba, job_id, fname, rpath)
+                if variant == "plain":
+                    stored_plain_uri = uri
+                if self.supa is not None:
+                    self.supa.upsert_render_cache(
+                        cache_key=lkey,
+                        outfit_id=layer_outfit_id,
+                        engine=cache_eng,
+                        render_uri=uri,
+                        inter_pass_qa={**meta, "pose_id": pose_id},
+                    )
+                return uri
+
+            def _pose_layer_lookup(lkey: str, cache_eng: str) -> Optional[Dict[str, Any]]:
+                if self.supa is None or bool(payload.get("force_rerender", False)):
+                    return None
+                return self.supa.get_render_cache(lkey, engine=cache_eng)
+
+            dag_res = dag.render_outfit(
+                avatar_rgb=pose_avatar_rgb,
+                garment_images_by_id={garment_id: g_rgb},
+                garment_source_images_by_id=garment_source_images,
+                raw_layers=single_layer,
+                raw_styling={"tuck_mode": "untucked", "outerwear_closure": "open", "sleeve_style": "full"},
+                px_per_cm=px_per_cm,
+                seed=seed,
+                aspect_fix=bool(payload.get("aspect_fix", True)),
+                allow_track1_escalation=False,
+                avatar_id=avatar_id,
+                cache_engine=LAYER_ASSET_ENGINE,
+                layer_asset_lookup=_pose_layer_lookup,
+                layer_asset_store=_pose_layer_store,
+                pose_id=pose_id,
+            )
+
+            qa_status, qa_error = evaluate_qa_job_outcome(dag_res.inter_pass_qa)
+            if qa_status == "failed":
+                return {
+                    "status": "failed",
+                    "stage": "failed_qa",
+                    "engine": LAYER_ASSET_ENGINE,
+                    "render_uri": None,
+                    "inter_pass_qa": {**(dag_res.inter_pass_qa or {}), "pose_id": pose_id},
+                    "result": {
+                        "avatar_id": avatar_id,
+                        "garment_id": garment_id,
+                        "pose_id": pose_id,
+                        "progress_message": qa_error,
+                        "vram": self.vram.telemetry(),
+                    },
+                    "error": qa_error,
+                }
+
+            render_uri = stored_plain_uri or self._save_and_upload_png_at_path(
+                dag_res.render_rgb, job_id, f"pose_render_{pose_id}_{garment_id}.png", stored_remote_path
+            )
+            return {
+                "status": "complete",
+                "stage": "complete",
+                "engine": LAYER_ASSET_ENGINE,
+                "render_uri": render_uri,
+                "inter_pass_qa": {**(dag_res.inter_pass_qa or {}), "pose_id": pose_id},
+                "result": {
+                    "avatar_id": avatar_id,
+                    "subject_id": subject_id,
+                    "garment_id": garment_id,
+                    "pose_id": pose_id,
+                    "layer_cache_key": layer_key,
+                    "layer_uri": render_uri,
+                    "storage_path": stored_remote_path,
+                    "layer_assets_written": dag_res.layer_assets_written,
+                    "layer_assets": dag_res.layer_assets,
+                    "latency_sec": dag_res.latency_sec,
+                    "vram": self.vram.telemetry(),
+                },
+                "error": None,
             }
 
         if job_type == "vlm_audit":
@@ -702,6 +1211,7 @@ class Approach2Worker:
                 layer_asset_store=_layer_store,
                 source_combo_key=str(payload.get("cache_key") or ""),
                 raw_accessories=accessories or None,
+                pose_id=normalize_pose_id(payload.get("pose_id")),
             )
             render_uri = self._save_and_upload_png(dag_res.render_rgb, job_id, "outfit_render.png")
             for _fname, _rgb in getattr(dag_res, "debug_frames", {}).items():

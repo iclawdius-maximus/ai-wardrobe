@@ -640,6 +640,39 @@ class _BaseTrack1Engine:
         )
         return self._run_multiref_edit([_resize_pil(front_rgb, w, h)], prompt, seed=seed, width=w, height=h)
 
+    def generate_avatar_pose(
+        self,
+        neutral_rgb: np.ndarray,
+        pose_spec: Any,
+        *,
+        seed: int = 42,
+    ) -> np.ndarray:
+        """Generate a posed studio twin from the canonical neutral avatar via Track-1 Qwen."""
+        src_h, src_w = neutral_rgb.shape[:2]
+        if self.synthetic_mode:
+            # Preserve dimensions & identity in synthetic dry-runs with deterministic subtle shift
+            return neutral_rgb[:, :, :3].copy().astype(np.uint8)
+        h, w = DEFAULT_RENDER_HEIGHT, DEFAULT_RENDER_WIDTH
+        prompt = (
+            getattr(pose_spec, "prompt_template", None)
+            or (pose_spec.get("prompt_template") if isinstance(pose_spec, dict) else None)
+            or (
+                "Repose this exact person into a natural standing studio pose, keeping exact face, "
+                "hair, skin tone, body proportions, height, fitted base clothing, and plain #EEF0F3 "
+                "studio backdrop verbatim."
+            )
+        )
+        out = self._run_multiref_edit(
+            [_resize_pil(neutral_rgb, w, h)],
+            str(prompt),
+            seed=seed,
+            width=w,
+            height=h,
+        )
+        if out.shape[0] != src_h or out.shape[1] != src_w:
+            out = np.array(_resize_pil(out, src_w, src_h), dtype=np.uint8)
+        return out
+
     def normalize_garment_flatlay(
         self,
         garment_rgb: np.ndarray,

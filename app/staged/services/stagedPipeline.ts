@@ -19,11 +19,16 @@ import {
   type QueuedJob,
 } from '../../../lib/approach2/queue';
 import {
+  NEUTRAL_POSE_ID,
   SLOT_DISPLAY_LABEL,
   SLOT_Z_INDEX,
+  type AvatarPoseSummary,
   type AvatarProfile,
   type DigitizedGarment,
   type GarmentPhotoSource,
+  type PoseId,
+  type QueueJobItem,
+  type QueueJobStatus,
   type SavedOutfitAccessory,
   type UiGarmentSlot,
 } from '../types';
@@ -222,17 +227,23 @@ export function sendPodKeepAlive(): void {
 export async function fetchAvatarLayerAssets(
   avatarId: string,
   signal?: AbortSignal,
+  poseId?: PoseId | string,
 ): Promise<AvatarLayerAsset[]> {
   const cleanId = avatarId.trim();
   if (!cleanId) return [];
+  const cleanPose = (poseId ?? '').trim().toLowerCase();
+  const poseQuery =
+    cleanPose && cleanPose !== NEUTRAL_POSE_ID
+      ? `?pose_id=${encodeURIComponent(cleanPose)}`
+      : '';
   try {
     const res = await fetch(
-      `${ENGINE_BASE_URL}/v2/avatar/${encodeURIComponent(cleanId)}/layers`,
+      `${ENGINE_BASE_URL}/v2/avatar/${encodeURIComponent(cleanId)}/layers${poseQuery}`,
       { signal: withPostTimeout(signal) },
     );
     if (!res.ok) {
       console.warn(
-        `[staged] GET /v2/avatar/${cleanId}/layers failed (${res.status})`,
+        `[staged] GET /v2/avatar/${cleanId}/layers${poseQuery} failed (${res.status})`,
       );
       return [];
     }
@@ -243,6 +254,123 @@ export async function fetchAvatarLayerAssets(
       return [];
     }
     console.warn('[staged] fetchAvatarLayerAssets failed:', err);
+    return [];
+  }
+}
+
+/**
+ * Fetch available/cached avatar poses (`GET /v2/avatar/{avatar_id}/poses`).
+ * Returns `[]` gracefully on error so Mirror always stays unblocked on Neutral.
+ */
+export async function fetchAvatarPoses(
+  avatarId: string,
+  signal?: AbortSignal,
+): Promise<AvatarPoseSummary[]> {
+  const cleanId = avatarId.trim();
+  if (!cleanId) return [];
+  try {
+    const res = await fetch(
+      `${ENGINE_BASE_URL}/v2/avatar/${encodeURIComponent(cleanId)}/poses`,
+      { signal: withPostTimeout(signal) },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { poses?: unknown };
+    if (!Array.isArray(data?.poses)) return [];
+    return data.poses
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((row) => ({
+        avatarId: String(row.avatar_id ?? cleanId),
+        poseId: String(row.pose_id ?? NEUTRAL_POSE_ID),
+        label: String(row.label ?? row.pose_id ?? ''),
+        status: String(row.status ?? 'not_generated'),
+        imageUri: typeof row.image_uri === 'string' ? row.image_uri : null,
+        jobId: typeof row.job_id === 'string' ? row.job_id : null,
+        error: typeof row.error === 'string' ? row.error : null,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function normalizeQueueStatus(raw: unknown): QueueJobStatus {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val === 'running' || val === 'complete' || val === 'failed') return val;
+  return 'pending';
+}
+
+/**
+ * Fetch recent background & interactive jobs for a subject (`GET /v2/jobs?subject_id=...`).
+ * Powers the Addendum A Garment Queue screen.
+ */
+export async function fetchSubjectJobs(
+  subjectId: string,
+  signal?: AbortSignal,
+): Promise<QueueJobItem[]> {
+  const cleanId = subjectId.trim();
+  if (!cleanId) return [];
+  try {
+    const res = await fetch(
+      `${ENGINE_BASE_URL}/v2/jobs?subject_id=${encodeURIComponent(cleanId)}`,
+      { signal: withPostTimeout(signal) },
+    );
+    if (!res.ok) {
+      console.warn(`[staged] GET /v2/jobs?subject_id=${cleanId} failed (${res.status})`);
+      return [];
+    }
+    const data = (await res.json()) as { jobs?: unknown };
+    const rawList = Array.isArray(data?.jobs) ? data.jobs : Array.isArray(data) ? data : [];
+    const parsed: QueueJobItem[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      const id = String(row.id ?? row.job_id ?? '').trim();
+      if (!id) continue;
+      parsed.push({
+        id,
+        jobType: String(row.job_type ?? row.jobType ?? 'outfit_render'),
+        title: String(row.title ?? row.job_type ?? 'Background job'),
+        status: normalizeQueueStatus(row.status),
+        stage: String(row.stage ?? row.status ?? 'queued'),
+        poseId:
+          typeof row.pose_id === 'string'
+            ? row.pose_id
+            : typeof row.poseId === 'string'
+              ? row.poseId
+              : null,
+        garmentId:
+          typeof row.garment_id === 'string'
+            ? row.garment_id
+            : typeof row.garmentId === 'string'
+              ? row.garmentId
+              : null,
+        engine: typeof row.engine === 'string' ? row.engine : null,
+        renderUri:
+          typeof row.render_uri === 'string'
+            ? row.render_uri
+            : typeof row.renderUri === 'string'
+              ? row.renderUri
+              : null,
+        createdAt:
+          typeof row.created_at === 'string'
+            ? row.created_at
+            : typeof row.createdAt === 'string'
+              ? row.createdAt
+              : null,
+        updatedAt:
+          typeof row.updated_at === 'string'
+            ? row.updated_at
+            : typeof row.updatedAt === 'string'
+              ? row.updatedAt
+              : null,
+        error: typeof row.error === 'string' ? row.error : null,
+      });
+    }
+    return parsed;
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'AbortError' || err.message === 'CANCELLED')) {
+      return [];
+    }
+    console.warn('[staged] fetchSubjectJobs failed:', err);
     return [];
   }
 }
@@ -414,6 +542,7 @@ export async function runGarmentDigitizeStage(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           garment_id: garmentId,
+          subject_id: subjectId,
           name: displayName,
           image_url: garmentImageUri,
           garment_image_uri: garmentImageUri,
@@ -440,6 +569,8 @@ export async function runGarmentDigitizeStage(
     if (!jobId) {
       jobId = await enqueueJob('garment_digitize', {
         garment_id: garmentId,
+        subject_id: subjectId,
+        name: displayName,
         image_url: garmentImageUri,
         garment_image_uri: garmentImageUri,
         slot: draft.slot,

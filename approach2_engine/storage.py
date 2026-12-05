@@ -19,7 +19,21 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-from .cache_key import compute_avatar_hash, normalize_rendered_over
+from approach2_worker.poses import (
+    CLAIMABLE_PENDING_STAGES,
+    FANOUT_JOB_TYPES,
+    NEUTRAL_POSE_ID,
+    STAGE_QUEUED,
+    STAGE_WAITING_SLOT,
+    is_neutral_pose,
+    normalize_pose_id,
+)
+
+from .cache_key import (
+    compute_avatar_hash,
+    compute_avatar_pose_cache_key,
+    normalize_rendered_over,
+)
 
 
 def _utc_now() -> str:
@@ -31,6 +45,18 @@ def subject_id_from_avatar_id(avatar_id: str) -> Optional[str]:
     parts = (avatar_id or "").strip().split("_")
     if len(parts) >= 3 and parts[0] == "av":
         return "_".join(parts[1:-1])
+    return None
+
+
+def job_subject_id(job: Dict[str, Any]) -> Optional[str]:
+    """Resolve the owning subject_id from a job row's payload."""
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    sid = str(payload.get("subject_id") or "").strip()
+    if sid:
+        return sid
+    aid = str(payload.get("avatar_id") or "").strip()
+    if aid:
+        return subject_id_from_avatar_id(aid)
     return None
 
 
@@ -270,12 +296,28 @@ class Approach2Repository:
             return self._select_many("approach2_render_cache", {"outfit_id": f"eq.{outfit_id}"})
         return [r for r in self._render_cache.values() if r.get("outfit_id") == outfit_id]
 
-    def list_layer_assets_for_avatar(self, avatar_id: str) -> List[Dict[str, Any]]:
-        """List per-garment RGBA layer assets strictly scoped to `avatar_id`'s avatar_hash."""
+    def list_layer_assets_for_avatar(
+        self,
+        avatar_id: str,
+        pose_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """List per-garment RGBA layer assets strictly scoped to `avatar_id` and `pose_id`.
+
+        When `pose_id` is omitted or `'neutral_standing'`, only neutral layer assets are
+        returned (preserving 100% back-compat with existing Mirror & tests).
+        Pass `pose_id='all'` to retrieve layers across all poses.
+        """
         aid = (avatar_id or "").strip()
         if not aid:
             return []
         avatar_hash = compute_avatar_hash(aid)
+        raw_pose_filter = None if pose_id is None else str(pose_id).strip().lower()
+        include_all_poses = raw_pose_filter == "all"
+        target_pose = (
+            NEUTRAL_POSE_ID
+            if not raw_pose_filter or include_all_poses
+            else normalize_pose_id(raw_pose_filter)
+        )
 
         if self.use_supabase:
             rows = self._select_many(
@@ -294,7 +336,7 @@ class Approach2Repository:
                 reverse=True,
             )
 
-        by_variant: Dict[tuple[str, str, tuple[str, ...]], Dict[str, Any]] = {}
+        by_variant: Dict[tuple[str, str, str, tuple[str, ...]], Dict[str, Any]] = {}
         for row in rows:
             ck = str(row.get("cache_key") or "")
             if not ck.endswith("-layer"):
@@ -310,6 +352,9 @@ class Approach2Repository:
                 row_hash = compute_avatar_hash(str(meta["avatar_id"]))
             if row_hash != avatar_hash:
                 continue
+            row_pose = normalize_pose_id(meta.get("pose_id"))
+            if not include_all_poses and row_pose != target_pose:
+                continue
             gid = str(meta.get("garment_id") or "").strip()
             uri = str(row.get("render_uri") or "").strip()
             if not gid or not uri:
@@ -322,7 +367,7 @@ class Approach2Repository:
                 if variant == "context" and isinstance(raw_rendered_over, (list, tuple, set))
                 else []
             )
-            dedup_key = (gid, variant, tuple(rendered_over))
+            dedup_key = (gid, row_pose, variant, tuple(rendered_over))
             if dedup_key in by_variant:
                 continue
             try:
@@ -334,6 +379,7 @@ class Approach2Repository:
                 "slot": str(meta.get("slot") or ""),
                 "z_index": z_idx,
                 "uri": uri,
+                "pose_id": row_pose,
                 "variant": variant,
                 "rendered_over": rendered_over,
                 "cache_key": ck,
@@ -347,12 +393,103 @@ class Approach2Repository:
             key=lambda item: (
                 int(item["z_index"]),
                 str(item["garment_id"]),
+                str(item["pose_id"]),
                 0 if item["variant"] == "plain" else 1,
                 len(item["rendered_over"]),
                 tuple(item["rendered_over"]),
             )
         )
         return layers
+
+    def get_cached_avatar_pose(
+        self,
+        avatar_id: str,
+        pose_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Look up a cached posed twin in `approach2_render_cache` or completed `avatar_pose` jobs."""
+        aid = (avatar_id or "").strip()
+        clean_pose = normalize_pose_id(pose_id)
+        if not aid:
+            return None
+        if is_neutral_pose(clean_pose):
+            neutral_uri = self.resolve_avatar_uri(aid)
+            if not neutral_uri:
+                return None
+            return {
+                "cache_key": f"{compute_avatar_hash(aid)}:{NEUTRAL_POSE_ID}",
+                "render_uri": neutral_uri,
+                "inter_pass_qa": {"pose_id": NEUTRAL_POSE_ID, "avatar_id": aid},
+            }
+
+        pose_ck = compute_avatar_pose_cache_key(aid, clean_pose)
+        cached = self.get_cached_render(pose_ck)
+        if cached and cached.get("render_uri"):
+            return cached
+
+        # Fallback: check completed `avatar_pose` jobs for (avatar_id, pose_id)
+        if self.use_supabase:
+            row = self._select_one(
+                "approach2_jobs",
+                {
+                    "job_type": "eq.avatar_pose",
+                    "status": "eq.complete",
+                    "payload->>avatar_id": f"eq.{aid}",
+                    "payload->>pose_id": f"eq.{clean_pose}",
+                    "order": "created_at.desc",
+                },
+            )
+            if row and row.get("render_uri"):
+                return {
+                    "cache_key": pose_ck,
+                    "render_uri": row["render_uri"],
+                    "inter_pass_qa": row.get("inter_pass_qa") or {},
+                    "job_id": str(row.get("id") or ""),
+                }
+            return None
+
+        matches = [
+            j
+            for j in self._jobs.values()
+            if j.get("job_type") == "avatar_pose"
+            and j.get("status") == "complete"
+            and (j.get("payload") or {}).get("avatar_id") == aid
+            and normalize_pose_id((j.get("payload") or {}).get("pose_id")) == clean_pose
+            and j.get("render_uri")
+        ]
+        if not matches:
+            return None
+        newest = max(matches, key=lambda j: str(j.get("created_at") or ""))
+        return {
+            "cache_key": pose_ck,
+            "render_uri": newest["render_uri"],
+            "inter_pass_qa": newest.get("inter_pass_qa") or {},
+            "job_id": str(newest.get("id") or ""),
+        }
+
+    def list_cached_avatar_poses(self, avatar_id: str) -> List[Dict[str, Any]]:
+        """List all cached posed twin rows for `avatar_id`."""
+        aid = (avatar_id or "").strip()
+        if not aid:
+            return []
+        avatar_hash = compute_avatar_hash(aid)
+        if self.use_supabase:
+            return self._select_many(
+                "approach2_render_cache",
+                {
+                    "cache_key": "like.*-avatar-pose",
+                    "inter_pass_qa->>asset_kind": "eq.avatar_pose",
+                    "inter_pass_qa->>avatar_hash": f"eq.{avatar_hash}",
+                    "order": "updated_at.desc",
+                },
+            )
+        out: List[Dict[str, Any]] = []
+        for row in self._render_cache.values():
+            ck = str(row.get("cache_key") or "")
+            meta = row.get("inter_pass_qa") if isinstance(row.get("inter_pass_qa"), dict) else {}
+            if ck.endswith("-avatar-pose") and meta.get("asset_kind") == "avatar_pose":
+                if str(meta.get("avatar_hash") or "") == avatar_hash:
+                    out.append(row)
+        return out
 
     def save_cached_render(
         self,
@@ -383,13 +520,14 @@ class Approach2Repository:
         *,
         engine: Optional[str] = None,
         outfit_id: Optional[str] = None,
+        stage: str = STAGE_QUEUED,
     ) -> Dict[str, Any]:
         job_id = str(uuid.uuid4())
         row = {
             "id": job_id,
             "job_type": job_type,
             "status": "pending",
-            "stage": "queued",
+            "stage": stage,
             "engine": engine,
             "outfit_id": outfit_id,
             "payload": payload,
@@ -405,10 +543,183 @@ class Approach2Repository:
         self._jobs[job_id] = row
         return row
 
+    def update_job(self, job_id: str, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Patch fields on an `approach2_jobs` row."""
+        now = _utc_now()
+        if self.use_supabase:
+            assert self.session is not None
+            resp = self.session.patch(
+                self._rest("approach2_jobs"),
+                params={"id": f"eq.{job_id}"},
+                headers={"Prefer": "return=representation"},
+                json={**patch, "updated_at": now},
+                timeout=self.timeout,
+            )
+            resp.raise_for_status()
+            rows = resp.json()
+            return rows[0] if isinstance(rows, list) and rows else None
+        existing = self._jobs.get(job_id)
+        if existing is None:
+            return None
+        updated = {**existing, **patch, "updated_at": now}
+        self._jobs[job_id] = updated
+        return updated
+
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         if self.use_supabase:
             return self._select_one("approach2_jobs", {"id": f"eq.{job_id}"})
         return self._jobs.get(job_id)
+
+    def list_jobs_for_subject(self, subject_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """List recent jobs belonging to `subject_id` (most recently updated first)."""
+        sid = (subject_id or "").strip()
+        if not sid:
+            return []
+        cap = max(1, min(int(limit), 200))
+        if self.use_supabase:
+            return self._select_many(
+                "approach2_jobs",
+                {
+                    "or": f"(payload->>subject_id.eq.{sid},payload->>avatar_id.like.av_{sid}_*)",
+                    "order": "updated_at.desc",
+                    "limit": str(cap),
+                },
+            )
+        matching = [j for j in self._jobs.values() if job_subject_id(j) == sid]
+        matching.sort(
+            key=lambda j: (str(j.get("updated_at") or ""), str(j.get("created_at") or "")),
+            reverse=True,
+        )
+        return matching[:cap]
+
+    def find_active_pose_job(self, avatar_id: str, pose_id: str) -> Optional[Dict[str, Any]]:
+        """Find any pending/running `avatar_pose` job for `(avatar_id, pose_id)` (dedup)."""
+        aid = (avatar_id or "").strip()
+        clean_pose = normalize_pose_id(pose_id)
+        if not aid:
+            return None
+        if self.use_supabase:
+            return self._select_one(
+                "approach2_jobs",
+                {
+                    "job_type": "eq.avatar_pose",
+                    "status": "in.(pending,running)",
+                    "payload->>avatar_id": f"eq.{aid}",
+                    "payload->>pose_id": f"eq.{clean_pose}",
+                    "order": "created_at.desc",
+                },
+            )
+        active = [
+            j
+            for j in self._jobs.values()
+            if j.get("job_type") == "avatar_pose"
+            and j.get("status") in ("pending", "running")
+            and (j.get("payload") or {}).get("avatar_id") == aid
+            and normalize_pose_id((j.get("payload") or {}).get("pose_id")) == clean_pose
+        ]
+        if not active:
+            return None
+        return max(active, key=lambda j: str(j.get("created_at") or ""))
+
+    def find_active_garment_pose_job(
+        self,
+        avatar_id: str,
+        garment_id: str,
+        pose_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Find any pending/running `garment_pose_render` job for `(avatar_id, garment_id, pose_id)`."""
+        aid = (avatar_id or "").strip()
+        gid = (garment_id or "").strip()
+        clean_pose = normalize_pose_id(pose_id)
+        if not aid or not gid:
+            return None
+        if self.use_supabase:
+            return self._select_one(
+                "approach2_jobs",
+                {
+                    "job_type": "eq.garment_pose_render",
+                    "status": "in.(pending,running)",
+                    "payload->>avatar_id": f"eq.{aid}",
+                    "payload->>garment_id": f"eq.{gid}",
+                    "payload->>pose_id": f"eq.{clean_pose}",
+                    "order": "created_at.desc",
+                },
+            )
+        active = [
+            j
+            for j in self._jobs.values()
+            if j.get("job_type") == "garment_pose_render"
+            and j.get("status") in ("pending", "running")
+            and (j.get("payload") or {}).get("avatar_id") == aid
+            and (j.get("payload") or {}).get("garment_id") == gid
+            and normalize_pose_id((j.get("payload") or {}).get("pose_id")) == clean_pose
+        ]
+        if not active:
+            return None
+        return max(active, key=lambda j: str(j.get("created_at") or ""))
+
+    def count_in_flight_fanout_jobs(self, subject_id: str) -> int:
+        """Count non-interactive fan-out jobs currently in flight for `subject_id`.
+
+        In-flight means `status='running'` OR (`status='pending'` AND claimable stage).
+        `stage='waiting_slot'` jobs are queued behind the concurrency cap and do not count.
+        """
+        sid = (subject_id or "").strip()
+        if not sid:
+            return 0
+        if self.use_supabase:
+            rows = self._select_many(
+                "approach2_jobs",
+                {
+                    "job_type": "in.(avatar_pose,garment_pose_render)",
+                    "status": "in.(pending,running)",
+                    "or": f"(payload->>subject_id.eq.{sid},payload->>avatar_id.like.av_{sid}_*)",
+                    "limit": "50",
+                },
+            )
+        else:
+            rows = [
+                j
+                for j in self._jobs.values()
+                if j.get("job_type") in FANOUT_JOB_TYPES
+                and j.get("status") in ("pending", "running")
+                and job_subject_id(j) == sid
+            ]
+        count = 0
+        for row in rows:
+            st = str(row.get("status") or "")
+            stg = str(row.get("stage") or "")
+            if st == "running" or (st == "pending" and stg in CLAIMABLE_PENDING_STAGES):
+                count += 1
+        return count
+
+    def list_waiting_fanout_jobs(self, subject_id: str) -> List[Dict[str, Any]]:
+        """List throttled fan-out jobs (`stage='waiting_slot'`) FIFO for `subject_id`."""
+        sid = (subject_id or "").strip()
+        if not sid:
+            return []
+        if self.use_supabase:
+            return self._select_many(
+                "approach2_jobs",
+                {
+                    "job_type": "in.(avatar_pose,garment_pose_render)",
+                    "status": "eq.pending",
+                    "stage": f"eq.{STAGE_WAITING_SLOT}",
+                    "or": f"(payload->>subject_id.eq.{sid},payload->>avatar_id.like.av_{sid}_*)",
+                    "order": "created_at.asc",
+                    "limit": "50",
+                },
+            )
+        waiting = [
+            j
+            for j in self._jobs.values()
+            if j.get("job_type") in FANOUT_JOB_TYPES
+            and j.get("status") == "pending"
+            and j.get("stage") == STAGE_WAITING_SLOT
+            and job_subject_id(j) == sid
+        ]
+        waiting.sort(key=lambda j: str(j.get("created_at") or ""))
+        return waiting
 
     def list_pending_queued_jobs(self) -> List[Dict[str, Any]]:
         """List jobs waiting to be claimed (`status='pending' AND stage='queued'`)."""
@@ -428,29 +739,34 @@ class Approach2Repository:
             if j.get("status") == "pending" and j.get("stage") == "queued"
         ]
 
-    def find_active_render_job(self, outfit_id: str) -> Optional[Dict[str, Any]]:
-        """Newest pending/running `outfit_render` job for outfit_id (dedup guard).
+    def find_active_render_job(
+        self,
+        outfit_id: str,
+        cache_key: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Newest pending/running `outfit_render` job for outfit_id (and optional cache_key).
 
         J 2026-12-04 incident: repeated Mirror probes for the same combo enqueued
         5 identical GPU jobs because nothing deduped in-flight renders. Any new
         render request for an outfit that already has a live job must adopt it.
         """
         if self.use_supabase:
-            return self._select_one(
-                "approach2_jobs",
-                {
-                    "outfit_id": f"eq.{outfit_id}",
-                    "job_type": "eq.outfit_render",
-                    "status": "in.(pending,running)",
-                    "order": "created_at.desc",
-                },
-            )
+            params: Dict[str, str] = {
+                "outfit_id": f"eq.{outfit_id}",
+                "job_type": "eq.outfit_render",
+                "status": "in.(pending,running)",
+                "order": "created_at.desc",
+            }
+            if cache_key:
+                params["payload->>cache_key"] = f"eq.{cache_key}"
+            return self._select_one("approach2_jobs", params)
         active = [
             j
             for j in self._jobs.values()
             if j.get("outfit_id") == outfit_id
             and j.get("job_type") == "outfit_render"
             and j.get("status") in ("pending", "running")
+            and (not cache_key or (j.get("payload") or {}).get("cache_key") == cache_key)
         ]
         if not active:
             return None

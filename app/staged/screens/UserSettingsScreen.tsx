@@ -1,0 +1,322 @@
+import React from 'react';
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { Image } from 'expo-image';
+import {
+  ICON_APPEARANCE_MUTED,
+  ICON_BODY_INK,
+  ICON_CHEVRON_LEFT_INK,
+  ICON_CHEVRON_RIGHT_INK,
+  ICON_QUEUE_INK,
+  ICON_SLIDERS_MUTED,
+} from '../components/StudioIcons';
+import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
+
+export interface UserSettingsScreenProps {
+  onBack: () => void;
+  onAvatarUpload: () => void;
+  onOpenGarmentQueue: () => void;
+}
+
+/**
+ * User Settings screen (Addendum A):
+ * Entry point = gear icon button on post-graduation headers (Closet / Favorites / Mirror).
+ * Contains:
+ *   - "Avatar Upload" button launching the existing `retake_body` graduated re-capture flow
+ *   - "Garment Queue" row navigating to the live Garment Queue screen
+ *   - Disabled placeholder rows for future Style preferences and Appearance settings
+ */
+export function UserSettingsScreen({
+  onBack,
+  onAvatarUpload,
+  onOpenGarmentQueue,
+}: UserSettingsScreenProps) {
+  return (
+    <View style={styles.root} testID="user-settings-screen">
+      {/* Header */}
+      <View style={styles.header}>
+        <TouchableOpacity
+          testID="settings-back-btn"
+          style={styles.backBtn}
+          onPress={onBack}
+          accessibilityRole="button"
+          accessibilityLabel="Back to Closet"
+          hitSlop={{ top: 8, right: 8, bottom: 8, left: 8 }}
+        >
+          <Image
+            source={{ uri: ICON_CHEVRON_LEFT_INK }}
+            style={styles.backIcon}
+            contentFit="contain"
+          />
+        </TouchableOpacity>
+        <Text style={styles.headerTitle}>Settings</Text>
+        <View style={styles.headerSpacer} />
+      </View>
+
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Studio & Processing */}
+        <Text style={styles.sectionLabel}>STUDIO</Text>
+        <View style={styles.cardGroup}>
+          <TouchableOpacity
+            testID="settings-avatar-upload-btn"
+            style={styles.row}
+            onPress={onAvatarUpload}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Avatar Upload"
+          >
+            <View style={styles.rowIconTile}>
+              <Image
+                source={{ uri: ICON_BODY_INK }}
+                style={styles.rowIcon}
+                contentFit="contain"
+              />
+            </View>
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>Avatar Upload</Text>
+              <Text style={styles.rowSubtitle}>
+                Retake or replace your full-body studio twin
+              </Text>
+            </View>
+            <Image
+              source={{ uri: ICON_CHEVRON_RIGHT_INK }}
+              style={styles.chevronIcon}
+              contentFit="contain"
+            />
+          </TouchableOpacity>
+
+          <View style={styles.rowDivider} />
+
+          <TouchableOpacity
+            testID="settings-garment-queue-row"
+            style={styles.row}
+            onPress={onOpenGarmentQueue}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Garment Queue"
+          >
+            <View style={styles.rowIconTile}>
+              <Image
+                source={{ uri: ICON_QUEUE_INK }}
+                style={styles.rowIcon}
+                contentFit="contain"
+              />
+            </View>
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>Garment Queue</Text>
+              <Text style={styles.rowSubtitle}>
+                Track pose fan-out, digitization, and render jobs
+              </Text>
+            </View>
+            <Image
+              source={{ uri: ICON_CHEVRON_RIGHT_INK }}
+              style={styles.chevronIcon}
+              contentFit="contain"
+            />
+          </TouchableOpacity>
+        </View>
+
+        {/* Future Preferences (disabled placeholders per Addendum A) */}
+        <Text style={styles.sectionLabel}>PREFERENCES</Text>
+        <View style={styles.cardGroup}>
+          <TouchableOpacity
+            testID="settings-style-prefs-row"
+            style={[styles.row, styles.rowDisabled]}
+            disabled
+            accessibilityRole="button"
+            accessibilityState={{ disabled: true }}
+            accessibilityLabel="Style preferences"
+          >
+            <View style={[styles.rowIconTile, styles.rowIconTileDisabled]}>
+              <Image
+                source={{ uri: ICON_SLIDERS_MUTED }}
+                style={styles.rowIcon}
+                contentFit="contain"
+              />
+            </View>
+            <View style={styles.rowBody}>
+              <Text style={[styles.rowTitle, styles.rowTitleDisabled]}>
+                Style preferences
+              </Text>
+              <Text style={styles.rowSubtitleDisabled}>
+                Fit profile, color palette, and outfit scoring
+              </Text>
+            </View>
+            <View style={styles.soonBadge}>
+              <Text style={styles.soonBadgeText}>SOON</Text>
+            </View>
+          </TouchableOpacity>
+
+          <View style={styles.rowDivider} />
+
+          <TouchableOpacity
+            testID="settings-appearance-row"
+            style={[styles.row, styles.rowDisabled]}
+            disabled
+            accessibilityRole="button"
+            accessibilityState={{ disabled: true }}
+            accessibilityLabel="Appearance"
+          >
+            <View style={[styles.rowIconTile, styles.rowIconTileDisabled]}>
+              <Image
+                source={{ uri: ICON_APPEARANCE_MUTED }}
+                style={styles.rowIcon}
+                contentFit="contain"
+              />
+            </View>
+            <View style={styles.rowBody}>
+              <Text style={[styles.rowTitle, styles.rowTitleDisabled]}>
+                Appearance
+              </Text>
+              <Text style={styles.rowSubtitleDisabled}>
+                Studio Plaster light and Graphite dark theme
+              </Text>
+            </View>
+            <View style={styles.soonBadge}>
+              <Text style={styles.soonBadgeText}>SOON</Text>
+            </View>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: STUDIO.bg,
+    paddingTop: 58,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.page,
+    paddingBottom: SPACING.md,
+  },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.surface,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backIcon: {
+    width: 18,
+    height: 18,
+  },
+  headerTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: -0.6,
+    color: STUDIO.ink,
+  },
+  headerSpacer: {
+    width: 38,
+  },
+  scrollContent: {
+    paddingHorizontal: SPACING.page,
+    paddingBottom: SPACING.xl,
+  },
+  sectionLabel: {
+    ...MONO_TEXT,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.0,
+    color: STUDIO.inkMuted,
+    marginTop: SPACING.md,
+    marginBottom: SPACING.xs,
+    marginLeft: SPACING.xxs,
+  },
+  cardGroup: {
+    backgroundColor: STUDIO.surface,
+    borderRadius: RADIUS.card,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    overflow: 'hidden',
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 14,
+    gap: SPACING.grid,
+  },
+  rowDisabled: {
+    opacity: 0.62,
+  },
+  rowDivider: {
+    height: 1,
+    backgroundColor: STUDIO.borderHairline,
+    marginLeft: 64,
+  },
+  rowIconTile: {
+    width: 36,
+    height: 36,
+    borderRadius: RADIUS.sm,
+    backgroundColor: STUDIO.backdropPlasterLight,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowIconTileDisabled: {
+    backgroundColor: STUDIO.surfaceSubtle,
+  },
+  rowIcon: {
+    width: 18,
+    height: 18,
+  },
+  rowBody: {
+    flex: 1,
+    gap: 2,
+  },
+  rowTitle: {
+    fontSize: 15.5,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    color: STUDIO.ink,
+  },
+  rowTitleDisabled: {
+    color: STUDIO.inkSecondary,
+  },
+  rowSubtitle: {
+    fontSize: 12.5,
+    color: STUDIO.inkSecondary,
+  },
+  rowSubtitleDisabled: {
+    fontSize: 12.5,
+    color: STUDIO.inkMuted,
+  },
+  chevronIcon: {
+    width: 16,
+    height: 16,
+  },
+  soonBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  soonBadgeText: {
+    ...MONO_TEXT,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    color: STUDIO.inkMuted,
+  },
+});

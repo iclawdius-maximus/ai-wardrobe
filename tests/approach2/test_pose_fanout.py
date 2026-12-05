@@ -1,0 +1,756 @@
+"""Tests for Addendum A — Proactive garment-pose fan-out, dedup, concurrency cap,
+pose-scoped caching, GET /v2/jobs, and worker `avatar_pose` / `garment_pose_render` QA.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import sys
+import types
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from unittest.mock import MagicMock
+
+import numpy as np
+
+from approach2_engine.cache_key import (
+    compute_avatar_hash,
+    compute_avatar_pose_cache_key,
+    compute_layer_asset_cache_key as engine_layer_key,
+    compute_layer_context_cache_key as engine_ctx_key,
+    compute_outfit_cache_key as engine_outfit_key,
+)
+from approach2_engine.config import EngineConfig
+from approach2_engine.fanout import PoseFanoutOrchestrator
+from approach2_engine.models import GarmentDigitizeRequest, OutfitCreateRequest, OutfitLayerInput, OutfitRenderRequest
+from approach2_engine.storage import Approach2Repository
+from approach2_worker.config import WorkerConfig
+from approach2_worker.perception import PerceptionBundle
+from approach2_worker.poses import (
+    FANOUT_MAX_CONCURRENT_PER_SUBJECT,
+    NEUTRAL_POSE_ID,
+    P1_ACTIVE_POSE_IDS,
+    P1_NON_NEUTRAL_POSE_IDS,
+    POSE_CATALOG,
+    STAGE_QUEUED,
+    STAGE_WAITING_SLOT,
+    get_active_non_neutral_poses,
+    pose_avatar_storage_path,
+    pose_layer_storage_path,
+)
+from approach2_worker.supabase_client import Approach2SupabaseClient
+from approach2_worker.track2_dag import (
+    LAYER_ASSET_ENGINE,
+    compute_avatar_pose_cache_key as worker_pose_key,
+    compute_layer_asset_cache_key as worker_layer_key,
+    compute_layer_context_cache_key as worker_ctx_key,
+    compute_outfit_cache_key as worker_outfit_key,
+)
+from approach2_worker.worker import Approach2Worker, scale_normalize_pose_height
+
+
+def _load_engine_app(monkeypatch):
+    """Import `approach2_engine.app` cleanly even when FastAPI isn't installed in local venv."""
+    try:
+        import fastapi  # type: ignore  # noqa: F401
+        has_fastapi = True
+    except ImportError:
+        has_fastapi = False
+
+    if not has_fastapi:
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_cors = types.ModuleType("fastapi.middleware.cors")
+
+        class _HTTPException(Exception):
+            def __init__(self, status_code: int, detail: str) -> None:
+                super().__init__(detail)
+                self.status_code = status_code
+                self.detail = detail
+
+        class _FastAPI:
+            def __init__(self, **kwargs: Any) -> None:
+                self.routes_map: Dict[tuple[str, str], Any] = {}
+                self.state = types.SimpleNamespace()
+
+            def add_middleware(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            def get(self, path: str, **kwargs: Any):
+                def _dec(fn):
+                    self.routes_map[("GET", path)] = fn
+                    return fn
+                return _dec
+
+            def post(self, path: str, **kwargs: Any):
+                def _dec(fn):
+                    self.routes_map[("POST", path)] = fn
+                    return fn
+                return _dec
+
+        fake_fastapi.FastAPI = _FastAPI  # type: ignore[attr-defined]
+        fake_fastapi.HTTPException = _HTTPException  # type: ignore[attr-defined]
+        fake_cors.CORSMiddleware = object  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "fastapi", fake_fastapi)
+        monkeypatch.setitem(sys.modules, "fastapi.middleware", types.ModuleType("fastapi.middleware"))
+        monkeypatch.setitem(sys.modules, "fastapi.middleware.cors", fake_cors)
+
+    if "approach2_engine.app" in sys.modules:
+        del sys.modules["approach2_engine.app"]
+    return importlib.import_module("approach2_engine.app")
+
+
+def _seed_subject_with_avatar(repo: Approach2Repository, subject_id: str = "subj_fan") -> str:
+    avatar_id = f"av_{subject_id}_mode3a"
+    repo.save_subject(
+        subject_id,
+        {
+            "avatar_id": avatar_id,
+            "avatar_twin_uri": f"https://cdn.example.com/captures/{subject_id}/twin.png",
+            "avatar_preview_uri": f"https://cdn.example.com/captures/{subject_id}/front.jpg",
+            "measurements_cm": {"chest_cm": 98.0, "waist_cm": 82.0},
+        },
+    )
+    return avatar_id
+
+
+def _create_completed_digitize_job(
+    repo: Approach2Repository,
+    *,
+    subject_id: str,
+    avatar_id: str,
+    garment_id: str,
+    slot: str = "inner_top",
+    name: str = "White Tee",
+) -> Dict[str, Any]:
+    job = repo.enqueue_job(
+        job_type="garment_digitize",
+        engine="perception",
+        payload={
+            "garment_id": garment_id,
+            "subject_id": subject_id,
+            "avatar_id": avatar_id,
+            "name": name,
+            "slot": slot,
+            "z_index": 20 if slot == "inner_top" else 10,
+            "size_label": "M",
+            "image_url": f"https://cdn.example.com/{garment_id}_orig.jpg",
+            "source": "flat-lay",
+        },
+    )
+    updated = repo.update_job(
+        str(job["id"]),
+        {
+            "status": "complete",
+            "stage": "complete",
+            "render_uri": f"https://cdn.example.com/{garment_id}_cutout.png",
+            "result": {
+                "cutout_uri": f"https://cdn.example.com/{garment_id}_cutout.png",
+                "garment_photo_type": "flat-lay",
+                "original_image_uri": f"https://cdn.example.com/{garment_id}_orig.jpg",
+            },
+        },
+    )
+    assert updated is not None
+    return updated
+
+
+# ---------------------------------------------------------------------------
+# 1. Pose catalog & cache key parity / neutral immutability
+# ---------------------------------------------------------------------------
+
+
+def test_p1_pose_catalog_and_neutral_cache_key_immutability() -> None:
+    assert P1_ACTIVE_POSE_IDS == ("neutral_standing", "three_quarter_turn", "hand_on_hip")
+    assert P1_NON_NEUTRAL_POSE_IDS == ("three_quarter_turn", "hand_on_hip")
+    assert all(not p.is_neutral for p in get_active_non_neutral_poses())
+    assert POSE_CATALOG["three_quarter_turn"].arcface_min_cosine == 0.58
+    assert POSE_CATALOG["hand_on_hip"].arcface_min_cosine == 0.65
+
+    avatar_id = "av_subj_cache_mode3a"
+    av_hash = compute_avatar_hash(avatar_id)
+    gid = "g_tee_1"
+    z = 20
+
+    # Neutral key MUST remain byte-identical to pre-pose formula: sha256(avatar_hash:garment_id:z_index) + '-layer'
+    expected_legacy_neutral = (
+        hashlib.sha256(f"{av_hash}:{gid}:{z}".encode("utf-8")).hexdigest() + "-layer"
+    )
+    assert engine_layer_key(avatar_id, gid, z) == expected_legacy_neutral
+    assert engine_layer_key(avatar_id, gid, z, NEUTRAL_POSE_ID) == expected_legacy_neutral
+    assert worker_layer_key(avatar_id, gid, z) == expected_legacy_neutral
+    assert worker_layer_key(avatar_id, gid, z, NEUTRAL_POSE_ID) == expected_legacy_neutral
+
+    # Non-neutral pose key MUST follow Addendum A formula: avatar_hash:garment_id:pose_id:z_index
+    expected_34 = (
+        hashlib.sha256(f"{av_hash}:{gid}:three_quarter_turn:{z}".encode("utf-8")).hexdigest()
+        + "-layer"
+    )
+    assert engine_layer_key(avatar_id, gid, z, "three_quarter_turn") == expected_34
+    assert worker_layer_key(avatar_id, gid, z, "three_quarter_turn") == expected_34
+    assert expected_34 != expected_legacy_neutral
+
+    # Context keys & outfit keys parity + neutral stability
+    assert engine_ctx_key(av_hash, gid, z, ["g_bot"]) == worker_ctx_key(av_hash, gid, z, ["g_bot"])
+    assert engine_ctx_key(av_hash, gid, z, ["g_bot"], "hand_on_hip") == worker_ctx_key(
+        av_hash, gid, z, ["g_bot"], "hand_on_hip"
+    )
+    assert engine_ctx_key(av_hash, gid, z, ["g_bot"], "hand_on_hip") != engine_ctx_key(
+        av_hash, gid, z, ["g_bot"], NEUTRAL_POSE_ID
+    )
+
+    layers = [{"garment_id": gid, "slot": "inner_top", "z_index": 20, "size": "M"}]
+    styling = {"tuck_mode": "untucked", "outerwear_closure": "open", "sleeve_style": "full"}
+    assert engine_outfit_key(avatar_id, layers, styling) == worker_outfit_key(
+        avatar_id, layers, styling
+    )
+    assert engine_outfit_key(avatar_id, layers, styling, pose_id=NEUTRAL_POSE_ID) == engine_outfit_key(
+        avatar_id, layers, styling
+    )
+    assert engine_outfit_key(avatar_id, layers, styling, pose_id="three_quarter_turn") != engine_outfit_key(
+        avatar_id, layers, styling
+    )
+    assert compute_avatar_pose_cache_key(avatar_id, "hand_on_hip") == worker_pose_key(
+        avatar_id, "hand_on_hip"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2. Fan-out enqueue, ordering (avatar_pose -> garment_pose_render), and dedup
+# ---------------------------------------------------------------------------
+
+
+def test_fanout_enqueues_avatar_poses_first_and_chains_garment_renders_after_pose_exists() -> None:
+    repo = Approach2Repository()
+    avatar_id = _seed_subject_with_avatar(repo, "subj_chain")
+    nudges: List[int] = []
+    orch = PoseFanoutOrchestrator(repo, on_nudge=lambda: nudges.append(1))
+
+    dig1 = _create_completed_digitize_job(
+        repo, subject_id="subj_chain", avatar_id=avatar_id, garment_id="g_tee_1"
+    )
+    res1 = orch.on_garment_digitize_complete(dig1)
+
+    # Exactly 2 `avatar_pose` jobs enqueued (three_quarter_turn, hand_on_hip); ZERO neutral jobs;
+    # ZERO `garment_pose_render` jobs yet because posed twins do not exist!
+    all_jobs = repo.list_jobs_for_subject("subj_chain", limit=50)
+    pose_jobs = [j for j in all_jobs if j["job_type"] == "avatar_pose"]
+    render_jobs = [j for j in all_jobs if j["job_type"] == "garment_pose_render"]
+
+    assert len(res1["enqueued"]) == 2
+    assert len(pose_jobs) == 2
+    assert {j["payload"]["pose_id"] for j in pose_jobs} == {"three_quarter_turn", "hand_on_hip"}
+    assert NEUTRAL_POSE_ID not in {j["payload"]["pose_id"] for j in pose_jobs}
+    assert len(render_jobs) == 0
+
+    # Digitize a SECOND garment while both `avatar_pose` jobs are still pending -> MUST dedup `avatar_pose`!
+    dig2 = _create_completed_digitize_job(
+        repo,
+        subject_id="subj_chain",
+        avatar_id=avatar_id,
+        garment_id="g_jeans_1",
+        slot="bottom",
+        name="Black Jeans",
+    )
+    res2 = orch.on_garment_digitize_complete(dig2)
+    assert len(res2["enqueued"]) == 0  # Both avatar_pose jobs deduped!
+
+    pose_jobs_after = [
+        j for j in repo.list_jobs_for_subject("subj_chain", limit=50) if j["job_type"] == "avatar_pose"
+    ]
+    assert len(pose_jobs_after) == 2
+    for pj in pose_jobs_after:
+        chained_ids = [g["garment_id"] for g in pj["payload"]["chained_garments"]]
+        assert chained_ids == ["g_tee_1", "g_jeans_1"]
+
+    # Complete `three_quarter_turn` avatar_pose -> chains `garment_pose_render` for BOTH garments!
+    tq_job = next(j for j in pose_jobs_after if j["payload"]["pose_id"] == "three_quarter_turn")
+    tq_done = repo.update_job(
+        str(tq_job["id"]),
+        {
+            "status": "complete",
+            "stage": "complete",
+            "render_uri": "https://cdn.example.com/captures/subj_chain/poses/three_quarter_turn/avatar_pose.png",
+        },
+    )
+    assert tq_done is not None
+    chain_res = orch.on_avatar_pose_finished(tq_done)
+    assert len(chain_res["enqueued"]) == 2
+    for rj in chain_res["enqueued"]:
+        assert rj["job_type"] == "garment_pose_render"
+        assert rj["payload"]["pose_id"] == "three_quarter_turn"
+    assert {rj["payload"]["garment_id"] for rj in chain_res["enqueued"]} == {"g_tee_1", "g_jeans_1"}
+
+
+def test_fanout_skips_avatar_pose_when_cached_and_enqueues_garment_pose_render_directly() -> None:
+    repo = Approach2Repository()
+    avatar_id = _seed_subject_with_avatar(repo, "subj_cached")
+    orch = PoseFanoutOrchestrator(repo)
+
+    # Pre-populate both non-neutral pose twins in cache
+    av_hash = compute_avatar_hash(avatar_id)
+    for pid in P1_NON_NEUTRAL_POSE_IDS:
+        repo.save_cached_render(
+            cache_key=compute_avatar_pose_cache_key(avatar_id, pid),
+            outfit_id=f"pose:{av_hash}:{pid}",
+            engine="track1_qwen",
+            render_uri=f"https://cdn.example.com/captures/subj_cached/poses/{pid}/avatar_pose.png",
+            inter_pass_qa={
+                "asset_kind": "avatar_pose",
+                "avatar_id": avatar_id,
+                "avatar_hash": av_hash,
+                "pose_id": pid,
+            },
+        )
+
+    dig = _create_completed_digitize_job(
+        repo, subject_id="subj_cached", avatar_id=avatar_id, garment_id="g_coat_1", slot="outerwear"
+    )
+    res = orch.on_garment_digitize_complete(dig)
+    assert len(res["enqueued"]) == 2
+    assert all(j["job_type"] == "garment_pose_render" for j in res["enqueued"])
+    assert {j["payload"]["pose_id"] for j in res["enqueued"]} == set(P1_NON_NEUTRAL_POSE_IDS)
+
+    # Zero `avatar_pose` jobs created
+    pose_jobs = [
+        j for j in repo.list_jobs_for_subject("subj_cached", limit=50) if j["job_type"] == "avatar_pose"
+    ]
+    assert len(pose_jobs) == 0
+
+
+# ---------------------------------------------------------------------------
+# 3. Concurrency cap (max 2 fan-out in flight per subject; interactive never blocked)
+# ---------------------------------------------------------------------------
+
+
+def test_concurrency_cap_limits_fanout_to_two_in_flight_and_never_blocks_interactive(
+    monkeypatch,
+) -> None:
+    repo = Approach2Repository()
+    avatar_id = _seed_subject_with_avatar(repo, "subj_cap")
+    av_hash = compute_avatar_hash(avatar_id)
+    for pid in P1_NON_NEUTRAL_POSE_IDS:
+        repo.save_cached_render(
+            cache_key=compute_avatar_pose_cache_key(avatar_id, pid),
+            outfit_id=f"pose:{av_hash}:{pid}",
+            engine="track1_qwen",
+            render_uri=f"https://cdn.example.com/captures/subj_cap/poses/{pid}/avatar_pose.png",
+            inter_pass_qa={
+                "asset_kind": "avatar_pose",
+                "avatar_id": avatar_id,
+                "avatar_hash": av_hash,
+                "pose_id": pid,
+            },
+        )
+
+    app_mod = _load_engine_app(monkeypatch)
+    app = app_mod.create_app(
+        config=EngineConfig(
+            supabase_url="",
+            supabase_service_key="",
+            gemini_api_key="",
+            vlm_provider="none",
+        ),
+        repo=repo,
+    )
+    orch: PoseFanoutOrchestrator = app.state.fanout
+
+    # Digitize 3 garments -> 6 `garment_pose_render` fan-out jobs total
+    for idx in range(1, 4):
+        dig = _create_completed_digitize_job(
+            repo,
+            subject_id="subj_cap",
+            avatar_id=avatar_id,
+            garment_id=f"g_item_{idx}",
+            name=f"Tee {idx}",
+        )
+        orch.on_garment_digitize_complete(dig)
+
+    fanout_jobs = [
+        j
+        for j in repo.list_jobs_for_subject("subj_cap", limit=50)
+        if j["job_type"] == "garment_pose_render"
+    ]
+    assert len(fanout_jobs) == 6
+    queued_in_flight = [j for j in fanout_jobs if j["stage"] == STAGE_QUEUED]
+    waiting_slot = [j for j in fanout_jobs if j["stage"] == STAGE_WAITING_SLOT]
+    assert len(queued_in_flight) == FANOUT_MAX_CONCURRENT_PER_SUBJECT == 2
+    assert len(waiting_slot) == 4
+    assert repo.count_in_flight_fanout_jobs("subj_cap") == 2
+
+    # Interactive job (`outfit_render` & `garment_digitize`) MUST enqueue immediately with `stage='queued'`
+    post_outfits = app.routes_map[("POST", "/v2/outfits")]
+    post_render = app.routes_map[("POST", "/v2/outfits/{outfit_id}/render")]
+    post_dig = app.routes_map[("POST", "/v2/garments/digitize")]
+
+    out_spec = post_outfits(
+        OutfitCreateRequest(
+            outfit_id="out_interactive_1",
+            avatar_id=avatar_id,
+            layers=[OutfitLayerInput(garment_id="g_item_1", slot="inner_top", z_index=20)],
+        )
+    )
+    render_resp = post_render(out_spec.outfit_id, OutfitRenderRequest(engine="track2_vton"))
+    assert render_resp.job_id is not None
+    interactive_render = repo.get_job(render_resp.job_id)
+    assert interactive_render is not None
+    assert interactive_render["stage"] == STAGE_QUEUED
+
+    dig_resp = post_dig(
+        GarmentDigitizeRequest(
+            subject_id="subj_cap",
+            avatar_id=avatar_id,
+            garment_id="g_interactive_4",
+            image_url="https://cdn.example.com/g4.jpg",
+            slot="bottom",
+        )
+    )
+    assert dig_resp.job_id is not None
+    interactive_dig = repo.get_job(dig_resp.job_id)
+    assert interactive_dig is not None
+    assert interactive_dig["stage"] == STAGE_QUEUED
+
+    # Completing 1 in-flight fan-out job promotes exactly 1 `waiting_slot` job to `queued`
+    first_in_flight = queued_in_flight[0]
+    done_fanout = repo.update_job(
+        str(first_in_flight["id"]),
+        {"status": "complete", "stage": "complete", "render_uri": "https://cdn.example.com/layer1.png"},
+    )
+    assert done_fanout is not None
+    promoted = orch.on_job_observed(done_fanout)["promoted"]
+    assert len(promoted) == 1
+    assert promoted[0]["stage"] == STAGE_QUEUED
+    assert repo.count_in_flight_fanout_jobs("subj_cap") == 2
+
+    # Failing 1 in-flight fan-out job also frees the slot and promotes next waiting job
+    second_in_flight = queued_in_flight[1]
+    failed_fanout = repo.update_job(
+        str(second_in_flight["id"]),
+        {"status": "failed", "stage": "failed", "error": "QA gate failed"},
+    )
+    assert failed_fanout is not None
+    promoted2 = orch.on_job_observed(failed_fanout)["promoted"]
+    assert len(promoted2) == 1
+    assert repo.count_in_flight_fanout_jobs("subj_cap") == 2
+
+
+def test_worker_supabase_client_prioritizes_interactive_jobs_over_fanout() -> None:
+    supa = Approach2SupabaseClient(url="https://supa.example.com", service_role_key="secret")
+    calls: List[Dict[str, str]] = []
+
+    def _fake_get(url: str, params: Dict[str, str], timeout: int):
+        calls.append(dict(params))
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        # First query checks interactive jobs; return one interactive job
+        if "not.in.(avatar_pose,garment_pose_render)" in params.get("job_type", ""):
+            resp.json.return_value = [{"id": "job_interactive", "job_type": "outfit_render"}]
+        else:
+            resp.json.return_value = [{"id": "job_fanout", "job_type": "avatar_pose"}]
+        return resp
+
+    supa.session.get = _fake_get  # type: ignore[method-assign]
+    picked = supa.fetch_next_pending_job()
+    assert picked is not None
+    assert picked["id"] == "job_interactive"
+    assert len(calls) == 1
+    assert calls[0]["stage"] == "in.(queued,requeued_after_restart)"
+
+
+# ---------------------------------------------------------------------------
+# 4. Engine endpoints: GET /v2/jobs?subject_id=... & pose-scoped /layers
+# ---------------------------------------------------------------------------
+
+
+def test_engine_get_jobs_and_pose_scoped_layers_isolation(monkeypatch) -> None:
+    repo = Approach2Repository()
+    avatar_id = _seed_subject_with_avatar(repo, "subj_api")
+    av_hash = compute_avatar_hash(avatar_id)
+
+    app_mod = _load_engine_app(monkeypatch)
+    app = app_mod.create_app(
+        config=EngineConfig(
+            supabase_url="",
+            supabase_service_key="",
+            gemini_api_key="",
+            vlm_provider="none",
+        ),
+        repo=repo,
+    )
+
+    # Store a neutral layer and a three_quarter_turn layer for the same garment
+    neutral_key = engine_layer_key(avatar_id, "g_tee", 20, NEUTRAL_POSE_ID)
+    pose_key = engine_layer_key(avatar_id, "g_tee", 20, "three_quarter_turn")
+    repo.save_cached_render(
+        cache_key=neutral_key,
+        outfit_id=f"layer:{av_hash}:g_tee",
+        engine=LAYER_ASSET_ENGINE,
+        render_uri="https://cdn.example.com/neutral_tee.png",
+        inter_pass_qa={
+            "asset_kind": "layer",
+            "variant": "plain",
+            "avatar_hash": av_hash,
+            "garment_id": "g_tee",
+            "slot": "inner_top",
+            "z_index": 20,
+        },
+    )
+    repo.save_cached_render(
+        cache_key=pose_key,
+        outfit_id=f"layer:{av_hash}:g_tee:three_quarter_turn",
+        engine=LAYER_ASSET_ENGINE,
+        render_uri="https://cdn.example.com/poses/three_quarter_turn/tee.png",
+        inter_pass_qa={
+            "asset_kind": "layer",
+            "variant": "plain",
+            "pose_id": "three_quarter_turn",
+            "avatar_hash": av_hash,
+            "garment_id": "g_tee",
+            "slot": "inner_top",
+            "z_index": 20,
+        },
+    )
+
+    get_layers = app.routes_map[("GET", "/v2/avatar/{avatar_id}/layers")]
+    neutral_resp = get_layers(avatar_id)
+    assert len(neutral_resp.layers) == 1
+    assert neutral_resp.layers[0].uri == "https://cdn.example.com/neutral_tee.png"
+    assert neutral_resp.layers[0].pose_id == NEUTRAL_POSE_ID
+
+    pose_resp = get_layers(avatar_id, pose_id="three_quarter_turn")
+    assert len(pose_resp.layers) == 1
+    assert pose_resp.layers[0].uri == "https://cdn.example.com/poses/three_quarter_turn/tee.png"
+    assert pose_resp.layers[0].pose_id == "three_quarter_turn"
+
+    # Enqueue jobs of multiple types and query GET /v2/jobs?subject_id=...
+    repo.enqueue_job(
+        job_type="avatar",
+        payload={"subject_id": "subj_api", "avatar_id": avatar_id, "mode": "mode3a"},
+    )
+    dig = _create_completed_digitize_job(
+        repo, subject_id="subj_api", avatar_id=avatar_id, garment_id="g_hoodie", name="Grey Hoodie"
+    )
+    # Querying GET /v2/jobs also reconciles the completed digitize job and returns friendly titles
+    list_jobs = app.routes_map[("GET", "/v2/jobs")]
+    jobs_resp = list_jobs(subject_id="subj_api")
+    types_returned = {j.job_type for j in jobs_resp.jobs}
+    assert "avatar" in types_returned
+    assert "garment_digitize" in types_returned
+    assert "avatar_pose" in types_returned
+    dig_row = next(j for j in jobs_resp.jobs if j.id == str(dig["id"]))
+    assert dig_row.title == "Digitize · Grey Hoodie"
+    pose_rows = [j for j in jobs_resp.jobs if j.job_type == "avatar_pose"]
+    assert {r.pose_id for r in pose_rows} == {"three_quarter_turn", "hand_on_hip"}
+    assert any("3/4 Turn" in r.title for r in pose_rows)
+    assert any("Hand on Hip" in r.title for r in pose_rows)
+
+
+# ---------------------------------------------------------------------------
+# 5. Worker `avatar_pose` QA guardrails & `garment_pose_render` processing
+# ---------------------------------------------------------------------------
+
+
+def _make_fake_perc(
+    h: int,
+    w: int,
+    *,
+    body_height_px: float = 100.0,
+    face_vec: Optional[np.ndarray] = None,
+) -> PerceptionBundle:
+    vec = face_vec if face_vec is not None else np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    return PerceptionBundle(
+        foreground_matte=np.ones((h, w), dtype=np.float32),
+        parsing_map=np.zeros((h, w), dtype=np.uint8),
+        identity_lock_mask=np.zeros((h, w), dtype=np.float32),
+        garment_mask=np.zeros((h, w), dtype=np.float32),
+        keypoints={"nose": (w / 2.0, h * 0.12), "left_ankle": (w * 0.45, h * 0.92)},
+        face_embedding=vec,
+        body_height_px=body_height_px,
+        silhouette_widths_px={"shoulder": 40.0, "waist": 30.0},
+    )
+
+
+def test_worker_avatar_pose_qa_thresholds_seed_retry_and_storage_path(tmp_path: Path) -> None:
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="",
+        supabase_service_key="",
+        synthetic_mode=True,
+    )
+    uploaded: List[tuple[str, bytes]] = []
+    cached_rows: Dict[str, Dict[str, Any]] = {}
+
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.side_effect = lambda ck, engine=None: cached_rows.get(ck)
+
+    def _upload(local_path: Path, remote_path: str) -> str:
+        uploaded.append((remote_path, local_path.read_bytes()))
+        return f"https://cdn.example.com/{remote_path}"
+
+    def _upsert(cache_key: str, outfit_id: str, engine: str, render_uri: str, inter_pass_qa: Dict[str, Any]) -> None:
+        cached_rows[cache_key] = {
+            "cache_key": cache_key,
+            "outfit_id": outfit_id,
+            "engine": engine,
+            "render_uri": render_uri,
+            "inter_pass_qa": inter_pass_qa,
+        }
+
+    fake_supa.upload_file.side_effect = _upload
+    fake_supa.upsert_render_cache.side_effect = _upsert
+
+    worker = Approach2Worker(cfg, supa=fake_supa)
+
+    # Save a local neutral twin PNG
+    neutral_path = tmp_path / "neutral.png"
+    from PIL import Image
+
+    neutral_arr = np.full((128, 96, 3), (238, 240, 243), dtype=np.uint8)
+    neutral_arr[14:114, 28:68] = (120, 110, 105)
+    Image.fromarray(neutral_arr).save(neutral_path)
+
+    # Case A: three_quarter_turn succeeds on 2nd attempt (seed retry) with ArcFace=0.60 (>=0.58 yaw threshold!)
+    base_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    low_vec = np.array([0.40, 0.9165, 0.0, 0.0], dtype=np.float32)  # cos = 0.40 < 0.58
+    yaw_ok_vec = np.array([0.60, 0.80, 0.0, 0.0], dtype=np.float32)  # cos = 0.60 >= 0.58
+
+    seen_seeds: List[int] = []
+
+    def _fake_gen_pose(rgb: np.ndarray, spec: Any, *, seed: int = 42) -> np.ndarray:
+        seen_seeds.append(seed)
+        return rgb.copy()
+
+    worker.track1_qwen.generate_avatar_pose = _fake_gen_pose  # type: ignore[method-assign]
+    worker.perception.analyze_person = lambda rgb: _make_fake_perc(128, 96, body_height_px=100.0, face_vec=base_vec)  # type: ignore[method-assign]
+
+    compose_call = {"n": 0}
+
+    def _fake_compose(rgb: np.ndarray):
+        compose_call["n"] += 1
+        vec = low_vec if compose_call["n"] == 1 else yaw_ok_vec
+        return rgb.copy(), _make_fake_perc(128, 96, body_height_px=101.0, face_vec=vec)
+
+    worker.perception.compose_mode3a_studio_twin = _fake_compose  # type: ignore[method-assign]
+
+    out = worker.process_job(
+        {
+            "id": "job_pose_34",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_w_mode3a",
+                "subject_id": "subj_w",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "three_quarter_turn",
+                "seed": 42,
+            },
+        }
+    )
+    assert out["status"] == "complete"
+    assert seen_seeds == [42, 59]  # Initial seed 42 + 1 retry seed 42+17=59
+    assert out["result"]["retried"] is True
+    assert out["inter_pass_qa"]["arcface_cosine"] == 0.6
+    expected_path = pose_avatar_storage_path("subj_w", "three_quarter_turn")
+    assert expected_path == "captures/subj_w/poses/three_quarter_turn/avatar_pose.png"
+    assert uploaded[-1][0] == expected_path
+
+    # Case B: hand_on_hip (frontal threshold >= 0.65) MUST FAIL when ArcFace=0.60 on both attempts
+    seen_seeds.clear()
+    worker.perception.compose_mode3a_studio_twin = lambda rgb: (  # type: ignore[method-assign]
+        rgb.copy(),
+        _make_fake_perc(128, 96, body_height_px=100.0, face_vec=yaw_ok_vec),
+    )
+    out_fail = worker.process_job(
+        {
+            "id": "job_pose_hip",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_w_mode3a",
+                "subject_id": "subj_w",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "hand_on_hip",
+                "seed": 42,
+            },
+        }
+    )
+    assert out_fail["status"] == "failed"
+    assert out_fail["stage"] == "failed_qa"
+    assert seen_seeds == [42, 59]  # Retried once before failing
+    assert compute_avatar_pose_cache_key("av_subj_w_mode3a", "hand_on_hip") not in cached_rows
+
+    # Helper check: height normalization brings out-of-range height within +/-2%
+    tall_img = np.full((128, 96, 3), (238, 240, 243), dtype=np.uint8)
+    tall_img[10:120, 30:66] = (90, 80, 70)
+    norm_img = scale_normalize_pose_height(tall_img, current_height_px=110.0, target_height_px=100.0)
+    assert norm_img.shape == tall_img.shape
+
+
+def test_worker_garment_pose_render_writes_pose_scoped_layer_asset(tmp_path: Path) -> None:
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="",
+        supabase_service_key="",
+        synthetic_mode=True,
+    )
+    uploaded: List[tuple[str, Path]] = []
+    cached_rows: Dict[str, Dict[str, Any]] = {}
+
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.side_effect = lambda ck, engine=None: cached_rows.get(ck)
+
+    def _upload(local_path: Path, remote_path: str) -> str:
+        uploaded.append((remote_path, local_path))
+        return f"https://cdn.example.com/{remote_path}"
+
+    def _upsert(cache_key: str, outfit_id: str, engine: str, render_uri: str, inter_pass_qa: Dict[str, Any]) -> None:
+        cached_rows[cache_key] = {
+            "cache_key": cache_key,
+            "outfit_id": outfit_id,
+            "engine": engine,
+            "render_uri": render_uri,
+            "inter_pass_qa": inter_pass_qa,
+        }
+
+    fake_supa.upload_file.side_effect = _upload
+    fake_supa.upsert_render_cache.side_effect = _upsert
+
+    worker = Approach2Worker(cfg, supa=fake_supa)
+
+    from PIL import Image
+
+    pose_twin_path = tmp_path / "pose_twin.png"
+    garment_path = tmp_path / "garment.png"
+    Image.fromarray(np.full((128, 96, 3), (210, 200, 195), dtype=np.uint8)).save(pose_twin_path)
+    Image.fromarray(np.full((64, 64, 3), (40, 90, 150), dtype=np.uint8)).save(garment_path)
+
+    out = worker.process_job(
+        {
+            "id": "job_gpr_1",
+            "job_type": "garment_pose_render",
+            "payload": {
+                "avatar_id": "av_subj_r_mode3a",
+                "subject_id": "subj_r",
+                "pose_id": "three_quarter_turn",
+                "pose_avatar_uri": str(pose_twin_path),
+                "garment_id": "g_tee_9",
+                "slot": "inner_top",
+                "z_index": 20,
+                "size": "M",
+                "image_uri": str(garment_path),
+                "garment_photo_type": "flat-lay",
+            },
+        }
+    )
+
+    assert out["status"] == "complete"
+    assert out["result"]["pose_id"] == "three_quarter_turn"
+    expected_key = engine_layer_key("av_subj_r_mode3a", "g_tee_9", 20, "three_quarter_turn")
+    assert out["result"]["layer_cache_key"] == expected_key
+    assert expected_key in cached_rows
+    assert cached_rows[expected_key]["inter_pass_qa"]["pose_id"] == "three_quarter_turn"
+    assert cached_rows[expected_key]["inter_pass_qa"]["asset_kind"] == "layer"
+
+    expected_storage = pose_layer_storage_path(
+        "subj_r", "three_quarter_turn", "g_tee_9", 20, slot="inner_top"
+    )
+    assert expected_storage == "captures/subj_r/poses/three_quarter_turn/layer_20_inner_top_g_tee_9.png"
+    assert any(path == expected_storage for path, _ in uploaded)

@@ -627,11 +627,13 @@ export function parseAvatarLayersPayload(data: unknown): AvatarLayerAsset[] {
           ),
         ).sort()
       : [];
+    const rawPoseId = String(row.pose_id ?? row.poseId ?? '').trim();
     parsed.push({
       garmentId,
       slot,
       zIndex,
       uri,
+      ...(rawPoseId ? { poseId: rawPoseId } : {}),
       variant,
       renderedOver: variant === 'context' ? renderedOver : [],
       cacheKey:

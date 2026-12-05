@@ -92,11 +92,21 @@ class Approach2SupabaseClient:
         return len(rows) if isinstance(rows, list) else 0
 
     def fetch_next_pending_job(self) -> Optional[Dict[str, Any]]:
+        """Fetch next claimable pending job, prioritizing interactive jobs over background fan-out.
+
+        Only claims jobs in claimable stages (`queued`, `requeued_after_restart`) so
+        fan-out jobs throttled at `stage='waiting_slot'` remain queued behind the
+        per-subject concurrency cap and never block interactive work.
+        """
+        claimable = "in.(queued,requeued_after_restart)"
+        # 1. Interactive jobs first (never blocked by background pose fan-out)
         resp = self.session.get(
             self._rest("approach2_jobs"),
             params={
                 "select": "*",
                 "status": "eq.pending",
+                "stage": claimable,
+                "job_type": "not.in.(avatar_pose,garment_pose_render)",
                 "order": "created_at.asc",
                 "limit": "1",
             },
@@ -106,6 +116,23 @@ class Approach2SupabaseClient:
         rows = resp.json()
         if isinstance(rows, list) and rows:
             return rows[0]
+
+        # 2. Fall back to claimable background fan-out jobs
+        resp_fanout = self.session.get(
+            self._rest("approach2_jobs"),
+            params={
+                "select": "*",
+                "status": "eq.pending",
+                "stage": claimable,
+                "order": "created_at.asc",
+                "limit": "1",
+            },
+            timeout=self.timeout,
+        )
+        resp_fanout.raise_for_status()
+        rows_fanout = resp_fanout.json()
+        if isinstance(rows_fanout, list) and rows_fanout:
+            return rows_fanout[0]
         return None
 
     def claim_job(self, job_id: str) -> Optional[Dict[str, Any]]:

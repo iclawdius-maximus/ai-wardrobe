@@ -103,6 +103,8 @@ class GarmentSpecsCmInput(BaseModel):
 
 class GarmentDigitizeRequest(BaseModel):
     garment_id: Optional[str] = None
+    subject_id: Optional[str] = None
+    avatar_id: Optional[str] = None
     name: str = ""
     image_url: str
     slot: GarmentSlot
@@ -153,6 +155,7 @@ class OutfitLayerInput(BaseModel):
 class OutfitCreateRequest(BaseModel):
     outfit_id: Optional[str] = None
     avatar_id: str
+    pose_id: str = "neutral_standing"
     styling: OutfitStylingInput = Field(default_factory=OutfitStylingInput)
     layers: List[OutfitLayerInput]
     accessories: List[OutfitLayerInput] = Field(default_factory=list)
@@ -194,6 +197,7 @@ class OutfitSpecResponse(BaseModel):
 
 class OutfitRenderRequest(BaseModel):
     engine: EngineTrack = "track1_qwen"
+    pose_id: Optional[str] = None
     force_rerender: bool = False
     seed: int = 42
 
@@ -228,6 +232,7 @@ class AvatarLayerAsset(BaseModel):
     slot: str
     z_index: int
     uri: str
+    pose_id: str = "neutral_standing"
     variant: LayerAssetVariant = "plain"
     rendered_over: List[str] = Field(default_factory=list)
     cache_key: Optional[str] = None
@@ -239,4 +244,65 @@ class AvatarLayerAsset(BaseModel):
 class AvatarLayersResponse(BaseModel):
     avatar_id: str
     avatar_hash: str
+    pose_id: str = "neutral_standing"
     layers: List[AvatarLayerAsset] = Field(default_factory=list)
+
+
+class PoseCatalogItem(BaseModel):
+    pose_id: str
+    label: str
+    description: str
+    active: bool
+    is_neutral: bool
+    rollout: str
+    arcface_min_cosine: float
+
+
+class PoseCatalogResponse(BaseModel):
+    poses: List[PoseCatalogItem] = Field(default_factory=list)
+
+
+class AvatarPoseItem(BaseModel):
+    avatar_id: str
+    pose_id: str
+    label: str
+    status: str
+    image_uri: Optional[str] = None
+    job_id: Optional[str] = None
+    arcface_cosine: Optional[float] = None
+    body_height_px: Optional[float] = None
+    error: Optional[str] = None
+
+
+class AvatarPosesResponse(BaseModel):
+    avatar_id: str
+    poses: List[AvatarPoseItem] = Field(default_factory=list)
+
+
+class AvatarPoseEnqueueResponse(BaseModel):
+    avatar_id: str
+    pose_id: str
+    status: str
+    cache_hit: bool = False
+    image_uri: Optional[str] = None
+    job_id: Optional[str] = None
+
+
+class SubjectJobItem(BaseModel):
+    id: str
+    job_type: str
+    title: str
+    status: str
+    stage: str
+    pose_id: Optional[str] = None
+    garment_id: Optional[str] = None
+    engine: Optional[str] = None
+    render_uri: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    error: Optional[str] = None
+
+
+class SubjectJobsResponse(BaseModel):
+    subject_id: str
+    jobs: List[SubjectJobItem] = Field(default_factory=list)

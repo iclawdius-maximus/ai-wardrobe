@@ -13,8 +13,10 @@ import { AvatarBuildStage } from './screens/AvatarBuildStage';
 import { BodyCaptureStage } from './screens/BodyCaptureStage';
 import { ClosetStage } from './screens/ClosetStage';
 import { DigitizeStage } from './screens/DigitizeStage';
+import { GarmentQueueScreen } from './screens/GarmentQueueScreen';
 import { GarmentSnapStage } from './screens/GarmentSnapStage';
 import { RevealStage } from './screens/RevealStage';
+import { UserSettingsScreen } from './screens/UserSettingsScreen';
 import { useWardrobe } from './state/wardrobeStore';
 import { prewarmOnboardingPod } from './services/stagedPipeline';
 import { STUDIO } from './theme';
@@ -50,6 +52,9 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     startAddAnotherGarment,
     openComposeReveal,
     returnToCloset,
+    retakeBody,
+    openSettings,
+    openGarmentQueue,
   } = useWardrobe();
 
   const goToStage = useCallback(
@@ -145,6 +150,24 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
           isActive
           onCaptureReady={() => setStageIndex(1)}
           onBack={returnToCloset}
+        />
+      );
+    }
+
+    if (postGradView === 'settings') {
+      return (
+        <UserSettingsScreen
+          onBack={returnToCloset}
+          onAvatarUpload={retakeBody}
+          onOpenGarmentQueue={() => openGarmentQueue?.()}
+        />
+      );
+    }
+
+    if (postGradView === 'garment_queue') {
+      return (
+        <GarmentQueueScreen
+          onBack={() => (openSettings ? openSettings() : returnToCloset())}
         />
       );
     }

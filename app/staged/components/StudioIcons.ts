@@ -55,6 +55,54 @@ export const ICON_CHEVRON_LEFT_INK = toSvgDataUri(`
 </svg>
 `);
 
+export const ICON_CHEVRON_RIGHT_INK = toSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${STUDIO.inkSecondary}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M9 6l6 6-6 6"/>
+</svg>
+`);
+
+export const ICON_CHEVRON_RIGHT_MUTED = toSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${STUDIO.inkMuted}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M9 6l6 6-6 6"/>
+</svg>
+`);
+
+export const ICON_SETTINGS_INK = toSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${STUDIO.ink}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="3"/>
+  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+</svg>
+`);
+
+export const ICON_QUEUE_INK = toSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${STUDIO.ink}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="3.5" y="5" width="17" height="3.5" rx="1"/>
+  <rect x="3.5" y="10.25" width="17" height="3.5" rx="1"/>
+  <rect x="3.5" y="15.5" width="12" height="3.5" rx="1"/>
+</svg>
+`);
+
+export const ICON_SLIDERS_MUTED = toSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${STUDIO.inkMuted}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+  <line x1="4" y1="6" x2="20" y2="6"/>
+  <circle cx="9" cy="6" r="2" fill="${STUDIO.surface}"/>
+  <line x1="4" y1="12" x2="20" y2="12"/>
+  <circle cx="15" cy="12" r="2" fill="${STUDIO.surface}"/>
+  <line x1="4" y1="18" x2="20" y2="18"/>
+  <circle cx="11" cy="18" r="2" fill="${STUDIO.surface}"/>
+</svg>
+`);
+
+export const ICON_APPEARANCE_MUTED = toSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${STUDIO.inkMuted}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="4"/>
+  <line x1="12" y1="3" x2="12" y2="5.5"/>
+  <line x1="12" y1="18.5" x2="12" y2="21"/>
+  <line x1="3" y1="12" x2="5.5" y2="12"/>
+  <line x1="18.5" y1="12" x2="21" y2="12"/>
+</svg>
+`);
+
 function makeHangerIcon(color: string): string {
   return toSvgDataUri(`
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">

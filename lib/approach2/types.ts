@@ -227,6 +227,7 @@ export interface AvatarLayerAsset {
   slot: GarmentSlot;
   zIndex: number;
   uri: string;
+  poseId?: string;
   variant?: LayerAssetVariant;
   renderedOver?: string[];
   cacheKey?: string;

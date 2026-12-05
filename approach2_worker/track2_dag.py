@@ -69,6 +69,7 @@ from .perception import (
     PerceptionSuite,
 )
 from .pixel_lock import apply_pixel_lock
+from .poses import NEUTRAL_POSE_ID, is_neutral_pose, normalize_pose_id
 from .track1_synth import (
     Track1QwenEngine,
     _clamp_garment_mask_to_avatar,
@@ -111,22 +112,36 @@ def compute_avatar_hash(avatar_id: str) -> str:
     return hashlib.sha256(str(avatar_id).encode("utf-8")).hexdigest()[:16]
 
 
+def compute_avatar_pose_cache_key(avatar_id: str, pose_id: str) -> str:
+    """Compute deterministic cache key for a posed avatar twin (matches engine)."""
+    avatar_hash = compute_avatar_hash(avatar_id)
+    clean_pose = normalize_pose_id(pose_id)
+    digest = hashlib.sha256(f"{avatar_hash}:{clean_pose}".encode("utf-8")).hexdigest()
+    return f"{digest}-avatar-pose"
+
+
 def compute_layer_asset_cache_key(
     avatar_id: str,
     garment_id: str,
     z_index: int,
+    pose_id: str = NEUTRAL_POSE_ID,
 ) -> str:
-    """Compute deterministic per-garment plain layer asset cache key (v45).
+    """Compute deterministic per-garment plain layer asset cache key (v45 + Addendum A).
 
-    Formula:
+    Neutral formula (unchanged):
         sha256(avatar_hash + ':' + garment_id + ':' + z_index) + '-layer'
+    Non-neutral pose formula:
+        sha256(avatar_hash + ':' + garment_id + ':' + pose_id + ':' + z_index) + '-layer'
 
     Matches `approach2_engine/cache_key.py:compute_layer_asset_cache_key` byte-for-byte.
     """
     avatar_hash = compute_avatar_hash(avatar_id)
-    digest = hashlib.sha256(
-        f"{avatar_hash}:{str(garment_id)}:{int(z_index)}".encode("utf-8")
-    ).hexdigest()
+    if is_neutral_pose(pose_id):
+        raw = f"{avatar_hash}:{str(garment_id)}:{int(z_index)}"
+    else:
+        clean_pose = normalize_pose_id(pose_id)
+        raw = f"{avatar_hash}:{str(garment_id)}:{clean_pose}:{int(z_index)}"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     return f"{digest}-layer"
 
 
@@ -149,19 +164,20 @@ def compute_layer_context_cache_key(
     garment_id: str,
     z_index: int,
     context_garment_ids: Optional[Iterable[str]] = None,
+    pose_id: str = NEUTRAL_POSE_ID,
 ) -> str:
-    """Compute deterministic context-pair draped layer asset cache key (v47).
-
-    Formula:
-        sha256(avatar_hash + ':' + garment_id + ':' + z_index + ':' + context_hash) + '-layer'
+    """Compute deterministic context-pair draped layer asset cache key (v47 + Addendum A).
 
     Matches `approach2_engine/cache_key.py:compute_layer_context_cache_key` byte-for-byte.
     """
     av_hash = str(avatar_hash or "").strip()
     ctx_hash = compute_context_hash(context_garment_ids)
-    digest = hashlib.sha256(
-        f"{av_hash}:{str(garment_id)}:{int(z_index)}:{ctx_hash}".encode("utf-8")
-    ).hexdigest()
+    if is_neutral_pose(pose_id):
+        raw = f"{av_hash}:{str(garment_id)}:{int(z_index)}:{ctx_hash}"
+    else:
+        clean_pose = normalize_pose_id(pose_id)
+        raw = f"{av_hash}:{str(garment_id)}:{clean_pose}:{int(z_index)}:{ctx_hash}"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     return f"{digest}-layer"
 
 
@@ -213,6 +229,7 @@ def compute_outfit_cache_key(
     layers: List[Dict[str, Any]],
     styling: Dict[str, Any],
     engine_version: str = DEFAULT_ENGINE_VERSION,
+    pose_id: str = NEUTRAL_POSE_ID,
 ) -> str:
     """Compute a deterministic SHA-256 hex cache key invariant to input layer ordering.
 
@@ -238,12 +255,14 @@ def compute_outfit_cache_key(
         ),
         "sleeve_style": str(styling.get("sleeve_style") or styling.get("sleeveStyle") or "full"),
     }
-    payload = {
+    payload: Dict[str, Any] = {
         "avatar_hash": compute_avatar_hash(avatar_id),
         "layers": canonical_layers,
         "styling": canonical_styling,
         "engine_version": engine_version,
     }
+    if not is_neutral_pose(pose_id):
+        payload["pose_id"] = normalize_pose_id(pose_id)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -253,6 +272,7 @@ def compute_pass_prefix_cache_key(
     prefix_layers: List[Dict[str, Any]],
     styling: Dict[str, Any],
     engine_version: str = DEFAULT_ENGINE_VERSION,
+    pose_id: str = NEUTRAL_POSE_ID,
 ) -> str:
     """Compute deterministic pass-level prefix cache key (engine_version suffixed '-pass')."""
     base_ver = str(engine_version or DEFAULT_ENGINE_VERSION).strip() or DEFAULT_ENGINE_VERSION
@@ -262,6 +282,7 @@ def compute_pass_prefix_cache_key(
         layers=prefix_layers,
         styling=styling,
         engine_version=pass_ver,
+        pose_id=pose_id,
     )
 
 
@@ -1167,7 +1188,9 @@ class Track2OcclusionDAG:
         ] = None,
         source_combo_key: Optional[str] = None,
         raw_accessories: Optional[List[Dict[str, Any]]] = None,
+        pose_id: str = NEUTRAL_POSE_ID,
     ) -> Track2DAGResult:
+        eff_pose_id = normalize_pose_id(pose_id)
         t0 = time.time()
         avatar_meta: Optional[Dict[str, Any]] = None
         if aspect_fix:
@@ -1394,6 +1417,7 @@ class Track2OcclusionDAG:
                 avatar_id=eff_avatar_id,
                 garment_id=garment_id,
                 z_index=z_idx,
+                pose_id=eff_pose_id,
             )
             plain_existing_uri = ""
             if layer_asset_lookup is not None:
@@ -1417,6 +1441,7 @@ class Track2OcclusionDAG:
                     plain_meta: Dict[str, Any] = {
                         "asset_kind": "layer",
                         "variant": "plain",
+                        "pose_id": eff_pose_id,
                         "avatar_hash": avatar_hash,
                         "avatar_id": eff_avatar_id,
                         "garment_id": garment_id,
@@ -1458,6 +1483,7 @@ class Track2OcclusionDAG:
                 garment_id=garment_id,
                 z_index=z_idx,
                 context_garment_ids=rendered_over,
+                pose_id=eff_pose_id,
             )
             ctx_existing_uri = ""
             if layer_asset_lookup is not None:
@@ -1481,6 +1507,7 @@ class Track2OcclusionDAG:
                     ctx_meta: Dict[str, Any] = {
                         "asset_kind": "layer",
                         "variant": "context",
+                        "pose_id": eff_pose_id,
                         "avatar_hash": avatar_hash,
                         "avatar_id": eff_avatar_id,
                         "garment_id": garment_id,
@@ -1543,6 +1570,7 @@ class Track2OcclusionDAG:
                     prefix_layers=prefix_layers,
                     styling=raw_styling,
                     engine_version=engine_version,
+                    pose_id=eff_pose_id,
                 )
                 try:
                     cached_row = prefix_cache_lookup(pkey, eff_cache_engine)
@@ -1667,6 +1695,7 @@ class Track2OcclusionDAG:
                 prefix_layers=prefix_layers,
                 styling=raw_styling,
                 engine_version=engine_version,
+                pose_id=eff_pose_id,
             )
             z_order_str = "->".join(f"{p.slot}:{p.z_index}:{p.garment_id}" for p in prefix_passes)
             prefix_meta: Dict[str, Any] = {
@@ -1729,6 +1758,7 @@ class Track2OcclusionDAG:
                 avatar_id=eff_avatar_id,
                 garment_id=cp.garment_id,
                 z_index=z_idx,
+                pose_id=eff_pose_id,
             )
             plain_existing_uri = ""
             if layer_asset_lookup is not None:
@@ -1769,6 +1799,7 @@ class Track2OcclusionDAG:
                 plain_meta: Dict[str, Any] = {
                     "asset_kind": "layer",
                     "variant": "plain",
+                    "pose_id": eff_pose_id,
                     "avatar_hash": avatar_hash,
                     "avatar_id": eff_avatar_id,
                     "garment_id": cp.garment_id,
@@ -1820,6 +1851,7 @@ class Track2OcclusionDAG:
                 garment_id=cp.garment_id,
                 z_index=z_idx,
                 context_garment_ids=rendered_over,
+                pose_id=eff_pose_id,
             )
             ctx_existing_uri = ""
             if layer_asset_lookup is not None:
@@ -1861,6 +1893,7 @@ class Track2OcclusionDAG:
                 ctx_meta: Dict[str, Any] = {
                     "asset_kind": "layer",
                     "variant": "context",
+                    "pose_id": eff_pose_id,
                     "avatar_hash": avatar_hash,
                     "avatar_id": eff_avatar_id,
                     "garment_id": cp.garment_id,
