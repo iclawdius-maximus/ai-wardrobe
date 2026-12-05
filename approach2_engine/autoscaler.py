@@ -244,16 +244,29 @@ class RunPodAutoscaler:
             return 0
 
     def request_prewarm(self, gpu_id: Optional[str] = None) -> Dict[str, Any]:
-        """Spawn a warm worker immediately (no pending jobs required).
+        """Keep-alive/prewarm: guarantee >=1 warm worker (spawn ONLY if none live).
 
-        Onboarding preboot: app calls POST /v2/prewarm when the user opens the
-        first-run flow, so the ~4-6min pip+model bootstrap hides behind the
-        user's photo-taking time. Unused pods die via the normal 180s idle
-        countdown, so an abandoned prewarm costs <= ~$0.05.
+        J 2026-12-04 keep-alive contract: the app pings on launch/focus. If a
+        worker pod is already live (checked against REAL RunPod state, not just
+        in-memory — safe across engine restarts), the request is a no-op. If
+        none live, one spawns. Unused pods die via the normal idle countdown,
+        so an abandoned keep-alive costs <= ~$0.05.
         """
         if not self.enabled:
             return {"ok": False, "reason": "autoscaler disabled"}
         now = time.time()
+
+        # Keep-alive: honor ACTUAL live pods. Reconcile tracked state first so
+        # a restarted engine re-adopts its pods instead of double-spawning.
+        adopted = self.adopt_orphans_sync()
+        if self._managed_pods:
+            return {
+                "ok": True,
+                "result": "keepalive_noop",
+                "pods": len(self._managed_pods),
+                **({"adopted": adopted} if adopted else {}),
+            }
+
         if len(self._managed_pods) >= self.cfg.autoscaler_max_pods:
             return {"ok": True, "result": "pods_at_max", "pods": len(self._managed_pods)}
         if (now - self._last_spawn_ts) < 30:
