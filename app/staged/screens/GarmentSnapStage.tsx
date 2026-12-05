@@ -33,24 +33,27 @@ interface GarmentSnapStageProps {
   onBackToCloset?: () => void;
 }
 
-const SLOTS: UiGarmentSlot[] = ['inner_top', 'bottom', 'outerwear'];
+const SLOTS: UiGarmentSlot[] = ['inner_top', 'bottom', 'outerwear', 'shoes'];
 
 const SLOT_INSTRUCTION: Record<UiGarmentSlot, string> = {
   inner_top: 'Lay it flat, fill the frame.',
   bottom: 'Align waistband and legs inside outline.',
   outerwear: 'Open front evenly, sleeves visible.',
+  shoes: 'Place pair side by side, soles flat and visible.',
 };
 
 const SLOT_SIZE_PLACEHOLDER: Record<UiGarmentSlot, string> = {
   inner_top: 'L',
   bottom: '32×30',
   outerwear: 'XL',
+  shoes: '9.5',
 };
 
 const SLOT_RETICLE_VARIANT: Record<UiGarmentSlot, ReticleVariant> = {
   inner_top: 'top',
   bottom: 'bottom',
   outerwear: 'outerwear',
+  shoes: 'bottom',
 };
 
 /**

@@ -100,13 +100,15 @@ export function computeOfflineFitPreview(
   for (const layer of sorted) {
     const g = layer.garment;
     const specs = g?.specsCm;
-    const isTorso = layer.slot !== 'bottom';
+    const isTorso = layer.slot !== 'bottom' && layer.slot !== 'shoes';
     const loftUnder = isTorso ? cumulativeTorsoLoftCm : 0;
     const deltas: Record<string, number> = {};
     const notes: string[] = [];
     let primaryEase: number | null = null;
 
-    if (layer.slot === 'bottom') {
+    if (layer.slot === 'shoes') {
+      // Footwear sizing is evaluated by shoe size, not chest/waist circumference.
+    } else if (layer.slot === 'bottom') {
       if (specs?.waistCm != null) {
         primaryEase = Number((specs.waistCm - waistCm).toFixed(1));
         deltas.waist_cm = primaryEase;
@@ -562,6 +564,7 @@ export class Approach2EnginePipeline implements Approach2Pipeline {
 }
 
 const VALID_SLOTS = new Set<GarmentSlot>([
+  'shoes',
   'bottom',
   'inner_top',
   'mid_layer',

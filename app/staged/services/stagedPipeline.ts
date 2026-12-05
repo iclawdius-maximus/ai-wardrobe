@@ -19,6 +19,7 @@ import {
   type QueuedJob,
 } from '../../../lib/approach2/queue';
 import {
+  SLOT_DISPLAY_LABEL,
   SLOT_Z_INDEX,
   type AvatarProfile,
   type DigitizedGarment,
@@ -389,13 +390,14 @@ export async function runGarmentDigitizeStage(
     );
     throwIfAborted(callbacks.signal);
 
-    const sizeLabel = draft.size.trim() || (draft.slot === 'bottom' ? '32x30' : 'M');
-    const displayName =
-      draft.slot === 'inner_top'
-        ? `Top (${sizeLabel})`
-        : draft.slot === 'bottom'
-          ? `Bottom (${sizeLabel})`
-          : `Outerwear (${sizeLabel})`;
+    const defaultSizeForSlot: Record<UiGarmentSlot, string> = {
+      inner_top: 'M',
+      bottom: '32x30',
+      outerwear: 'M',
+      shoes: '9.5',
+    };
+    const sizeLabel = draft.size.trim() || defaultSizeForSlot[draft.slot] || 'M';
+    const displayName = `${SLOT_DISPLAY_LABEL[draft.slot]} (${sizeLabel})`;
 
     let jobId: string | null = null;
     let specsCm: Record<string, number> | undefined;

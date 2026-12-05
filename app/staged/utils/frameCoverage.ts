@@ -113,9 +113,16 @@ export async function checkGarmentCaptureFrame(
     const b64 = thumb.base64 || '';
     const b64Len = b64.length || 4500;
 
-    // Auto-suggest slot from framing geometry (tall narrow -> Bottom; wider -> Top/Outerwear)
+    // Auto-suggest slot from framing geometry (tall narrow -> Bottom; wider -> Top/Outerwear),
+    // while preserving explicit non-default selections such as shoes.
     const suggestedSlot: UiGarmentSlot =
-      aspect < 0.62 ? 'bottom' : currentSlot === 'outerwear' ? 'outerwear' : 'inner_top';
+      currentSlot === 'shoes'
+        ? currentSlot
+        : aspect < 0.62
+          ? 'bottom'
+          : currentSlot === 'outerwear'
+            ? 'outerwear'
+            : 'inner_top';
 
     // Very sparse/blank frame -> garment too far or under-covered
     console.log(

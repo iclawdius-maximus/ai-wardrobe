@@ -37,8 +37,9 @@ export interface CaptureBundle {
   notes?: string;
 }
 
-/** Canonical garment layering slots (V2 §3 & §5C). */
+/** Canonical garment layering slots (V2 §3 & §5C + Layer Expansion spec). */
 export type GarmentSlot =
+  | 'shoes'
   | 'bottom'
   | 'inner_top'
   | 'mid_layer'

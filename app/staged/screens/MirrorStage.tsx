@@ -42,6 +42,7 @@ export interface SlotPreviewBBox {
  *   - outerwear:       y 18–60%, x 20–80%
  */
 export const DEFAULT_SLOT_PREVIEW_BBOX: Record<UiGarmentSlot, SlotPreviewBBox> = {
+  shoes: { topPct: 84, heightPct: 14, leftPct: 26, widthPct: 48 },
   bottom: { topPct: 52, heightPct: 36, leftPct: 20, widthPct: 60 },
   inner_top: { topPct: 22, heightPct: 30, leftPct: 20, widthPct: 60 },
   outerwear: { topPct: 18, heightPct: 42, leftPct: 20, widthPct: 60 },
@@ -55,10 +56,11 @@ interface MirrorStageProps {
   onBackToCloset?: () => void;
 }
 
-const MIRROR_SLOTS: { slot: UiGarmentSlot; label: string }[] = [
-  { slot: 'outerwear', label: 'Outerwear' },
-  { slot: 'inner_top', label: 'Shirts' },
-  { slot: 'bottom', label: 'Pants' },
+const MIRROR_SLOTS: { slot: UiGarmentSlot; label: string; alwaysShow?: boolean }[] = [
+  { slot: 'outerwear', label: 'Outerwear', alwaysShow: true },
+  { slot: 'inner_top', label: 'Shirts', alwaysShow: true },
+  { slot: 'bottom', label: 'Pants', alwaysShow: true },
+  { slot: 'shoes', label: 'Shoes' },
 ];
 
 function sortGarmentsByZ(list: readonly DigitizedGarment[]): DigitizedGarment[] {
@@ -702,6 +704,7 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
       outerwear: [],
       inner_top: [],
       bottom: [],
+      shoes: [],
     };
     for (const g of garments) {
       if (grouped[g.slot]) {
@@ -710,6 +713,11 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
     }
     return grouped;
   }, [garments]);
+
+  const visibleMirrorSlots = useMemo(
+    () => MIRROR_SLOTS.filter((s) => s.alwaysShow || garmentsBySlot[s.slot].length > 0),
+    [garmentsBySlot],
+  );
 
   // Selection rule on swipe settle (or tap):
   // - Garment item -> ensure selected via toggleActiveLayer (replaces same-slot selection).
@@ -1020,9 +1028,9 @@ export function MirrorStage({ onBackToCloset }: MirrorStageProps) {
         </View>
       </View>
 
-      {/* c. Layer swipers (top-down: Outerwear, Shirts, Pants) */}
+      {/* c. Layer swipers (z-ordered high -> low) */}
       <View style={styles.layersBlock}>
-        {MIRROR_SLOTS.map(({ slot, label }) => {
+        {visibleMirrorSlots.map(({ slot, label }) => {
           const slotGarments = garmentsBySlot[slot];
           const selectedGarment =
             slotGarments.find((g) => activeLayerIds.includes(g.garmentId)) ?? null;
