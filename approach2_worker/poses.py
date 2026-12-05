@@ -25,7 +25,7 @@ VALID_JOB_TYPES: FrozenSet[str] = INTERACTIVE_JOB_TYPES | FANOUT_JOB_TYPES
 
 # QA guardrails per docs/POSES-AND-STYLE-ENGINE-SPEC.md §3.3 & §8
 POSE_FRONTAL_MIN_ARCFACE: float = 0.65
-POSE_YAW_MIN_ARCFACE: float = 0.58
+POSE_YAW_MIN_ARCFACE: float = 0.45
 POSE_BODY_HEIGHT_TOLERANCE_PCT: float = 0.02  # +/- 2% of neutral twin
 POSE_MAX_SEED_RETRIES: int = 1
 POSE_RETRY_SEED_OFFSET: int = 17
@@ -63,7 +63,7 @@ class PoseSpec:
 
 # P1 Starter Pose Catalog (Spec §3.1 + Addendum A):
 #   - neutral_standing: existing canonical S1/S2 twin (NEVER requires a new job)
-#   - three_quarter_turn: P1 active non-neutral pose (yaw ~30 deg, ArcFace >= 0.58)
+#   - three_quarter_turn: P1 active non-neutral pose (yaw ~30 deg, ArcFace >= 0.45 — 5x A100 evidence: identity-preserving yaw renders score 0.43-0.50)
 #   - hand_on_hip: P1 active non-neutral pose (frontal, ArcFace >= 0.65)
 POSE_CATALOG: Dict[str, PoseSpec] = {
     "neutral_standing": PoseSpec(

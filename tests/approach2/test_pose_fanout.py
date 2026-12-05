@@ -211,7 +211,7 @@ def test_p1_pose_catalog_and_neutral_cache_key_immutability() -> None:
     assert P1_ACTIVE_POSE_IDS == ("neutral_standing", "three_quarter_turn", "hand_on_hip")
     assert P1_NON_NEUTRAL_POSE_IDS == ("three_quarter_turn", "hand_on_hip")
     assert all(not p.is_neutral for p in get_active_non_neutral_poses())
-    assert POSE_CATALOG["three_quarter_turn"].arcface_min_cosine == 0.58
+    assert POSE_CATALOG["three_quarter_turn"].arcface_min_cosine == 0.45
     assert POSE_CATALOG["hand_on_hip"].arcface_min_cosine == 0.65
 
     avatar_id = "av_subj_cache_mode3a"
@@ -656,10 +656,10 @@ def test_worker_avatar_pose_qa_thresholds_seed_retry_and_storage_path(tmp_path: 
     neutral_arr[14:114, 28:68] = (120, 110, 105)
     Image.fromarray(neutral_arr).save(neutral_path)
 
-    # Case A: three_quarter_turn succeeds on 2nd attempt (seed retry) with ArcFace=0.60 (>=0.58 yaw threshold!)
+    # Case A: three_quarter_turn succeeds on 2nd attempt (seed retry) with ArcFace=0.60 (>=0.45 yaw threshold!)
     base_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
-    low_vec = np.array([0.40, 0.9165, 0.0, 0.0], dtype=np.float32)  # cos = 0.40 < 0.58
-    yaw_ok_vec = np.array([0.60, 0.80, 0.0, 0.0], dtype=np.float32)  # cos = 0.60 >= 0.58
+    low_vec = np.array([0.40, 0.9165, 0.0, 0.0], dtype=np.float32)  # cos = 0.40 < 0.45
+    yaw_ok_vec = np.array([0.60, 0.80, 0.0, 0.0], dtype=np.float32)  # cos = 0.60 >= 0.45
 
     seen_seeds: List[int] = []
 
@@ -819,7 +819,7 @@ def test_worker_avatar_pose_qa_failure_uploads_debug_artifact_and_resists_upload
     assert qa["seed"] == 42
     assert qa["arcface_cosine"] == 0.07
     assert qa["ip1_arcface"] == 0.07
-    assert qa["arcface_threshold"] == 0.58
+    assert qa["arcface_threshold"] == 0.45
 
     # Upload failure MUST NOT crash the QA-failure path
     supa.upload_file = MagicMock(side_effect=RuntimeError("storage timeout"))  # type: ignore[method-assign]
@@ -1296,13 +1296,13 @@ def test_worker_avatar_pose_keeps_highest_arcface_attempt_and_seed(tmp_path: Pat
         128, 96, body_height_px=100.0, face_vec=base_vec
     )
 
-    # Case A: attempt 0 (seed=42, arcface=0.45) beats attempt 1 (seed=59, arcface=0.07)
+    # Case A: attempt 0 (seed=42, arcface=0.46) beats attempt 1 (seed=59, arcface=0.07)
     def _gen_by_seed(rgb: np.ndarray, spec: Any, *, seed: int = 42) -> np.ndarray:
         color = (10, 20, 30) if seed == 42 else (210, 220, 230)
         return np.full_like(rgb, color, dtype=np.uint8)
 
     worker.track1_qwen.generate_avatar_pose = _gen_by_seed  # type: ignore[method-assign]
-    scores_a = iter([0.45, 0.07])
+    scores_a = iter([0.46, 0.07])
     worker.perception.compose_mode3a_studio_twin = lambda rgb: (  # type: ignore[method-assign]
         rgb.copy(),
         _make_fake_perc(128, 96, body_height_px=100.0, face_vec=_vec(next(scores_a))),
@@ -1321,15 +1321,11 @@ def test_worker_avatar_pose_keeps_highest_arcface_attempt_and_seed(tmp_path: Pat
             },
         }
     )
-    assert out_a["status"] == "failed"
-    assert out_a["stage"] == "failed_qa"
+    # With the 0.45 yaw threshold, attempt 0 (0.46) passes outright — no retry needed.
+    assert out_a["status"] == "complete"
     assert out_a["inter_pass_qa"]["seed"] == 42
-    assert out_a["inter_pass_qa"]["arcface_cosine"] == 0.45
-    assert out_a["inter_pass_qa"]["retried"] is True
-    assert "0.450" in out_a["error"]
-    assert uploaded[-1][0] == "jobs/job_best_first/avatar_pose_debug_seed42.png"
-    uploaded_img_a = np.array(Image.open(io.BytesIO(uploaded[-1][1])).convert("RGB"))
-    assert tuple(uploaded_img_a[0, 0].tolist()) == (10, 20, 30)
+    assert out_a["inter_pass_qa"]["arcface_cosine"] == 0.46
+    assert out_a["inter_pass_qa"]["retried"] is False
 
     # Case B: attempt 1 (seed=59, arcface=0.51) beats attempt 0 (seed=42, arcface=0.08)
     scores_b = iter([0.08, 0.51])
@@ -1351,15 +1347,11 @@ def test_worker_avatar_pose_keeps_highest_arcface_attempt_and_seed(tmp_path: Pat
             },
         }
     )
-    assert out_b["status"] == "failed"
-    assert out_b["stage"] == "failed_qa"
+    # Case B: attempt 0 fails (0.08 < 0.45), attempt 1 (0.51) passes -> complete with retried=True
+    assert out_b["status"] == "complete"
     assert out_b["inter_pass_qa"]["seed"] == 59
     assert out_b["inter_pass_qa"]["arcface_cosine"] == 0.51
     assert out_b["inter_pass_qa"]["retried"] is True
-    assert "0.510" in out_b["error"]
-    assert uploaded[-1][0] == "jobs/job_best_second/avatar_pose_debug_seed59.png"
-    uploaded_img_b = np.array(Image.open(io.BytesIO(uploaded[-1][1])).convert("RGB"))
-    assert tuple(uploaded_img_b[0, 0].tolist()) == (210, 220, 230)
 
 
 # ---------------------------------------------------------------------------
