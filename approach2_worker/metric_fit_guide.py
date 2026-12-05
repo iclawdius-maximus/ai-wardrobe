@@ -155,6 +155,29 @@ def project_garment_metric_bounds(
         right_x = _clamp_int(landmarks.center_x + half_hip_w + dil_px, 0, w - 1)
         return GarmentMetricBoundsPx(slot=slot, top_y=top_y, bottom_y=bottom_y, left_x=left_x, right_x=right_x)
 
+    if slot == "legwear":
+        rise_cm = specs.get("riseCm", specs.get("rise_cm", 25.0))
+        crotch_y = landmarks.hip_y + int(round(5.0 * ppc))
+        top_y = _clamp_int(crotch_y - rise_cm * ppc, landmarks.waist_y - int(3 * ppc), landmarks.hip_y)
+        bottom_y = _clamp_int(landmarks.ankle_y + int(round(3.0 * ppc)), landmarks.hip_y + 20, h - 1)
+        half_leg_w = max(
+            int(round((landmarks.hip_right_x - landmarks.hip_left_x) * 0.64)),
+            int(round(specs.get("hipCm", specs.get("hip_cm", 94.0)) * ppc * 0.17)),
+        )
+        left_x = _clamp_int(landmarks.center_x - half_leg_w - dil_px, 0, w - 1)
+        right_x = _clamp_int(landmarks.center_x + half_leg_w + dil_px, 0, w - 1)
+        return GarmentMetricBoundsPx(slot=slot, top_y=top_y, bottom_y=bottom_y, left_x=left_x, right_x=right_x)
+
+    if slot == "base_layer":
+        body_len_cm = specs.get("bodyLengthCm", specs.get("body_length_cm", 60.0))
+        top_y = _clamp_int(landmarks.shoulder_y - int(2.0 * ppc), 0, h - 1)
+        bottom_y = _clamp_int(landmarks.shoulder_y + body_len_cm * ppc, landmarks.waist_y, h - 1)
+        shoulder_span = landmarks.shoulder_right_x - landmarks.shoulder_left_x
+        half_w = max(12, int(round(shoulder_span * 0.62)))
+        left_x = _clamp_int(landmarks.center_x - half_w - dil_px, 0, w - 1)
+        right_x = _clamp_int(landmarks.center_x + half_w + dil_px, 0, w - 1)
+        return GarmentMetricBoundsPx(slot=slot, top_y=top_y, bottom_y=bottom_y, left_x=left_x, right_x=right_x)
+
     if slot == "one_piece":
         body_len_cm = specs.get("bodyLengthCm", specs.get("body_length_cm", 115.0))
         top_y = _clamp_int(landmarks.shoulder_y - int(2.5 * ppc), 0, h - 1)
@@ -416,6 +439,56 @@ def build_shoes_mask(
     )
 
 
+def build_legwear_mask(
+    landmarks: BodyLandmarksPx,
+    specs_cm: Optional[Dict[str, float]] = None,
+    *,
+    feather_px: int = 6,
+) -> GeneratedPassMask:
+    """Build skin-tight legwear mask from natural waist/rise to ankle."""
+    bounds = project_garment_metric_bounds(landmarks, "legwear", specs_cm)
+    h, w = landmarks.height, landmarks.width
+    raw = np.zeros((h, w), dtype=np.float32)
+    raw[bounds.top_y : bounds.bottom_y + 1, bounds.left_x : bounds.right_x + 1] = 1.0
+    edit_mask = _feather_mask(raw, feather_px)
+    upper_lock_y = max(0, bounds.top_y - feather_px)
+    edit_mask[:upper_lock_y, :] = 0.0
+    protected = edit_mask < 0.02
+    protected[:upper_lock_y, :] = True
+    return GeneratedPassMask(
+        edit_mask=edit_mask,
+        protected_mask=protected,
+        seam_band_mask=_extract_seam_band(edit_mask),
+        target_bounds=bounds,
+        metadata={"strategy": "legwear_skintight", "upper_lock_y": upper_lock_y},
+    )
+
+
+def build_base_layer_mask(
+    landmarks: BodyLandmarksPx,
+    specs_cm: Optional[Dict[str, float]] = None,
+    *,
+    feather_px: int = 8,
+) -> GeneratedPassMask:
+    """Build close-fitting base_layer mask (slip/camisole/bodysuit) with clean neckline."""
+    bounds = project_garment_metric_bounds(landmarks, "base_layer", specs_cm)
+    h, w = landmarks.height, landmarks.width
+    raw = np.zeros((h, w), dtype=np.float32)
+    raw[bounds.top_y : bounds.bottom_y + 1, bounds.left_x : bounds.right_x + 1] = 1.0
+    edit_mask = _feather_mask(raw, feather_px)
+    lower_lock_y = min(h, bounds.bottom_y + 12)
+    edit_mask[lower_lock_y:, :] = 0.0
+    protected = edit_mask < 0.02
+    protected[lower_lock_y:, :] = True
+    return GeneratedPassMask(
+        edit_mask=edit_mask,
+        protected_mask=protected,
+        seam_band_mask=_extract_seam_band(edit_mask),
+        target_bounds=bounds,
+        metadata={"strategy": "base_layer_fitted", "lower_lock_y": lower_lock_y},
+    )
+
+
 def build_mask_for_pass(
     compiled_pass: CompiledPass,
     landmarks: BodyLandmarksPx,
@@ -429,6 +502,10 @@ def build_mask_for_pass(
 
     if strat == "footwear_region":
         return build_shoes_mask(landmarks, specs, feather_px=feather)
+    if strat == "legwear_skintight":
+        return build_legwear_mask(landmarks, specs, feather_px=feather)
+    if strat == "base_layer_fitted":
+        return build_base_layer_mask(landmarks, specs, feather_px=feather)
     if strat == "waistband_override":
         return build_bottom_mask(
             landmarks,
@@ -687,6 +764,43 @@ def derive_keyed_fit_deltas(
                     "garment_measurements_cm": g_specs,
                 }
             )
+        elif slot == "legwear":
+            directive = (
+                f"skin-tight legwear contour with smooth waist rise (~{waist_pct}%) down to ankle (~{ankle_pct}%), "
+                "hugging natural leg shape closely with zero fabric drape or loose folds"
+            )
+            results.append(
+                {
+                    "garment_id": gid,
+                    "slot": slot,
+                    "size": size,
+                    "verdict": "Fitted",
+                    "primary_ease_cm": 0.0,
+                    "fit_directive": directive,
+                    "landmark_pcts": landmark_pcts,
+                    "body_measurements_cm": body_meas,
+                    "garment_measurements_cm": g_specs,
+                }
+            )
+        elif slot == "base_layer":
+            directive = (
+                f"close-fitting base layer shaping a smooth torso silhouette (~{shoulder_pct}% to ~{hip_pct}%) "
+                "with clean neckline and strap lines visible smoothly under sheer tops, zero added bulk"
+            )
+            results.append(
+                {
+                    "garment_id": gid,
+                    "slot": slot,
+                    "size": size,
+                    "verdict": "Fitted",
+                    "primary_ease_cm": 0.5,
+                    "fit_directive": directive,
+                    "landmark_pcts": landmark_pcts,
+                    "body_measurements_cm": body_meas,
+                    "garment_measurements_cm": g_specs,
+                }
+            )
+            cumulative_chest_loft += 0.3
         elif slot == "bottom":
             g_waist = g_specs.get("waist_cm", 81.3)
             g_inseam = g_specs.get("inseam_cm", 76.2)
@@ -784,6 +898,16 @@ def build_spatial_drape_prompt(
                 f"Wearing footwear/shoes from Picture {idx} size {size}{fit_clause}, "
                 "anchored naturally to the floor plane while preserving the person's exact feet pose and stance."
             )
+        elif slot == "legwear":
+            parts.append(
+                f"Wearing skin-tight legwear from Picture {idx} size {size}{fit_clause}, "
+                "hugging legs closely with zero fabric drape, wrinkles, or bagging."
+            )
+        elif slot == "base_layer":
+            parts.append(
+                f"Wearing fitted base layer from Picture {idx} size {size}{fit_clause}, "
+                "providing a smooth close silhouette and clean neckline/straps under sheer tops with no bulk."
+            )
         elif slot == "bottom":
             parts.append(f"Wearing jeans/bottom from Picture {idx} size {size}{fit_clause}.")
         elif slot == "inner_top":
@@ -808,6 +932,9 @@ def build_spatial_drape_prompt(
     has_inner_top = "inner_top" in present_slots
     has_one_piece = "one_piece" in present_slots
     has_bottom = "bottom" in present_slots
+    has_shoes = "shoes" in present_slots
+    has_legwear = "legwear" in present_slots
+    has_base_layer = "base_layer" in present_slots
     has_upper = has_outerwear or has_mid_layer or has_inner_top or has_one_piece
 
     if has_keyed_directives and landmark_pcts:
@@ -836,11 +963,29 @@ def build_spatial_drape_prompt(
             anchor_clauses.append("chest/stomach air gap <2cm (zero boxy bulk)")
             repeat_clauses.append("<2cm gap")
 
+        if has_base_layer:
+            anchor_clauses.append(
+                "smooth close-fitting base layer silhouette with clean neckline/straps under sheer tops"
+            )
+            repeat_clauses.append("smooth base layer")
+
         if has_bottom:
             anchor_clauses.append(
                 f"jeans at natural waist (~{waist_p}%) with zero thigh bagging and single-break ankle hems (~{ankle_p}%, no stacking)"
             )
             repeat_clauses.extend([f"waist ~{waist_p}%", f"ankle ~{ankle_p}%"])
+
+        if has_legwear:
+            anchor_clauses.append(
+                f"skin-tight legwear from waist rise (~{waist_p}%) to ankle (~{ankle_p}%) with no fabric drape"
+            )
+            repeat_clauses.append("skin-tight legwear")
+
+        if has_shoes:
+            anchor_clauses.append(
+                f"shoes grounded on floor plane at ankle (~{ankle_p}%) preserving feet pose"
+            )
+            repeat_clauses.append("grounded shoes")
 
         if anchor_clauses:
             parts.append(
@@ -861,8 +1006,14 @@ def build_spatial_drape_prompt(
             fallback_clauses.append("cuffs at wrist bone")
         elif has_inner_top:
             fallback_clauses.append("tee hem at hip bone")
+        if has_base_layer:
+            fallback_clauses.append("smooth base layer silhouette and neckline under sheer tops")
         if has_bottom:
             fallback_clauses.append("zero thigh bagging")
+        if has_legwear:
+            fallback_clauses.append("skin-tight legwear with no fabric drape")
+        if has_shoes:
+            fallback_clauses.append("shoes anchored to floor plane preserving feet pose")
 
         if fallback_clauses:
             parts.append(

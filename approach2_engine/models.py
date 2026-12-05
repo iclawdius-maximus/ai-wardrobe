@@ -6,7 +6,16 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-GarmentSlot = Literal["shoes", "bottom", "inner_top", "mid_layer", "outerwear", "one_piece"]
+GarmentSlot = Literal[
+    "shoes",
+    "bottom",
+    "legwear",
+    "base_layer",
+    "inner_top",
+    "mid_layer",
+    "outerwear",
+    "one_piece",
+]
 FabricStretch = Literal["rigid", "low", "medium", "high"]
 TuckMode = Literal["untucked", "tucked", "french_tuck"]
 OuterwearClosure = Literal["open", "zipped", "buttoned"]

@@ -19,7 +19,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional
 
-GarmentSlot = Literal["shoes", "bottom", "inner_top", "mid_layer", "outerwear", "one_piece"]
+GarmentSlot = Literal[
+    "shoes",
+    "bottom",
+    "legwear",
+    "base_layer",
+    "inner_top",
+    "mid_layer",
+    "outerwear",
+    "one_piece",
+]
 TuckMode = Literal["untucked", "tucked", "french_tuck"]
 OuterwearClosure = Literal["open", "zipped", "buttoned"]
 SleeveStyle = Literal["full", "rolled"]
@@ -28,6 +37,8 @@ MaskStrategy = Literal[
     "footwear_region",
     "full_bottom",
     "waistband_override",
+    "legwear_skintight",
+    "base_layer_fitted",
     "full_torso",
     "one_piece_full",
     "mid_layer_open",
@@ -39,6 +50,8 @@ MaskStrategy = Literal[
 DEFAULT_SLOT_Z: Dict[str, int] = {
     "shoes": 5,
     "bottom": 10,
+    "legwear": 12,
+    "base_layer": 15,
     "inner_top": 20,
     "one_piece": 20,
     "mid_layer": 25,
@@ -195,6 +208,8 @@ def compile_outfit_plan(
     by_slot: Dict[str, List[LayerInput]] = {
         "shoes": [],
         "bottom": [],
+        "legwear": [],
+        "base_layer": [],
         "one_piece": [],
         "inner_top": [],
         "mid_layer": [],
@@ -213,12 +228,16 @@ def compile_outfit_plan(
     ordered.extend(by_slot["shoes"])
     if tuck_inverted:
         # Case 2 (V2 §3B): Tucked -> inner_top FIRST, then bottom with waistband-override!
+        ordered.extend(by_slot["legwear"])
+        ordered.extend(by_slot["base_layer"])
         ordered.extend(by_slot["inner_top"])
         ordered.extend(by_slot["one_piece"])
         ordered.extend(by_slot["bottom"])
     else:
-        # Case 1 (V2 §3B): Untucked -> bottom FIRST, then inner_top overlapping waistband
+        # Case 1 (V2 §3B): Untucked -> bottom FIRST, then legwear/base_layer/one_piece/inner_top
         ordered.extend(by_slot["bottom"])
+        ordered.extend(by_slot["legwear"])
+        ordered.extend(by_slot["base_layer"])
         ordered.extend(by_slot["one_piece"])
         ordered.extend(by_slot["inner_top"])
 
@@ -280,6 +299,42 @@ def compile_outfit_plan(
                         layer=layer,
                     )
                 )
+
+        elif layer.slot == "legwear":
+            compiled_passes.append(
+                CompiledPass(
+                    pass_index=idx,
+                    garment_id=layer.garment_id,
+                    slot=layer.slot,
+                    z_index=layer.z_index,
+                    size=layer.size,
+                    mask_strategy="legwear_skintight",
+                    feather_px=6,
+                    freeze_rules=[
+                        "pixel_lock_face_hair_hands_bg",
+                        "skintight_leg_contour_no_drape",
+                    ],
+                    layer=layer,
+                )
+            )
+
+        elif layer.slot == "base_layer":
+            compiled_passes.append(
+                CompiledPass(
+                    pass_index=idx,
+                    garment_id=layer.garment_id,
+                    slot=layer.slot,
+                    z_index=layer.z_index,
+                    size=layer.size,
+                    mask_strategy="base_layer_fitted",
+                    feather_px=8,
+                    freeze_rules=[
+                        "pixel_lock_face_hair_hands_bg",
+                        "preserve_underlayer_silhouette_neckline",
+                    ],
+                    layer=layer,
+                )
+            )
 
         elif layer.slot == "inner_top":
             freeze = ["pixel_lock_face_hair_hands_bg"]
@@ -410,7 +465,11 @@ def compile_outfit_plan(
             )
         ]
     else:
-        stage_a = [l for l in ordered if l.slot in ("shoes", "bottom", "inner_top", "one_piece")]
+        stage_a = [
+            l
+            for l in ordered
+            if l.slot in ("shoes", "bottom", "legwear", "base_layer", "inner_top", "one_piece")
+        ]
         stage_b = [l for l in ordered if l.slot in ("mid_layer", "outerwear")]
         track1_stages = []
         if stage_a:

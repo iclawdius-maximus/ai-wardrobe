@@ -35,6 +35,14 @@ CATEGORY_LOFT_CM: Dict[str, Tuple[float, float]] = {
     "coat": (4.0, 2.2),
     "jeans": (0.8, 0.0),
     "trousers": (0.6, 0.0),
+    "tights": (0.0, 0.0),
+    "leggings": (0.0, 0.0),
+    "stockings": (0.0, 0.0),
+    "socks": (0.0, 0.0),
+    "slip": (0.3, 0.0),
+    "camisole": (0.3, 0.0),
+    "bodysuit": (0.4, 0.1),
+    "shapewear": (0.0, 0.0),
 }
 
 # Stretch allowance reduces tight-fit discomfort slightly for high-stretch knits
@@ -52,7 +60,7 @@ def compute_layer_loft_cm(
     specs_cm: Optional[Dict[str, float]] = None,
 ) -> Tuple[float, float]:
     """Return `(chest_loft_cm, upper_arm_loft_cm)` contributed to outer layers stacked over this garment."""
-    if slot in ("bottom", "shoes"):
+    if slot in ("bottom", "shoes", "legwear"):
         return (0.0, 0.0)
 
     specs = specs_cm or {}
@@ -67,6 +75,8 @@ def compute_layer_loft_cm(
         arm_loft = round(chest_loft * 0.55, 2)
         return (chest_loft, arm_loft)
 
+    if slot == "base_layer":
+        return (0.3, 0.0)
     if slot == "inner_top":
         return (1.0, 0.4)
     if slot == "mid_layer":
@@ -162,7 +172,7 @@ def evaluate_stacked_fit(
         stretch = str(item.get("fabric_stretch") or garment.get("fabricStretch") or "medium")
         specs = garment.get("specsCm") or garment.get("specs_cm") or item.get("specs_cm") or {}
 
-        is_torso = slot not in ("bottom", "shoes")
+        is_torso = slot not in ("bottom", "shoes", "legwear")
         loft_chest_under = cumulative_chest_loft if is_torso else 0.0
         loft_arm_under = cumulative_arm_loft if is_torso else 0.0
 
@@ -173,7 +183,7 @@ def evaluate_stacked_fit(
 
         if slot == "shoes":
             pass
-        elif slot == "bottom":
+        elif slot in ("bottom", "legwear"):
             g_waist = _spec_val(specs, "waistCm", "waist_cm")
             g_hip = _spec_val(specs, "hipCm", "hip_cm")
             g_inseam = _spec_val(specs, "inseamCm", "inseam_cm")

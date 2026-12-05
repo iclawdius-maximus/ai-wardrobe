@@ -919,6 +919,10 @@ class _BaseTrack1Engine:
                     sl = str(lyr.get("slot", ""))
                     if sl == "shoes":
                         wear_items.append(f"the shoes from Picture {p_idx}")
+                    elif sl == "legwear":
+                        wear_items.append(f"the skin-tight legwear from Picture {p_idx}")
+                    elif sl == "base_layer":
+                        wear_items.append(f"the fitted base layer from Picture {p_idx}")
                     elif sl == "bottom":
                         wear_items.append(f"the jeans from Picture {p_idx}")
                     elif sl == "inner_top":

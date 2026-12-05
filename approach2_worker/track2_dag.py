@@ -58,8 +58,10 @@ from .metric_fit_guide import (
 )
 from .perception import (
     SEGFORMER_DRESS,
+    SEGFORMER_LEFT_LEG,
     SEGFORMER_LEFT_SHOE,
     SEGFORMER_PANTS,
+    SEGFORMER_RIGHT_LEG,
     SEGFORMER_RIGHT_SHOE,
     SEGFORMER_SKIRT,
     SEGFORMER_UPPER_CLOTHES,
@@ -382,9 +384,11 @@ def _extract_slot_garment_mask(
     if parsing is not None and parsing.shape[:2] == clamped_f.shape[:2]:
         if slot == "shoes":
             slot_classes = (SEGFORMER_LEFT_SHOE, SEGFORMER_RIGHT_SHOE)
+        elif slot == "legwear":
+            slot_classes = (SEGFORMER_PANTS, SEGFORMER_LEFT_LEG, SEGFORMER_RIGHT_LEG)
         elif slot == "bottom":
             slot_classes = (SEGFORMER_PANTS, SEGFORMER_SKIRT)
-        elif slot in ("inner_top", "mid_layer", "outerwear"):
+        elif slot in ("base_layer", "inner_top", "mid_layer", "outerwear"):
             slot_classes = (SEGFORMER_UPPER_CLOTHES, SEGFORMER_DRESS)
         else:
             slot_classes = (
@@ -447,10 +451,10 @@ def _cleanup_carried_garment_mask(
     if slot == "shoes":
         band_min_y = float(max(0, landmarks.ankle_y - max(20, int(round(0.12 * h)))))
         band_max_y = float(h)
-    elif slot == "bottom":
+    elif slot in ("bottom", "legwear"):
         band_min_y = float(min(landmarks.waist_y, landmarks.ankle_y))
         band_max_y = float(max(landmarks.waist_y, landmarks.ankle_y))
-    elif slot in ("inner_top", "mid_layer"):
+    elif slot in ("base_layer", "inner_top", "mid_layer"):
         band_min_y = float(min(landmarks.shoulder_y, landmarks.hip_y))
         band_max_y = float(max(landmarks.shoulder_y, landmarks.hip_y))
     else:
@@ -995,7 +999,9 @@ class SinglePassVTONAdapter:
         h, w = person_rgb.shape[:2]
         self.last_pass_backend = self.backend
         if self.synthetic_mode:
-            if self.backend == "fashn15" and slot == "shoes":
+            if self.backend == "fashn15" and slot in ("legwear", "base_layer"):
+                self.last_pass_backend = "track1_qwen"
+            elif self.backend == "fashn15" and slot == "shoes":
                 footwear_cat = resolve_fashn_footwear_category(None)
                 if footwear_cat is None:
                     self.last_pass_backend = "track1_qwen"
@@ -1006,6 +1012,15 @@ class SinglePassVTONAdapter:
             alpha = np.clip(mask_f, 0.0, 1.0)[:, :, None]
             blended = person_rgb.astype(np.float32) * (1.0 - alpha) + g_resized * alpha
             return np.clip(np.round(blended), 0, 255).astype(np.uint8)
+
+        # P2 routing: skin-tight legwear and sheer/silhouette base_layer always route
+        # through Track-1 Qwen (FASHN tops/bottoms categories misfit these slots).
+        if self.backend == "fashn15" and slot in ("legwear", "base_layer"):
+            print(
+                f"[track2] SLOT ROUTE: slot={slot} routed directly to Track-1 Qwen pass "
+                "(skin-tight/silhouette layer — FASHN category misfit)"
+            )
+            return self._infer_via_track1_qwen(person_rgb, garment_rgb, slot, seed=seed)
 
         import torch
 

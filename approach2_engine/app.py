@@ -58,6 +58,8 @@ def _normalize_garment_photo_type(raw: Any) -> str:
 CATEGORY_PRIOR_SPECS_CM: Dict[str, Dict[str, float]] = {
     "shoes": {"foot_length_cm": 27.0},
     "bottom": {"waist_cm": 84.0, "hip_cm": 102.0, "inseam_cm": 76.0, "rise_cm": 27.5},
+    "legwear": {"waist_cm": 72.0, "hip_cm": 92.0, "inseam_cm": 74.0, "rise_cm": 25.0},
+    "base_layer": {"chest_cm": 88.0, "waist_cm": 74.0, "body_length_cm": 58.0, "loft_mm": 0.5},
     "inner_top": {"chest_cm": 104.0, "waist_cm": 100.0, "shoulder_cm": 45.5, "sleeve_cm": 22.5, "body_length_cm": 70.0},
     "mid_layer": {"chest_cm": 116.0, "waist_cm": 110.0, "shoulder_cm": 50.0, "sleeve_cm": 64.0, "body_length_cm": 72.0},
     "outerwear": {"chest_cm": 118.0, "waist_cm": 112.0, "shoulder_cm": 50.0, "sleeve_cm": 65.0, "body_length_cm": 74.0},
