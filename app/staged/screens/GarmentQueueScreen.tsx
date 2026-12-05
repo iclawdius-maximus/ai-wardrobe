@@ -17,6 +17,7 @@ import { fetchSubjectJobs } from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
 import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
 import type { QueueJobItem, QueueJobStatus } from '../types';
+import { formatQueueStageLabel } from '../utils/jobStages';
 
 export const QUEUE_POLL_INTERVAL_MS = 5_000;
 
@@ -57,9 +58,7 @@ export function formatRelativeTime(iso?: string | null, nowMs: number = Date.now
 }
 
 function formatStageLabel(stage: string): string {
-  if (!stage) return 'queued';
-  if (stage === 'waiting_slot') return 'waiting for slot';
-  return stage.replace(/_/g, ' ');
+  return formatQueueStageLabel(stage);
 }
 
 /**

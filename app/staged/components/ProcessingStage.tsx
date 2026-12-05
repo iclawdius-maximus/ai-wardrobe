@@ -10,11 +10,13 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
+import type { StageHistoryEntry } from '../types';
 import {
   AVATAR_MATTE_SVG_URI,
   DRAFTING_GRID_SVG_URI,
   GARMENT_MATTE_SVG_URI,
 } from './CameraOverlaySvg';
+import { JobProgressBar } from './JobProgressBar';
 import { ICON_ALERT_DANGER, ICON_RETAKE_ON_LIME } from './StudioIcons';
 import { TelemetryChip } from './TelemetryChip';
 
@@ -35,6 +37,40 @@ export interface ProcessingStageProps {
   visualKind: 'avatar' | 'garment' | 'outfit';
   /** Elapsed seconds from job poll loop. */
   elapsedSec: number;
+  /** Optional live job stage driving honest weighted JobProgressBar + ticker (B2 / Spec §4). */
+  liveStage?: string | null;
+  /** Ordered stages for weighted progress bar. */
+  stageOrder?: readonly string[];
+  /** Server-supplied stage duration estimates (seconds). */
+  stageEstimates?: Record<string, number>;
+  /** Observed per-stage durations for self-correcting ETA. */
+  stageHistory?: StageHistoryEntry[];
+  /** True after first poll response has arrived (controls shimmer). */
+  hasPolled?: boolean;
+  /** True when the current stage is retrying. */
+  retrying?: boolean;
+  /** Name of the stage currently retrying (e.g. 'cutout'). */
+  retryStage?: string | null;
+  /** Optional override for live progress bar status label. */
+  liveStatusLabel?: string | null;
+  /** Explicit active ticker index driven by live job stage (replaces elapsed-seconds clock). */
+  activeStepIndex?: number;
+  /** Active job ID for resetting monotonic high-water mark between jobs. */
+  jobId?: string | null;
+  /** Local optimistic photo or progressively revealed real cutout URI. */
+  previewImageUri?: string | null;
+  /** Overlay badge shown over optimistic thumbnail before cutout lands (e.g. 'Removing background…'). */
+  previewOverlayLabel?: string | null;
+  /** True once real cutout_uri has landed (crisp progressive reveal). */
+  previewRevealed?: boolean;
+  /** Optional status banner below progress (e.g. 'Enhancing details… ok to leave this screen'). */
+  progressiveNotice?: string | null;
+  /** Optional secondary CTA while enhancing in background (e.g. 'Go to Closet'). */
+  secondaryActionLabel?: string;
+  /** Handler for optional secondary CTA while enhancing in background. */
+  onSecondaryAction?: () => void;
+  /** TestID for optional secondary CTA. */
+  secondaryActionTestID?: string;
   /** Blame-free failure copy if the stage hit a hard failure. */
   errorMessage?: string | null;
   /** Button label on hard failure (e.g. "Retake photo"). */
@@ -75,6 +111,23 @@ export function ProcessingStage({
   tickerSteps,
   visualKind,
   elapsedSec,
+  liveStage,
+  stageOrder,
+  stageEstimates,
+  stageHistory,
+  hasPolled = false,
+  retrying = false,
+  retryStage = null,
+  liveStatusLabel = null,
+  activeStepIndex,
+  jobId = null,
+  previewImageUri = null,
+  previewOverlayLabel = null,
+  previewRevealed = false,
+  progressiveNotice = null,
+  secondaryActionLabel,
+  onSecondaryAction,
+  secondaryActionTestID,
   errorMessage,
   retakeLabel = 'Retake photo',
   backLabel,
@@ -107,18 +160,24 @@ export function ProcessingStage({
     return () => loop.stop();
   }, [pulse]);
 
-  // Step through fact ticker lines smoothly based on elapsed time
+  // Step through fact ticker lines from real live stage when supplied; fall back to elapsed clock only for legacy callers
   useEffect(() => {
+    if (typeof activeStepIndex === 'number') {
+      const clamped = Math.max(0, Math.min(tickerSteps.length - 1, activeStepIndex));
+      setTickIndex(clamped);
+      return;
+    }
     if (tickerSteps.length <= 1) return;
     const stepWindowSec = visualKind === 'outfit' ? 45 : 18;
     const nextIdx = Math.min(tickerSteps.length - 1, Math.floor(elapsedSec / stepWindowSec));
     setTickIndex(nextIdx);
-  }, [elapsedSec, tickerSteps.length, visualKind]);
+  }, [activeStepIndex, elapsedSec, tickerSteps.length, visualKind]);
 
   const silhouetteUri =
     visualKind === 'garment' ? GARMENT_MATTE_SVG_URI : AVATAR_MATTE_SVG_URI;
-  const showTimeoutReassurance = !errorMessage && elapsedSec >= 60;
+  const showTimeoutReassurance = !errorMessage && !liveStage && elapsedSec >= 60;
   const isGarment = visualKind === 'garment';
+  const showLiveProgressBar = Boolean(!errorMessage && liveStage && stageOrder && stageOrder.length > 0);
 
   return (
     <View style={[styles.root, !isOnboarding && styles.rootPostGrad]}>
@@ -148,26 +207,54 @@ export function ProcessingStage({
             contentFit="cover"
           />
 
-          <Animated.View
-            style={[
-              styles.silhouettePulseWrap,
-              { opacity: errorMessage ? 0.35 : pulse },
-            ]}
-          >
+          {previewImageUri ? (
             <Image
-              source={{ uri: silhouetteUri }}
-              style={isGarment ? styles.garmentSvg : styles.bodySvg}
+              testID={previewRevealed ? 'processing-revealed-image' : 'processing-optimistic-thumb'}
+              source={{ uri: previewImageUri }}
+              style={[
+                styles.previewImage,
+                !previewRevealed && !errorMessage && styles.previewImagePending,
+                Boolean(errorMessage) && styles.previewImageError,
+              ]}
               contentFit="contain"
             />
-          </Animated.View>
+          ) : (
+            <Animated.View
+              style={[
+                styles.silhouettePulseWrap,
+                { opacity: errorMessage ? 0.35 : pulse },
+              ]}
+            >
+              <Image
+                source={{ uri: silhouetteUri }}
+                style={isGarment ? styles.garmentSvg : styles.bodySvg}
+                contentFit="contain"
+              />
+            </Animated.View>
+          )}
 
           {!errorMessage ? (
             <>
-              <View style={styles.scanGlow} pointerEvents="none" />
-              <View style={styles.scanLine} pointerEvents="none" />
-              <View style={styles.ringOverlay}>
-                <ActivityIndicator size="large" color={STUDIO.accentBorder} />
-              </View>
+              {!previewRevealed && (
+                <>
+                  <View style={styles.scanGlow} pointerEvents="none" />
+                  <View style={styles.scanLine} pointerEvents="none" />
+                </>
+              )}
+              {previewImageUri && !previewRevealed && previewOverlayLabel ? (
+                <View testID="processing-optimistic-overlay" style={styles.optimisticOverlay}>
+                  <ActivityIndicator size="small" color={STUDIO.accentLime} />
+                  <Text style={styles.optimisticOverlayText}>{previewOverlayLabel}</Text>
+                </View>
+              ) : !previewRevealed ? (
+                <View style={styles.ringOverlay}>
+                  <ActivityIndicator size="large" color={STUDIO.accentBorder} />
+                </View>
+              ) : (
+                <View testID="processing-revealed-badge" style={styles.revealedBadgeWrap}>
+                  <TelemetryChip label="Cutout ready" tone="success" leadingIcon="check" />
+                </View>
+              )}
               <View style={styles.timerChipWrap}>
                 <TelemetryChip label={formatElapsed(elapsedSec)} tone="mono" mono />
               </View>
@@ -187,14 +274,35 @@ export function ProcessingStage({
 
         {!errorMessage ? (
           <>
-            <View style={styles.etaWrap}>
-              <Text style={styles.eta}>{etaLabel}</Text>
-              {etaSubLabel ? (
-                <Text style={styles.etaSub}>{etaSubLabel}</Text>
-              ) : showTimeoutReassurance ? (
-                <Text style={styles.etaSub}>Still working — this takes about a minute.</Text>
-              ) : null}
-            </View>
+            {showLiveProgressBar && liveStage && stageOrder ? (
+              <JobProgressBar
+                stage={liveStage}
+                stageOrder={stageOrder}
+                stageEstimates={stageEstimates}
+                stageHistory={stageHistory}
+                elapsedSec={elapsedSec}
+                hasPolled={hasPolled}
+                retrying={retrying}
+                retryStage={retryStage}
+                statusLabelOverride={liveStatusLabel}
+                jobId={jobId}
+              />
+            ) : (
+              <View style={styles.etaWrap}>
+                <Text style={styles.eta}>{etaLabel}</Text>
+                {etaSubLabel ? (
+                  <Text style={styles.etaSub}>{etaSubLabel}</Text>
+                ) : showTimeoutReassurance ? (
+                  <Text style={styles.etaSub}>Still working — this takes about a minute.</Text>
+                ) : null}
+              </View>
+            )}
+
+            {progressiveNotice ? (
+              <View testID="processing-progressive-notice" style={styles.progressiveNoticeBox}>
+                <Text style={styles.progressiveNoticeText}>{progressiveNotice}</Text>
+              </View>
+            ) : null}
 
             <View style={styles.tickerBox}>
               {tickerSteps.map((step, i) => {
@@ -271,13 +379,26 @@ export function ProcessingStage({
             </TouchableOpacity>
           </>
         ) : (
-          <TouchableOpacity
-            style={styles.cancelBtn}
-            onPress={onCancel}
-            accessibilityRole="button"
-          >
-            <Text style={styles.cancelBtnText}>Cancel</Text>
-          </TouchableOpacity>
+          <>
+            {secondaryActionLabel && onSecondaryAction ? (
+              <TouchableOpacity
+                testID={secondaryActionTestID}
+                style={styles.primaryBtn}
+                onPress={onSecondaryAction}
+                accessibilityRole="button"
+                accessibilityLabel={secondaryActionLabel}
+              >
+                <Text style={styles.primaryBtnText}>{secondaryActionLabel}</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              style={styles.cancelBtn}
+              onPress={onCancel}
+              accessibilityRole="button"
+            >
+              <Text style={styles.cancelBtnText}>Cancel</Text>
+            </TouchableOpacity>
+          </>
         )}
       </View>
     </View>
@@ -348,6 +469,52 @@ const styles = StyleSheet.create({
   silhouettePulseWrap: {
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  previewImage: {
+    width: '86%',
+    height: '86%',
+  },
+  previewImagePending: {
+    opacity: 0.72,
+  },
+  previewImageError: {
+    opacity: 0.35,
+  },
+  optimisticOverlay: {
+    position: 'absolute',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: STUDIO.chipBg,
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  optimisticOverlayText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: STUDIO.chipText,
+  },
+  revealedBadgeWrap: {
+    position: 'absolute',
+    top: 10,
+    left: 10,
+  },
+  progressiveNoticeBox: {
+    width: '100%',
+    maxWidth: 348,
+    backgroundColor: STUDIO.accentSoft,
+    borderWidth: 1,
+    borderColor: STUDIO.accentBorder,
+    borderRadius: RADIUS.md,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  progressiveNoticeText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: STUDIO.ink,
+    textAlign: 'center',
   },
   bodySvg: {
     width: 152,

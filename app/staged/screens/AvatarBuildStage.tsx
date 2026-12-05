@@ -7,6 +7,12 @@ import { TelemetryChip } from '../components/TelemetryChip';
 import { runAvatarBuildStage } from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
 import { RADIUS, SPACING, STUDIO } from '../theme';
+import type { LiveJobProgress } from '../types';
+import {
+  AVATAR_STAGE_ORDER,
+  DEFAULT_AVATAR_STAGE_ESTIMATES,
+  avatarStageToTickerIndex,
+} from '../utils/jobStages';
 
 interface AvatarBuildStageProps {
   isActive: boolean;
@@ -35,6 +41,17 @@ export function AvatarBuildStage({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [jobProgress, setJobProgress] = useState<LiveJobProgress>({
+    jobId: '',
+    status: 'pending',
+    stage: 'upload_ack',
+    elapsedSec: 0,
+    stageEstimates: DEFAULT_AVATAR_STAGE_ESTIMATES,
+    stageHistory: [],
+    retrying: false,
+    retryStage: null,
+    hasPolled: false,
+  });
   const startedUriRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -50,6 +67,17 @@ export function AvatarBuildStage({
     setRunning(true);
     setErrorMsg(null);
     setElapsedSec(0);
+    setJobProgress({
+      jobId: '',
+      status: 'pending',
+      stage: 'upload_ack',
+      elapsedSec: 0,
+      stageEstimates: DEFAULT_AVATAR_STAGE_ESTIMATES,
+      stageHistory: [],
+      retrying: false,
+      retryStage: null,
+      hasPolled: false,
+    });
 
     const clock = setInterval(() => {
       setElapsedSec((s) => s + 1);
@@ -57,7 +85,18 @@ export function AvatarBuildStage({
 
     runAvatarBuildStage(subjectId, bodyDraft.localUri, {
       signal: ctrl.signal,
-      onProgress: (_stage, sec) => setElapsedSec(sec),
+      onProgress: (_stage, sec) => {
+        if (!ctrl.signal.aborted) setElapsedSec(sec);
+      },
+      onJobUpdate: (update) => {
+        if (ctrl.signal.aborted) return;
+        setJobProgress((prev) => ({
+          ...prev,
+          ...update,
+          stageEstimates: update.stageEstimates ?? prev.stageEstimates,
+          stageHistory: update.stageHistory ?? prev.stageHistory,
+        }));
+      },
     })
       .then((profile) => {
         if (ctrl.signal.aborted) return;
@@ -160,6 +199,17 @@ export function AvatarBuildStage({
       tickerSteps={AVATAR_TICKER}
       visualKind="avatar"
       elapsedSec={elapsedSec}
+      liveStage={jobProgress.stage}
+      stageOrder={AVATAR_STAGE_ORDER}
+      stageEstimates={jobProgress.stageEstimates}
+      stageHistory={jobProgress.stageHistory}
+      hasPolled={jobProgress.hasPolled}
+      retrying={jobProgress.retrying}
+      retryStage={jobProgress.retryStage}
+      activeStepIndex={avatarStageToTickerIndex(jobProgress.stage)}
+      jobId={jobProgress.jobId || null}
+      previewImageUri={bodyDraft?.localUri ?? null}
+      previewOverlayLabel={bodyDraft?.localUri ? 'Building studio twin…' : null}
       errorMessage={errorMsg}
       retakeLabel="Retake photo"
       isOnboarding={!graduated}

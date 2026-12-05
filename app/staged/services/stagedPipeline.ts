@@ -26,12 +26,15 @@ import {
   type AvatarProfile,
   type DigitizedGarment,
   type GarmentPhotoSource,
+  type LiveJobProgress,
   type PoseId,
   type QueueJobItem,
   type QueueJobStatus,
   type SavedOutfitAccessory,
+  type StageHistoryEntry,
   type UiGarmentSlot,
 } from '../types';
+import { parseRetryStage } from '../utils/jobStages';
 
 export const ENGINE_BASE_URL = (
   (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_APPROACH2_ENGINE_URL) ||
@@ -41,6 +44,9 @@ export const ENGINE_BASE_URL = (
   .replace(/\/+$/, '');
 
 export const POLL_INTERVAL_MS = 10_000;
+export const DIGITIZE_POLL_INTERVAL_MS = 2_000;
+export const LIVE_STAGE_POLL_INTERVAL_MS = 2_000;
+export const KEEP_ALIVE_INTERVAL_MS = 60_000;
 export const ENGINE_POST_TIMEOUT_MS = 45_000; // hard cap on engine submits — stalled fetches never hang the stage
 
 function withPostTimeout(signal?: AbortSignal): AbortSignal {
@@ -71,12 +77,14 @@ class NonRetryableStageError extends Error {
 
 export interface StageJobCallbacks {
   onProgress?: (stageLabel: string, elapsedSec: number) => void;
+  /** Structured live job updates emitted on admission and every poll tick (B2 / Spec §4). */
+  onJobUpdate?: (update: LiveJobProgress) => void;
   signal?: AbortSignal;
   /** Optional P4 accessories applied in a single combined post-pass (not individual layers). */
   accessories?: SavedOutfitAccessory[];
 }
 
-interface EngineJobStatus {
+export interface EngineJobStatus {
   job_id?: string;
   id?: string;
   job_type?: string;
@@ -84,8 +92,54 @@ interface EngineJobStatus {
   stage?: string;
   engine?: string | null;
   render_uri?: string | null;
+  cutout_uri?: string | null;
+  stage_history?: StageHistoryEntry[] | null;
+  stage_estimates?: Record<string, number> | null;
   result?: Record<string, unknown> | null;
   error?: string | null;
+}
+
+function parseStageEstimates(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      out[k] = v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseStageHistory(raw: unknown): StageHistoryEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: StageHistoryEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.stage === 'string' && typeof rec.seconds === 'number') {
+      out.push({
+        stage: rec.stage,
+        seconds: rec.seconds,
+        ...(typeof rec.skipped === 'boolean' ? { skipped: rec.skipped } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+function extractCutoutUri(data: EngineJobStatus): string | null {
+  if (typeof data.cutout_uri === 'string' && data.cutout_uri.trim()) {
+    return data.cutout_uri.trim();
+  }
+  const res = data.result;
+  if (res && typeof res === 'object') {
+    const cu = (res as Record<string, unknown>).cutout_uri;
+    if (typeof cu === 'string' && cu.trim()) return cu.trim();
+  }
+  if (typeof data.render_uri === 'string' && data.render_uri.trim()) {
+    return data.render_uri.trim();
+  }
+  return null;
 }
 
 function sanitizeGarmentPhotoSource(
@@ -128,9 +182,44 @@ async function pollEngineOrSupabaseJob(
   jobId: string,
   timeoutMs: number,
   callbacks: StageJobCallbacks = {},
+  options: {
+    pollIntervalMs?: number;
+    estimatedSec?: number;
+    stageEstimates?: Record<string, number>;
+  } = {},
 ): Promise<EngineJobStatus> {
+  const pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
   const started = Date.now();
   const deadline = started + timeoutMs;
+  let lastEstimates = options.stageEstimates;
+
+  const emitUpdate = (data: EngineJobStatus, elapsedSec: number) => {
+    const resObj = (data.result || {}) as Record<string, unknown>;
+    const rawStage = String(data.stage ?? data.status ?? 'working');
+    const retryInfo = parseRetryStage(rawStage);
+    const est =
+      parseStageEstimates(data.stage_estimates) ??
+      parseStageEstimates(resObj.stage_estimates) ??
+      lastEstimates;
+    if (est) lastEstimates = est;
+    const hist =
+      parseStageHistory(data.stage_history) ?? parseStageHistory(resObj.stage_history);
+    const cutoutUri = extractCutoutUri(data);
+    callbacks.onProgress?.(rawStage, elapsedSec);
+    callbacks.onJobUpdate?.({
+      jobId,
+      status: String(data.status || 'pending'),
+      stage: rawStage,
+      elapsedSec,
+      estimatedSec: options.estimatedSec,
+      stageEstimates: est,
+      stageHistory: hist,
+      cutoutUri,
+      retrying: retryInfo.retrying,
+      retryStage: retryInfo.retryStage,
+      hasPolled: true,
+    });
+  };
 
   while (Date.now() < deadline) {
     throwIfAborted(callbacks.signal);
@@ -143,11 +232,11 @@ async function pollEngineOrSupabaseJob(
       });
       if (res.ok) {
         const data = (await res.json()) as EngineJobStatus;
-        callbacks.onProgress?.(data.stage ?? data.status ?? 'working', elapsedSec);
+        emitUpdate(data, elapsedSec);
         if (data.status === 'complete' || data.status === 'failed') {
           return data;
         }
-        await sleepWithAbort(POLL_INTERVAL_MS, callbacks.signal);
+        await sleepWithAbort(pollIntervalMs, callbacks.signal);
         continue;
       }
     } catch (err) {
@@ -160,12 +249,25 @@ async function pollEngineOrSupabaseJob(
     // 2. Fallback: poll Supabase `approach2_jobs` directly via existing queue helper
     try {
       const singlePoll: QueuedJob = await pollJobUntilDone(jobId, {
-        timeoutMs: POLL_INTERVAL_MS + 1000,
-        intervalMs: POLL_INTERVAL_MS,
-        onUpdate: (j) => callbacks.onProgress?.(j.stage || j.status, elapsedSec),
+        timeoutMs: pollIntervalMs + 1000,
+        intervalMs: pollIntervalMs,
+        onUpdate: (j) => {
+          emitUpdate(
+            {
+              job_id: j.id,
+              job_type: j.jobType,
+              status: j.status,
+              stage: j.stage,
+              render_uri: j.renderUri,
+              result: j.result,
+              error: j.error,
+            },
+            elapsedSec,
+          );
+        },
       });
       if (singlePoll.status === 'complete' || singlePoll.status === 'failed') {
-        return {
+        const terminal: EngineJobStatus = {
           job_id: singlePoll.id,
           job_type: singlePoll.jobType,
           status: singlePoll.status,
@@ -174,16 +276,39 @@ async function pollEngineOrSupabaseJob(
           result: singlePoll.result,
           error: singlePoll.error,
         };
+        emitUpdate(terminal, elapsedSec);
+        return terminal;
       }
     } catch (err) {
       if (err instanceof Error && err.message === 'CANCELLED') throw err;
       // Ignore single-poll timeout; outer loop enforces full timeoutMs
     }
 
-    await sleepWithAbort(POLL_INTERVAL_MS, callbacks.signal);
+    await sleepWithAbort(pollIntervalMs, callbacks.signal);
   }
 
   throw new NonRetryableStageError('TIMEOUT');
+}
+
+/**
+ * Fetch a single job snapshot (`GET /v2/jobs/{jobId}`). Returns `null` on error.
+ * Used by Closet cards to clear the `enhancing` chip once background enrich finishes.
+ */
+export async function fetchJobStatus(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<EngineJobStatus | null> {
+  const cleanId = jobId.trim();
+  if (!cleanId) return null;
+  try {
+    const res = await fetch(`${ENGINE_BASE_URL}/v2/jobs/${encodeURIComponent(cleanId)}`, {
+      signal: withPostTimeout(signal),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as EngineJobStatus;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -203,19 +328,36 @@ export function prewarmOnboardingPod(): void {
 }
 
 /**
- * Pod keep-alive (J 2026-12-04): fire-and-forget POST /v2/prewarm on app launch
- * AND on every foreground-refocus. Engine contract: no live worker pod -> spawn
- * one (weights volume makes warm boots fast); one or more already live -> the
- * request is a no-op server-side. Safe to call repeatedly; never throws; the
- * engine also throttles duplicate spawns.
+ * Pod keep-alive (J 2026-12-05 always-warm directive): fire-and-forget POST /v2/prewarm
+ * on app launch, foreground-refocus, and every 60s while AppState === 'active'.
+ * Engine contract: refreshes the 180s keep-alive grant (protects max 1 warm pod);
+ * no live worker pod -> spawn one; >=1 already live -> no-op spawnwise. Never throws.
  */
-export function sendPodKeepAlive(): void {
+export function sendPodKeepAlive(subjectId?: string): void {
+  const body = subjectId?.trim() ? JSON.stringify({ subject_id: subjectId.trim() }) : '{}';
   void fetch(`${ENGINE_BASE_URL}/v2/prewarm`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: '{}',
+    body,
   }).catch(() => {
     // Keep-alive is best-effort only; job-time fallback autoscaling still exists.
+  });
+}
+
+/**
+ * Release always-warm protection (Spec §2): fire-and-forget POST /v2/prewarm/release
+ * on AppState -> background. Engine marks heartbeat stale immediately so the pod
+ * falls back to its normal 60s idle countdown. Never spawns anything; never throws.
+ */
+export function releasePodKeepAlive(subjectId?: string): void {
+  const body = subjectId?.trim() ? JSON.stringify({ subject_id: subjectId.trim() }) : '{}';
+  void fetch(`${ENGINE_BASE_URL}/v2/prewarm/release`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+    keepalive: true,
+  }).catch(() => {
+    // Release is best-effort; stale heartbeat timeout (180s) provides server fallback.
   });
 }
 
@@ -415,7 +557,14 @@ export async function runAvatarBuildStage(
 ): Promise<AvatarProfile> {
   return runWithSilentRetry(async () => {
     throwIfAborted(callbacks.signal);
-    callbacks.onProgress?.('uploading', 0);
+    callbacks.onProgress?.('upload_ack', 0);
+    callbacks.onJobUpdate?.({
+      jobId: '',
+      status: 'pending',
+      stage: 'upload_ack',
+      elapsedSec: 0,
+      hasPolled: false,
+    });
 
     // Upload to Supabase Storage `approach2-artifacts/captures/<subjectId>/<ts>_front.jpg`
     const frontImageUrl = await uploadCaptureImage(subjectId, 'front', localFrontUri);
@@ -425,6 +574,8 @@ export async function runAvatarBuildStage(
     let jobId: string | null = null;
     let measurementsCm: Record<string, number> = {};
     let pxPerCm = 4.8;
+    let estimatedSec: number | undefined;
+    let stageEstimates: Record<string, number> | undefined;
 
     // Submit to Fly Engine POST /v2/avatar (mode3a)
     try {
@@ -436,7 +587,7 @@ export async function runAvatarBuildStage(
           front_image_url: frontImageUrl,
           mode: 'mode3a',
         }),
-        signal: callbacks.signal,
+        signal: withPostTimeout(callbacks.signal),
       });
       if (res.ok) {
         const data = (await res.json()) as Record<string, unknown>;
@@ -448,6 +599,10 @@ export async function runAvatarBuildStage(
         if (typeof data.px_per_cm === 'number' && data.px_per_cm > 0) {
           pxPerCm = data.px_per_cm;
         }
+        if (typeof data.estimated_sec === 'number' && data.estimated_sec >= 0) {
+          estimatedSec = data.estimated_sec;
+        }
+        stageEstimates = parseStageEstimates(data.stage_estimates);
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'TimeoutError') {
@@ -468,7 +623,21 @@ export async function runAvatarBuildStage(
       });
     }
 
-    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS.avatar, callbacks);
+    callbacks.onJobUpdate?.({
+      jobId,
+      status: 'pending',
+      stage: 'queued',
+      elapsedSec: 0,
+      estimatedSec,
+      stageEstimates,
+      hasPolled: false,
+    });
+
+    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS.avatar, callbacks, {
+      pollIntervalMs: LIVE_STAGE_POLL_INTERVAL_MS,
+      estimatedSec,
+      stageEstimates,
+    });
     if (done.status === 'failed') {
       throw new NonRetryableStageError(done.error || 'AVATAR_BUILD_FAILED');
     }
@@ -496,8 +665,10 @@ export async function runAvatarBuildStage(
 }
 
 /**
- * Stage 3 -> Stage 4:
- * Uploads garment snap to `captures/<subjectId>/` and enqueues `garment_digitize` job.
+ * Stage 3 -> Stage 4 (B2 Async Admission + 2s Live Polling):
+ * Uploads garment snap to `captures/<subjectId>/`, calls async `POST /v2/garments/digitize`
+ * admission (returns immediately with `job_id`, `garment_id`, `estimated_sec`, `stage_estimates`),
+ * then polls `GET /v2/jobs/{job_id}` every ~2s driving live UI stages + progressive cutout reveal.
  */
 export async function runGarmentDigitizeStage(
   subjectId: string,
@@ -511,9 +682,16 @@ export async function runGarmentDigitizeStage(
 ): Promise<DigitizedGarment> {
   return runWithSilentRetry(async () => {
     throwIfAborted(callbacks.signal);
-    callbacks.onProgress?.('uploading', 0);
+    callbacks.onProgress?.('upload_ack', 0);
+    callbacks.onJobUpdate?.({
+      jobId: '',
+      status: 'pending',
+      stage: 'upload_ack',
+      elapsedSec: 0,
+      hasPolled: false,
+    });
 
-    const garmentId = `g_${draft.slot}_${Date.now().toString(36)}`;
+    let garmentId = `g_${draft.slot}_${Date.now().toString(36)}`;
     const garmentImageUri = await uploadCaptureImage(
       subjectId,
       `garment_${draft.slot}`,
@@ -534,8 +712,10 @@ export async function runGarmentDigitizeStage(
 
     let jobId: string | null = null;
     let specsCm: Record<string, number> | undefined;
+    let estimatedSec: number | undefined;
+    let stageEstimates: Record<string, number> | undefined;
 
-    // Submit to Fly Engine POST /v2/garments/digitize
+    // Submit async admission to Fly Engine POST /v2/garments/digitize
     try {
       const res = await fetch(`${ENGINE_BASE_URL}/v2/garments/digitize`, {
         method: 'POST',
@@ -552,17 +732,30 @@ export async function runGarmentDigitizeStage(
           source: draft.source,
           normalize_flatlay: false,
         }),
-        signal: callbacks.signal,
+        signal: withPostTimeout(callbacks.signal),
       });
       if (res.ok) {
         const data = (await res.json()) as Record<string, unknown>;
-        if (typeof data.job_id === 'string') jobId = data.job_id;
+        if (typeof data.job_id === 'string' && data.job_id.trim()) jobId = data.job_id.trim();
+        if (typeof data.garment_id === 'string' && data.garment_id.trim()) {
+          garmentId = data.garment_id.trim();
+        }
+        if (typeof data.estimated_sec === 'number' && data.estimated_sec >= 0) {
+          estimatedSec = data.estimated_sec;
+        }
+        stageEstimates = parseStageEstimates(data.stage_estimates);
         if (data.specs_cm && typeof data.specs_cm === 'object') {
           specsCm = data.specs_cm as Record<string, number>;
         }
+      } else if (res.status >= 400 && res.status < 500) {
+        throw new NonRetryableStageError(`DIGITIZE_ADMISSION_FAILED_${res.status}`);
       }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw new Error('CANCELLED');
+      if (err instanceof NonRetryableStageError) throw err;
+      if (err instanceof Error && (err.name === 'AbortError' || err.message === 'CANCELLED')) {
+        throw new Error('CANCELLED');
+      }
+      // Transient 5xx/network failure falls through to Supabase direct enqueue fallback
     }
 
     // Fallback: enqueue directly into Supabase `approach2_jobs`
@@ -580,7 +773,21 @@ export async function runGarmentDigitizeStage(
       });
     }
 
-    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS.digitize, callbacks);
+    callbacks.onJobUpdate?.({
+      jobId,
+      status: 'pending',
+      stage: 'queued',
+      elapsedSec: 0,
+      estimatedSec,
+      stageEstimates,
+      hasPolled: false,
+    });
+
+    const done = await pollEngineOrSupabaseJob(jobId, STAGE_JOB_TIMEOUT_MS.digitize, callbacks, {
+      pollIntervalMs: DIGITIZE_POLL_INTERVAL_MS,
+      estimatedSec,
+      stageEstimates,
+    });
     if (done.status === 'failed') {
       throw new NonRetryableStageError(done.error || 'GARMENT_DIGITIZE_FAILED');
     }
@@ -588,6 +795,7 @@ export async function runGarmentDigitizeStage(
     const resObj = (done.result || {}) as Record<string, unknown>;
     const cutoutUri =
       (typeof done.render_uri === 'string' && done.render_uri) ||
+      (typeof done.cutout_uri === 'string' && done.cutout_uri) ||
       (typeof resObj.cutout_uri === 'string' && resObj.cutout_uri) ||
       garmentImageUri;
     const garmentPhotoType = sanitizeGarmentPhotoSource(
@@ -608,6 +816,8 @@ export async function runGarmentDigitizeStage(
       originalImageUri,
       cutoutUri,
       specsCm,
+      enhancing: false,
+      digitizeJobId: jobId,
       createdAt: new Date().toISOString(),
     };
   }, callbacks.signal);

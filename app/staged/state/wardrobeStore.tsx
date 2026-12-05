@@ -64,6 +64,7 @@ export interface WardrobeContextValue {
   setAvatar: (avatar: AvatarProfile) => void;
   setGarmentDraft: (draft: GarmentCaptureDraft | null) => void;
   addDigitizedGarment: (garment: DigitizedGarment) => void;
+  updateGarment?: (garmentId: string, patch: Partial<DigitizedGarment>) => void;
   deleteGarment: (garmentId: string) => void;
   deleteSavedOutfit: (outfitId: string) => void;
   toggleActiveLayer: (garmentId: string) => void;
@@ -188,8 +189,13 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
 
   const addDigitizedGarment = useCallback((garment: DigitizedGarment) => {
     setGarments((prev) => {
-      const exists = prev.some((g) => g.garmentId === garment.garmentId);
-      return exists ? prev : [garment, ...prev];
+      const idx = prev.findIndex((g) => g.garmentId === garment.garmentId);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...prev[idx], ...garment };
+        return next;
+      }
+      return [garment, ...prev];
     });
     // J 2026-12-04: a freshly digitized garment becomes the ONLY active layer.
     // The user just uploaded it to see it on the avatar in isolation — carrying
@@ -197,7 +203,16 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     setActiveLayerIds([garment.garmentId]);
     setActiveRenderUri(null);
     setRenderTriggerKey((k) => k + 1);
-  }, [garments]);
+  }, []);
+
+  const updateGarment = useCallback(
+    (garmentId: string, patch: Partial<DigitizedGarment>) => {
+      setGarments((prev) =>
+        prev.map((g) => (g.garmentId === garmentId ? { ...g, ...patch } : g)),
+      );
+    },
+    [],
+  );
 
   const deleteGarment = useCallback((garmentId: string) => {
     setGarments((prev) => prev.filter((g) => g.garmentId !== garmentId));
@@ -321,6 +336,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       setAvatar,
       setGarmentDraft,
       addDigitizedGarment,
+      updateGarment,
       deleteGarment,
       deleteSavedOutfit,
       toggleActiveLayer,
@@ -353,6 +369,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       setStageIndex,
       setAvatar,
       addDigitizedGarment,
+      updateGarment,
       deleteGarment,
       deleteSavedOutfit,
       toggleActiveLayer,

@@ -123,6 +123,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
             isActive
             onDigitized={() => openComposeReveal(undefined, null)}
             onCancelToSnap={() => setStageIndex(2)}
+            onLeaveToCloset={returnToCloset}
           />
         );
       }

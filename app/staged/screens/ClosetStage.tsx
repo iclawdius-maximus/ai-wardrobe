@@ -20,6 +20,7 @@ import {
   ICON_MIRROR_MUTED,
   ICON_SETTINGS_INK,
 } from '../components/StudioIcons';
+import { fetchJobStatus } from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
 import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
 import {
@@ -77,6 +78,7 @@ export function ClosetStage() {
     garments,
     savedOutfits,
     postGradView,
+    updateGarment,
     deleteGarment,
     deleteSavedOutfit,
     openMirror,
@@ -118,6 +120,40 @@ export function ClosetStage() {
       setOpenMenuGarmentId(null);
     }
   }, [garments]);
+
+  // Poll any enhancing garments until their digitize job reaches terminal status, clearing the enhancing chip
+  useEffect(() => {
+    const enhancingGarments = garments.filter((g) => g.enhancing && g.digitizeJobId);
+    if (enhancingGarments.length === 0 || !updateGarment || typeof fetchJobStatus !== 'function') {
+      return;
+    }
+    const ctrl = new AbortController();
+    const checkAll = async () => {
+      for (const g of enhancingGarments) {
+        if (ctrl.signal.aborted || !g.digitizeJobId) return;
+        const job = await fetchJobStatus(g.digitizeJobId, ctrl.signal);
+        if (!job || ctrl.signal.aborted) continue;
+        if (job.status === 'complete' || job.status === 'failed') {
+          const nextUri =
+            (typeof job.render_uri === 'string' && job.render_uri) ||
+            (typeof job.cutout_uri === 'string' && job.cutout_uri) ||
+            g.cutoutUri;
+          updateGarment(g.garmentId, {
+            enhancing: false,
+            ...(nextUri ? { cutoutUri: nextUri } : {}),
+          });
+        }
+      }
+    };
+    void checkAll();
+    const timer = setInterval(() => {
+      void checkAll();
+    }, 3_000);
+    return () => {
+      clearInterval(timer);
+      ctrl.abort();
+    };
+  }, [garments, updateGarment]);
 
   const filteredGarments = useMemo(() => {
     if (selectedSlots.length === 0) return garments;
@@ -197,6 +233,15 @@ export function ClosetStage() {
           <View style={styles.slotBadge}>
             <Text style={styles.slotBadgeText}>{SLOT_DISPLAY_LABEL[item.slot]}</Text>
           </View>
+          {item.enhancing ? (
+            <View
+              testID={`garment-enhancing-chip-${item.garmentId}`}
+              style={styles.enhancingChip}
+              accessibilityLabel="Enhancing garment details"
+            >
+              <Text style={styles.enhancingChipText}>Enhancing…</Text>
+            </View>
+          ) : null}
           <Image
             source={{ uri: item.cutoutUri }}
             style={styles.cardImage}
@@ -803,6 +848,25 @@ const styles = StyleSheet.create({
     shadowColor: STUDIO.accentBorder,
     shadowOpacity: 0.22,
     shadowRadius: 10,
+  },
+  enhancingChip: {
+    position: 'absolute',
+    bottom: 8,
+    left: 8,
+    zIndex: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.accentSoft,
+    borderWidth: 1,
+    borderColor: STUDIO.accentBorder,
+  },
+  enhancingChipText: {
+    ...MONO_TEXT,
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+    color: STUDIO.ink,
   },
   cardImageWrap: {
     height: 166,

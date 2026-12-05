@@ -8,10 +8,14 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StagedFlowScreen } from './staged/StagedFlowScreen';
-import { WardrobeProvider } from './staged/state/wardrobeStore';
+import { WardrobeProvider, useWardrobe } from './staged/state/wardrobeStore';
 import { STUDIO } from './staged/theme';
 import AutoUpdateOverlay from '../lib/ota/AutoUpdateOverlay';
-import { sendPodKeepAlive } from './staged/services/stagedPipeline';
+import {
+  KEEP_ALIVE_INTERVAL_MS,
+  releasePodKeepAlive,
+  sendPodKeepAlive,
+} from './staged/services/stagedPipeline';
 
 // --- PARKED AUTH IMPORTS (uncomment to re-enable login/signup flow) ---
 // import LoginScreen from './auth/LoginScreen';
@@ -31,18 +35,51 @@ const Stack = createNativeStackNavigator();
 // }
 
 function RootNavigator() {
-  // Pod keep-alive (J 2026-12-04): ping the engine on launch and on every
-  // foreground-refocus so a worker pod is always warm when the user acts.
-  // Engine contract: >=1 live pod -> no-op; 0 live pods -> spawn one.
-  // Fire-and-forget; never throws; throttled + idle-reaped server-side.
+  const { subjectId } = useWardrobe();
+  const subjectIdRef = useRef(subjectId);
+  subjectIdRef.current = subjectId;
+
+  // Always-warm pod keep-alive (J directive 2026-12-05, Spec §2):
+  // - Ping POST /v2/prewarm on launch, foreground-refocus, and every 60s while AppState === 'active'
+  //   (single interval, cleared immediately on background).
+  // - On AppState -> background, fire-and-forget POST /v2/prewarm/release so keep-alive protection
+  //   is withdrawn immediately and the pod falls back to its normal 60s idle countdown.
   useEffect(() => {
-    sendPodKeepAlive();
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        sendPodKeepAlive();
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+
+    const clearKeepAliveTimer = () => {
+      if (intervalId !== null) {
+        clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
+    const startKeepAliveTimer = () => {
+      clearKeepAliveTimer();
+      intervalId = setInterval(() => {
+        sendPodKeepAlive(subjectIdRef.current);
+      }, KEEP_ALIVE_INTERVAL_MS);
+    };
+
+    if (AppState.currentState !== 'background') {
+      sendPodKeepAlive(subjectIdRef.current);
+      startKeepAliveTimer();
+    }
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        sendPodKeepAlive(subjectIdRef.current);
+        startKeepAliveTimer();
+      } else if (nextState === 'background') {
+        clearKeepAliveTimer();
+        releasePodKeepAlive(subjectIdRef.current);
       }
     });
-    return () => sub.remove();
+
+    return () => {
+      clearKeepAliveTimer();
+      sub.remove();
+    };
   }, []);
 
   // --- PARKED AUTH GATE (uncomment to re-enable session check) ---

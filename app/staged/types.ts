@@ -29,6 +29,26 @@ export interface AvatarProfile {
   createdAt: string;
 }
 
+export interface StageHistoryEntry {
+  stage: string;
+  seconds: number;
+  skipped?: boolean;
+}
+
+export interface LiveJobProgress {
+  jobId: string;
+  status: string;
+  stage: string;
+  elapsedSec: number;
+  estimatedSec?: number;
+  stageEstimates?: Record<string, number>;
+  stageHistory?: StageHistoryEntry[];
+  cutoutUri?: string | null;
+  retrying?: boolean;
+  retryStage?: string | null;
+  hasPolled: boolean;
+}
+
 export interface DigitizedGarment {
   garmentId: string;
   name: string;
@@ -44,6 +64,10 @@ export interface DigitizedGarment {
   /** Cleaned cutout URL returned by `garment_digitize` job */
   cutoutUri: string;
   specsCm?: Record<string, number>;
+  /** True when garment cutout is usable in Closet while enrich/pose fan-out finishes in background. */
+  enhancing?: boolean;
+  /** Owning `garment_digitize` job_id used to clear `enhancing` chip once background enrich finishes. */
+  digitizeJobId?: string | null;
   createdAt: string;
 }
 
