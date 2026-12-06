@@ -67,6 +67,41 @@ class PerceptionBundle:
     face_bbox: Optional[Tuple[float, float, float, float]] = None  # (x1, y1, x2, y2)
 
 
+def pose_distinctness_diff(
+    neutral_rgb: np.ndarray,
+    cand_rgb: np.ndarray,
+    *,
+    thumb_size: int = 96,
+) -> float:
+    """Compute structural/perceptual pose difference on a 0-255 scale.
+
+    Resizes both images to `thumb_size x thumb_size` grayscale thumbnails and
+    returns the mean absolute pixel difference. Returns `0.0` for identical or
+    degenerate inputs so a near-neutral render fails the distinctness QA gate.
+    """
+    if (
+        neutral_rgb is None
+        or cand_rgb is None
+        or getattr(neutral_rgb, "size", 0) == 0
+        or getattr(cand_rgb, "size", 0) == 0
+    ):
+        return 0.0
+
+    def _to_gray_thumb(arr: np.ndarray) -> np.ndarray:
+        a = np.asarray(arr)
+        if a.ndim == 3 and a.shape[2] >= 3:
+            a = a[:, :, :3]
+        elif a.ndim == 3 and a.shape[2] == 1:
+            a = a[:, :, 0]
+        img = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).convert("L")
+        img = img.resize((int(thumb_size), int(thumb_size)), Image.BILINEAR)
+        return np.asarray(img, dtype=np.float32)
+
+    a_gray = _to_gray_thumb(neutral_rgb)
+    b_gray = _to_gray_thumb(cand_rgb)
+    return float(np.mean(np.abs(a_gray - b_gray)))
+
+
 def _select_primary_face(faces: List[Any], img_w: int, img_h: int) -> Any:
     """Pick the primary subject face (closest to horizontal center + largest bbox),
     avoiding arbitrary faces[0] selection of background bystanders on pillarboxed frames.

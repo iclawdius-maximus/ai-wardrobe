@@ -57,11 +57,12 @@ os.environ.setdefault("USE_HUB_KERNELS", "0")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "0")
 from .inter_pass_qa import cosine_similarity
-from .perception import PerceptionSuite
+from .perception import PerceptionSuite, pose_distinctness_diff
 from .poses import (
     NEUTRAL_POSE_ID,
     POSE_BODY_HEIGHT_TOLERANCE_PCT,
     POSE_MAX_SEED_RETRIES,
+    POSE_MIN_DISTINCTNESS_DIFF,
     POSE_RETRY_SEED_OFFSET,
     get_pose_spec,
     is_neutral_pose,
@@ -970,10 +971,12 @@ class Approach2Worker:
                 height_delta_pct = abs(
                     float(cand_perc.body_height_px) - float(baseline_perc.body_height_px)
                 ) / max(float(baseline_perc.body_height_px), 1.0)
+                distinctness_diff = float(pose_distinctness_diff(neutral_rgb, matted_rgb))
 
                 arcface_ok = arcface_cos >= min_arcface
                 height_ok = height_delta_pct <= POSE_BODY_HEIGHT_TOLERANCE_PCT
-                attempt_passed = arcface_ok and height_ok
+                distinct_ok = distinctness_diff >= POSE_MIN_DISTINCTNESS_DIFF
+                attempt_passed = arcface_ok and height_ok and distinct_ok
                 qa_record: Dict[str, Any] = {
                     "asset_kind": "avatar_pose",
                     "avatar_id": avatar_id,
@@ -986,11 +989,17 @@ class Approach2Worker:
                     "body_height_px": round(float(cand_perc.body_height_px), 2),
                     "baseline_body_height_px": round(float(baseline_perc.body_height_px), 2),
                     "height_delta_pct": round(height_delta_pct, 4),
+                    "pose_distinctness": round(distinctness_diff, 4),
+                    "pose_distinctness_threshold": POSE_MIN_DISTINCTNESS_DIFF,
                     "seed": attempt_seed,
                     "retried": retried,
                     "passed": attempt_passed,
                 }
                 if attempt_passed:
+                    log(
+                        f"AVATAR_POSE QA PASSED job={job_id} pose={pose_id} seed={attempt_seed} "
+                        f"arcface={arcface_cos:.3f} distinctness={distinctness_diff:.2f}"
+                    )
                     best_rgb = matted_rgb
                     best_qa = qa_record
                     best_arcface = arcface_cos
@@ -1002,6 +1011,10 @@ class Approach2Worker:
                 if not height_ok:
                     reasons.append(
                         f"body_height_delta={height_delta_pct * 100:.2f}% > {POSE_BODY_HEIGHT_TOLERANCE_PCT * 100:.1f}%"
+                    )
+                if not distinct_ok:
+                    reasons.append(
+                        f"pose too similar to neutral (diff={distinctness_diff:.2f} < {POSE_MIN_DISTINCTNESS_DIFF:.1f})"
                     )
                 last_fail_reason = f"Pose QA gate failed ({', '.join(reasons)})"
                 if best_rgb is None or arcface_cos > best_arcface:

@@ -717,10 +717,11 @@ class _BaseTrack1Engine:
             getattr(pose_spec, "prompt_template", None)
             or (pose_spec.get("prompt_template") if isinstance(pose_spec, dict) else None)
             or (
-                "Photorealistic full-body studio photograph reposing the exact same person from "
-                "Picture 1 into a natural standing studio pose, keeping the exact face, hair, "
-                "skin tone, body proportions, height, fitted base clothing, lighting, and plain "
-                "#EEF0F3 studio backdrop from Picture 1 verbatim."
+                "Reposition the person from Picture 1 into a distinct natural standing studio pose "
+                "while preserving the EXACT clothing worn in Picture 1 (same t-shirt/top and pants, "
+                "same colors, same fit) and keeping the exact face, hair, skin tone, body proportions, "
+                "height, lighting, and plain #EEF0F3 studio backdrop from Picture 1 verbatim. "
+                "Do NOT remove or change any clothing. Do NOT cross the legs/ankles unless specified."
             )
         )
         av_pil, av_meta = _pillarbox_avatar(neutral_rgb, w, h)

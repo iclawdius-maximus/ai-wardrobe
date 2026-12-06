@@ -33,13 +33,15 @@ from approach2_engine.models import (
 )
 from approach2_engine.storage import Approach2Repository
 from approach2_worker.config import DEFAULT_STORAGE_BUCKET, WorkerConfig
-from approach2_worker.perception import PerceptionBundle
+from approach2_worker.perception import PerceptionBundle, pose_distinctness_diff
 from approach2_worker.poses import (
     FANOUT_MAX_CONCURRENT_PER_SUBJECT,
     NEUTRAL_POSE_ID,
     P1_ACTIVE_POSE_IDS,
     P1_NON_NEUTRAL_POSE_IDS,
     POSE_CATALOG,
+    POSE_MAX_SEED_RETRIES,
+    POSE_MIN_DISTINCTNESS_DIFF,
     STAGE_QUEUED,
     STAGE_WAITING_SLOT,
     get_active_non_neutral_poses,
@@ -617,6 +619,15 @@ def _make_fake_perc(
     )
 
 
+def _make_distinct_pose_rgb(neutral_rgb: np.ndarray) -> np.ndarray:
+    """Return a visually distinct posed studio frame (diff >> POSE_MIN_DISTINCTNESS_DIFF)."""
+    out = neutral_rgb.copy()
+    h, w = out.shape[:2]
+    # Shift/repose silhouette across torso & limb area so distinctness diff comfortably exceeds 8.0
+    out[int(h * 0.15) : int(h * 0.88), int(w * 0.12) : int(w * 0.56)] = (55, 65, 80)
+    return out
+
+
 def test_worker_avatar_pose_qa_thresholds_seed_retry_and_storage_path(tmp_path: Path) -> None:
     cfg = WorkerConfig(
         cache_dir=tmp_path,
@@ -665,7 +676,7 @@ def test_worker_avatar_pose_qa_thresholds_seed_retry_and_storage_path(tmp_path: 
 
     def _fake_gen_pose(rgb: np.ndarray, spec: Any, *, seed: int = 42) -> np.ndarray:
         seen_seeds.append(seed)
-        return rgb.copy()
+        return _make_distinct_pose_rgb(rgb)
 
     worker.track1_qwen.generate_avatar_pose = _fake_gen_pose  # type: ignore[method-assign]
     worker.perception.analyze_person = lambda rgb: _make_fake_perc(128, 96, body_height_px=100.0, face_vec=base_vec)  # type: ignore[method-assign]
@@ -696,11 +707,12 @@ def test_worker_avatar_pose_qa_thresholds_seed_retry_and_storage_path(tmp_path: 
     assert seen_seeds == [42, 59]  # Initial seed 42 + 1 retry seed 42+17=59
     assert out["result"]["retried"] is True
     assert out["inter_pass_qa"]["arcface_cosine"] == 0.6
+    assert out["inter_pass_qa"]["pose_distinctness"] >= POSE_MIN_DISTINCTNESS_DIFF
     expected_path = pose_avatar_storage_path("subj_w", "three_quarter_turn")
     assert expected_path == "captures/subj_w/poses/three_quarter_turn/avatar_pose.png"
     assert uploaded[-1][0] == expected_path
 
-    # Case B: hand_on_hip (frontal threshold >= 0.65) MUST FAIL when ArcFace=0.60 on both attempts
+    # Case B: hand_on_hip (frontal threshold >= 0.65) MUST FAIL when ArcFace=0.60 across all 3 attempts
     seen_seeds.clear()
     worker.perception.compose_mode3a_studio_twin = lambda rgb: (  # type: ignore[method-assign]
         rgb.copy(),
@@ -721,7 +733,7 @@ def test_worker_avatar_pose_qa_thresholds_seed_retry_and_storage_path(tmp_path: 
     )
     assert out_fail["status"] == "failed"
     assert out_fail["stage"] == "failed_qa"
-    assert seen_seeds == [42, 59]  # Retried once before failing
+    assert seen_seeds == [42, 59, 76]  # Initial + POSE_MAX_SEED_RETRIES=2 retries (3 attempts total)
     assert compute_avatar_pose_cache_key("av_subj_w_mode3a", "hand_on_hip") not in cached_rows
 
     # Helper check: height normalization brings out-of-range height within +/-2%
@@ -1250,13 +1262,146 @@ def test_generate_avatar_pose_pillarboxes_input_and_preserves_aspect_on_return()
 
 
 def test_pose_prompt_templates_align_with_qwen_picture1_convention() -> None:
-    """FIX 2: Non-neutral pose prompt templates follow the repo's Qwen-Image-Edit-2511
-    `Picture 1` VLM conditioning convention used by render_outfit & accessories.
+    """FIX 2 + Pose Quality: Non-neutral pose prompt templates follow the repo's
+    Qwen-Image-Edit-2511 `Picture 1` VLM conditioning convention, enforce clothing
+    retention, explicit head-turn / weight-shift directives, and forbid ankle crossing.
     """
+    assert POSE_MAX_SEED_RETRIES == 2
+    assert POSE_MIN_DISTINCTNESS_DIFF == 8.0
+
     for pose_id in P1_NON_NEUTRAL_POSE_IDS:
         spec = POSE_CATALOG[pose_id]
-        assert "Picture 1" in spec.prompt_template
-        assert "verbatim" in spec.prompt_template.lower()
+        tmpl = spec.prompt_template
+        tmpl_l = tmpl.lower()
+        assert "Picture 1" in tmpl
+        assert "verbatim" in tmpl_l
+        # Clothing-retention guardrails on every non-neutral pose
+        assert "exact clothing worn in picture 1" in tmpl_l
+        assert "t-shirt/top and pants" in tmpl_l
+        assert "do not remove or change any clothing" in tmpl_l
+        assert "do not cross the legs/ankles unless specified" in tmpl_l
+        assert "distinctly different from picture 1 in pose" in tmpl_l
+
+    # three_quarter_turn: full-body + head turning together, face visible, both feet planted
+    tq_l = POSE_CATALOG["three_quarter_turn"].prompt_template.lower()
+    assert "turn the entire body" in tq_l
+    assert "30-degree" in tq_l
+    assert "including the head turning with the body" in tq_l
+    assert "face must remain clearly visible" in tq_l
+    assert "both feet planted" in tq_l
+
+    # hand_on_hip: firm hand on hip, bent elbow, weight visibly shifted, hip tilt, no ankle crossing
+    hip_l = POSE_CATALOG["hand_on_hip"].prompt_template.lower()
+    assert "one hand firmly on the hip" in hip_l
+    assert "bend that arm at the elbow" in hip_l
+    assert "shift body weight visibly onto the opposite leg" in hip_l
+    assert "hip line tilts" in hip_l
+    assert "do not cross the ankles" in hip_l
+
+
+def test_worker_avatar_pose_distinctness_gate_fails_too_similar_and_uses_three_attempts(
+    tmp_path: Path,
+) -> None:
+    """Distinctness QA gate rejects candidates nearly identical to neutral (even with
+    perfect ArcFace & height), logs `pose_distinctness`, retries across all 3 attempts
+    (`POSE_MAX_SEED_RETRIES=2`), and passes once a genuinely distinct pose is rendered.
+    """
+    from PIL import Image
+
+    neutral_arr = np.full((128, 96, 3), (238, 240, 243), dtype=np.uint8)
+    neutral_arr[14:114, 28:68] = (120, 110, 105)
+    distinct_arr = _make_distinct_pose_rgb(neutral_arr)
+
+    # Helper sanity checks (identical -> 0.0; distinct -> >= threshold; RGBA/size mismatch safe)
+    assert pose_distinctness_diff(neutral_arr, neutral_arr) == 0.0
+    assert pose_distinctness_diff(neutral_arr, distinct_arr) >= POSE_MIN_DISTINCTNESS_DIFF
+    rgba_neutral = np.dstack([neutral_arr, np.full((128, 96, 1), 255, dtype=np.uint8)])
+    assert pose_distinctness_diff(rgba_neutral, neutral_arr) == 0.0
+
+    cfg = WorkerConfig(
+        cache_dir=tmp_path,
+        supabase_url="",
+        supabase_service_key="",
+        synthetic_mode=True,
+    )
+    fake_supa = MagicMock()
+    fake_supa.get_render_cache.return_value = None
+    fake_supa.upload_file.side_effect = lambda _p, remote: f"https://cdn.example.com/{remote}"
+    worker = Approach2Worker(cfg, supa=fake_supa)
+
+    neutral_path = tmp_path / "neutral_dist.png"
+    Image.fromarray(neutral_arr).save(neutral_path)
+
+    base_vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    worker.perception.analyze_person = lambda rgb: _make_fake_perc(  # type: ignore[method-assign]
+        128, 96, body_height_px=100.0, face_vec=base_vec
+    )
+    worker.perception.compose_mode3a_studio_twin = lambda rgb: (  # type: ignore[method-assign]
+        rgb.copy(),
+        _make_fake_perc(128, 96, body_height_px=100.0, face_vec=base_vec),
+    )
+
+    # Case 1: Mock cand == neutral on every attempt (both hand_on_hip & three_quarter_turn)
+    for pose_id in P1_NON_NEUTRAL_POSE_IDS:
+        seen_seeds: List[int] = []
+
+        def _same_as_neutral(rgb: np.ndarray, spec: Any, *, seed: int = 42) -> np.ndarray:
+            seen_seeds.append(seed)
+            return rgb.copy()
+
+        worker.track1_qwen.generate_avatar_pose = _same_as_neutral  # type: ignore[method-assign]
+        out_fail = worker.process_job(
+            {
+                "id": f"job_too_similar_{pose_id}",
+                "job_type": "avatar_pose",
+                "payload": {
+                    "avatar_id": "av_subj_dist_mode3a",
+                    "subject_id": "subj_dist",
+                    "avatar_uri": str(neutral_path),
+                    "pose_id": pose_id,
+                    "seed": 42,
+                },
+            }
+        )
+        assert out_fail["status"] == "failed"
+        assert out_fail["stage"] == "failed_qa"
+        assert seen_seeds == [42, 59, 76]  # 3 attempts total (POSE_MAX_SEED_RETRIES=2)
+        assert "too similar" in str(out_fail["error"]).lower()
+        assert "pose too similar to neutral" in str(out_fail["error"]).lower()
+        assert out_fail["inter_pass_qa"]["pose_distinctness"] == 0.0
+        assert out_fail["inter_pass_qa"]["pose_distinctness_threshold"] == POSE_MIN_DISTINCTNESS_DIFF
+        assert out_fail["inter_pass_qa"]["retried"] is True
+        assert out_fail["inter_pass_qa"]["passed"] is False
+
+    # Case 2: Attempts 0 & 1 return neutral copy, 3rd attempt (seed 76) returns distinct pose -> passes!
+    seen_seeds_rec: List[int] = []
+
+    def _third_time_charm(rgb: np.ndarray, spec: Any, *, seed: int = 42) -> np.ndarray:
+        seen_seeds_rec.append(seed)
+        if len(seen_seeds_rec) < 3:
+            return rgb.copy()
+        return _make_distinct_pose_rgb(rgb)
+
+    worker.track1_qwen.generate_avatar_pose = _third_time_charm  # type: ignore[method-assign]
+    out_ok = worker.process_job(
+        {
+            "id": "job_dist_recover_3rd",
+            "job_type": "avatar_pose",
+            "payload": {
+                "avatar_id": "av_subj_dist_mode3a",
+                "subject_id": "subj_dist",
+                "avatar_uri": str(neutral_path),
+                "pose_id": "hand_on_hip",
+                "seed": 42,
+            },
+        }
+    )
+    assert out_ok["status"] == "complete"
+    assert seen_seeds_rec == [42, 59, 76]
+    assert out_ok["inter_pass_qa"]["seed"] == 76
+    assert out_ok["inter_pass_qa"]["retried"] is True
+    assert out_ok["inter_pass_qa"]["passed"] is True
+    assert out_ok["inter_pass_qa"]["pose_distinctness"] >= POSE_MIN_DISTINCTNESS_DIFF
 
 
 def test_worker_avatar_pose_keeps_highest_arcface_attempt_and_seed(tmp_path: Path) -> None:
@@ -1409,7 +1554,7 @@ def test_worker_avatar_pose_sets_mosaic_free_precision_and_lightning_steering(
                 "resolved_quant_mode": worker.track1_qwen._resolve_quant_mode(),
             }
         )
-        return rgb.copy()
+        return _make_distinct_pose_rgb(rgb)
 
     worker.track1_qwen.generate_avatar_pose = _spy_gen_pose  # type: ignore[method-assign]
 
@@ -2094,7 +2239,7 @@ def test_worker_pose_precision_steering_selects_bf16_on_a100_80_and_int8_on_l40(
                 "pose_require_mosaic_free": worker.track1_qwen.debug_flags.get("pose_require_mosaic_free"),
             }
         )
-        return rgb.copy()
+        return _make_distinct_pose_rgb(rgb)
 
     worker.track1_qwen.generate_avatar_pose = _spy_gen_pose  # type: ignore[method-assign]
 

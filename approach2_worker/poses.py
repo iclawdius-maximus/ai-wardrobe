@@ -27,7 +27,8 @@ VALID_JOB_TYPES: FrozenSet[str] = INTERACTIVE_JOB_TYPES | FANOUT_JOB_TYPES
 POSE_FRONTAL_MIN_ARCFACE: float = 0.65
 POSE_YAW_MIN_ARCFACE: float = 0.45
 POSE_BODY_HEIGHT_TOLERANCE_PCT: float = 0.02  # +/- 2% of neutral twin
-POSE_MAX_SEED_RETRIES: int = 1
+POSE_MIN_DISTINCTNESS_DIFF: float = 8.0  # mean abs diff on 96x96 grayscale thumb (0-255 scale)
+POSE_MAX_SEED_RETRIES: int = 2
 POSE_RETRY_SEED_OFFSET: int = 17
 
 # Stage values for job queue scheduling
@@ -61,6 +62,14 @@ class PoseSpec:
         }
 
 
+_POSE_PROMPT_GUARDRAILS: str = (
+    "Keep the exact hair, skin tone, body proportions, height, lighting, and plain #EEF0F3 "
+    "studio backdrop from Picture 1 verbatim. "
+    "Do NOT remove or change any clothing. Do NOT cross the legs/ankles unless specified. "
+    "The result MUST be distinctly different from Picture 1 in pose while unmistakably "
+    "the same person in the same outfit."
+)
+
 # P1 Starter Pose Catalog (Spec §3.1 + Addendum A):
 #   - neutral_standing: existing canonical S1/S2 twin (NEVER requires a new job)
 #   - three_quarter_turn: P1 active non-neutral pose (yaw ~30 deg, ArcFace >= 0.45 — 5x A100 evidence: identity-preserving yaw renders score 0.43-0.50)
@@ -79,33 +88,37 @@ POSE_CATALOG: Dict[str, PoseSpec] = {
     "three_quarter_turn": PoseSpec(
         pose_id="three_quarter_turn",
         label="3/4 Turn",
-        description="Torso angled ~30-35 degrees to the side, head turned toward camera.",
+        description="Entire body including head rotated ~30 degrees to a three-quarter angle, face clearly visible.",
         active=True,
         is_neutral=False,
         rollout="P1",
         arcface_min_cosine=POSE_YAW_MIN_ARCFACE,
         prompt_template=(
-            "Photorealistic full-body studio photograph reposing the exact same person from "
-            "Picture 1 into a relaxed three-quarter turn angled 30 degrees to the side, "
-            "looking at the camera, keeping the exact face, hair, skin tone, body proportions, "
-            "height, fitted base clothing, lighting, and plain #EEF0F3 studio backdrop from "
-            "Picture 1 verbatim."
+            "Turn the ENTIRE body of the person from Picture 1 to a 30-degree three-quarter angle "
+            "INCLUDING THE HEAD TURNING WITH THE BODY — the face must remain clearly visible "
+            "(same face, same expression) while torso, hips, and feet all rotate 30 degrees. "
+            "Keep both feet planted on the floor. "
+            "Preserve the EXACT clothing worn in Picture 1 (same t-shirt/top and pants, same colors, "
+            "same fit) on every body part. "
+            + _POSE_PROMPT_GUARDRAILS
         ),
     ),
     "hand_on_hip": PoseSpec(
         pose_id="hand_on_hip",
         label="Hand on Hip",
-        description="One hand resting naturally on hip, weight shifted to opposite leg.",
+        description="One hand firmly on hip with bent elbow, weight visibly shifted to opposite leg, feet apart.",
         active=True,
         is_neutral=False,
         rollout="P1",
         arcface_min_cosine=POSE_FRONTAL_MIN_ARCFACE,
         prompt_template=(
-            "Photorealistic full-body studio photograph reposing the exact same person from "
-            "Picture 1 standing with one hand resting naturally on their hip and weight subtly "
-            "shifted to the opposite leg, facing the camera, keeping the exact face, hair, "
-            "skin tone, body proportions, height, fitted base clothing, lighting, and plain "
-            "#EEF0F3 studio backdrop from Picture 1 verbatim."
+            "Reposition the person from Picture 1: place ONE hand firmly on the hip, bend that arm "
+            "at the elbow, shift body weight visibly onto the OPPOSITE leg so the hip line tilts, "
+            "keep the other arm relaxed at the side, feet shoulder-width apart (do NOT cross the ankles). "
+            "Face the camera. "
+            "Preserve the EXACT clothing worn in Picture 1 (same t-shirt/top and pants, same colors) "
+            "and the same face. "
+            + _POSE_PROMPT_GUARDRAILS
         ),
     ),
 }
