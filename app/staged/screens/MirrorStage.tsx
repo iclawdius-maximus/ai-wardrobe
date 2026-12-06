@@ -967,11 +967,11 @@ export function MirrorStage() {
     return selectCompositeLayerStack(selectedGarments, poseMap);
   }, [isNonNeutralPose, poseLayerVariantsByPose, selectedPoseId, selectedGarments]);
 
+  // J 2026-12-05: the posed BODY shows the moment the pose twin is cached —
+  // missing garment layers simply don't composite onto it (never fall back to
+  // Neutral just because a layer is still processing). Body-first.
   const isPoseRenderReady =
-    isNonNeutralPose &&
-    Boolean(poseBaseUri) &&
-    (selectedGarments.length === 0 ||
-      poseStackedLayerAssets.length === selectedGarments.length);
+    isNonNeutralPose && Boolean(poseBaseUri);
   const isPoseFallingBackToNeutral = isNonNeutralPose && !isPoseRenderReady;
 
   const stackedLayerAssets = isPoseRenderReady
@@ -985,7 +985,7 @@ export function MirrorStage() {
   const displayedUri = isPoseRenderReady
     ? poseBaseUri
     : comboRenderUri ?? avatar?.avatarUri ?? null;
-  const isInterimPreview = isPoseRenderReady ? true : !comboRenderUri;
+  const isInterimPreview = !comboRenderUri;
 
   // Fallback cutout preview overlay ONLY for selected garments that have NO layer asset yet
   // (never rendered on this avatar). Still displays zero pills or wait labels.
@@ -1000,7 +1000,10 @@ export function MirrorStage() {
   }, [selectedGarments, stackedLayerAssets]);
 
   const isPreviewActive =
-    previewOverlayGarments.length > 0 && Boolean(displayedUri) && isInterimPreview;
+    previewOverlayGarments.length > 0 &&
+    Boolean(displayedUri) &&
+    isInterimPreview &&
+    !isNonNeutralPose; // J 2026-12-05: never paste neutral-position cutouts onto a posed body
 
   const isWaitingOnRender = renderInProgress && !comboRenderUri;
   const showRenderSpinner = isWaitingOnRender && renderElapsedMs > 800;
@@ -1058,7 +1061,7 @@ export function MirrorStage() {
             </View>
           )}
 
-          {hasLayerComposite && isInterimPreview && Boolean(displayedUri) && (
+          {hasLayerComposite && (isInterimPreview || isNonNeutralPose) && Boolean(displayedUri) && (
             <View
               testID="mirror-layer-stack"
               style={StyleSheet.absoluteFill}
