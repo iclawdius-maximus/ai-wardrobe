@@ -11,7 +11,7 @@ from dataclasses import dataclass
 ENGINE_VERSION: str = "a2-v2.0"
 DEFAULT_WORKER_BUNDLE_URL: str = (
     "https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/"
-    "approach2-artifacts/worker/a2_worker_bundle_v59.zip"
+    "approach2-artifacts/worker/a2_worker_bundle_v60.zip"
 )
 # J 2026-12-04: persistent RunPod network volume carrying the model-weight caches
 # (HF/torch/insightface checkpoints) across pod boots — kills the 6-33min cold-boot
