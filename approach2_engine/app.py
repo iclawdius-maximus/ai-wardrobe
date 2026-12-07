@@ -166,7 +166,8 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
     @app.post("/v2/prewarm")
     def post_prewarm(req: Optional[PrewarmRequest] = None) -> Dict[str, Any]:
         """Spawn a warm 4090 worker immediately (if none live) and refresh the
-        foreground keep-alive heartbeat grant (protects max 1 warm pod while <=180s)."""
+        foreground keep-alive heartbeat grant (protects max 1 warm pod while <=120s
+        — J 2026-12-07 hard fuse: freshness IS the kill deadline)."""
         return autoscaler.request_prewarm(
             gpu_id=req.gpu_id if req is not None else None,
             subject_id=req.subject_id if req is not None else None,

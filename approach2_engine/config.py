@@ -39,10 +39,10 @@ class EngineConfig:
     # idle terminator until this age so the ~4-6min bootstrap can complete and
     # still be warm when the user's first job lands.
     autoscaler_prewarm_grace_sec: int = 480
-    # J directive (spec §2): keep-alive heartbeat freshness window (seconds).
-    # While a foreground app heartbeat is <= this age, max 1 warm pod is
-    # protected from idle-terminate even when the job queue is empty.
-    autoscaler_heartbeat_fresh_sec: int = 180
+    # J directive 2026-12-07: hard 2-minute keep-alive fuse. The freshness window
+    # IS the kill deadline: once no fresh heartbeat remains, managed pods terminate
+    # in the same reconcile tick — no stacking with idle_terminate or prewarm grace.
+    autoscaler_heartbeat_fresh_sec: int = 120
     # Per-GPU SUPPLY_CONSTRAINT backoff cooldown (seconds) before re-probing a dry tier.
     autoscaler_gpu_cooldown_sec: int = 600
     # Emit pose wait telemetry log once pose jobs stay queued past this threshold (seconds).
@@ -74,7 +74,7 @@ def load_engine_config() -> EngineConfig:
         autoscaler_idle_terminate_sec=max(30, int(os.environ.get("AUTOSCALER_IDLE_TERMINATE_SEC", "60"))),
         autoscaler_max_pods=max(1, min(2, int(os.environ.get("AUTOSCALER_MAX_PODS", "2")))),
         autoscaler_prewarm_grace_sec=max(180, int(os.environ.get("AUTOSCALER_PREWARM_GRACE_SEC", "480"))),
-        autoscaler_heartbeat_fresh_sec=max(30, int(os.environ.get("AUTOSCALER_HEARTBEAT_FRESH_SEC", "180"))),
+        autoscaler_heartbeat_fresh_sec=max(30, int(os.environ.get("AUTOSCALER_HEARTBEAT_FRESH_SEC", "120"))),
         autoscaler_gpu_cooldown_sec=max(0, int(os.environ.get("AUTOSCALER_GPU_COOLDOWN_SEC", "600"))),
         autoscaler_pose_wait_telemetry_sec=max(
             30, int(os.environ.get("AUTOSCALER_POSE_WAIT_TELEMETRY_SEC", "300"))

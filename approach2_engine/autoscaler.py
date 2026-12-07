@@ -16,7 +16,10 @@ Polls `approach2_jobs` every 15s (or immediately when nudged by a new job POST).
       `measure`, `vlm_audit`, or `track2_*`
 - Caps concurrent managed pods at `max_pods` (default 2).
 - Adopts orphan `a2-worker-as-*` pods on startup so engine restarts never strand billing pods.
-- Terminates managed pods once all jobs complete and global queue stays empty >= 3 min (180s).
+- J 2026-12-07 HARD FUSE: terminates ALL managed pods in the same reconcile tick
+  once the global queue is empty and no fresh foreground keep-alive heartbeat
+  remains (<=120s). Freshness IS the kill deadline — no idle countdown, no
+  prewarm grace, no stacked timers.
 - Degrades gracefully (logs `autoscaler disabled: no RUNPOD_API_KEY`) if secret is absent.
 """
 
@@ -388,7 +391,7 @@ class RunPodAutoscaler:
     def fresh_heartbeat_subjects(self, now: Optional[float] = None) -> List[str]:
         """Return subject keys with fresh heartbeats (<= autoscaler_heartbeat_fresh_sec), pruning stale."""
         ts = float(now if now is not None else time.time())
-        fresh_window = float(getattr(self.cfg, "autoscaler_heartbeat_fresh_sec", 180))
+        fresh_window = float(getattr(self.cfg, "autoscaler_heartbeat_fresh_sec", 120))
         fresh: List[str] = []
         for key, last_ts in list(self._heartbeats.items()):
             if (ts - last_ts) <= fresh_window:
@@ -410,8 +413,8 @@ class RunPodAutoscaler:
         """Withdraw keep-alive protection immediately when app backgrounds.
 
         NEVER spawns any pod. Marks the subject's heartbeat stale immediately;
-        if no fresh heartbeats remain, withdraws prewarm grace so tracked pods
-        fall back to the normal 60s idle countdown.
+        if no fresh heartbeats remain, the 2-minute hard fuse fires in the very
+        next reconcile tick and terminates all managed pods.
         """
         sid = str(subject_id or "").strip()
         if sid:
@@ -425,7 +428,7 @@ class RunPodAutoscaler:
                 mp.prewarm_released = True
             self._log(
                 f"keep-alive released (subject={sid or 'global'}); "
-                f"pods fall back to {self.cfg.autoscaler_idle_terminate_sec}s idle countdown"
+                f"hard fuse armed - next tick with 0 fresh heartbeats terminates all pods"
             )
         return {
             "ok": True,
@@ -514,9 +517,11 @@ class RunPodAutoscaler:
         now: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Keep-alive/prewarm: guarantee >=1 warm worker (spawn ONLY if none live)
-        and refresh foreground heartbeat protection (<=180s, max 1 warm pod).
+        and refresh foreground heartbeat protection (<=120s hard fuse, max 1 warm pod).
 
-        J 2026-12-05 always-warm contract: the app pings every 60s while active.
+        J 2026-12-07 hard-fuse contract: the freshness window IS the kill deadline.
+        When the last heartbeat goes stale (>120s), pods terminate in the same tick —
+        prewarm grace and the idle countdown no longer extend warm-idle burn.
         If a worker pod is already live (checked against REAL RunPod state, not just
         in-memory — safe across engine restarts), the request is a no-op spawnwise
         while refreshing the subject's keep-alive grant. Respects `max_pods` cap.
@@ -794,44 +799,28 @@ class RunPodAutoscaler:
                 self._queue_empty_since = None
                 return summary
 
-            # Always-warm keep-alive grant (spec §2): while any foreground heartbeat is
-            # fresh (<=180s), protect max 1 warm pod from idle-terminate even when queue is empty.
+            # J 2026-12-07 hard-fuse keep-alive: heartbeat freshness (<=120s) IS the
+            # kill deadline. Fresh heartbeat -> max 1 warm pod protected (a prewarm
+            # pod bootstrapping still needs a live heartbeat to survive). Stale ->
+            # ALL pods terminate this tick: no idle countdown, no prewarm grace.
+            hb_ages = {k: round(ts - v, 1) for k, v in list(self._heartbeats.items())}
             fresh_subjects = self.fresh_heartbeat_subjects(now=ts)
             protected_count = min(1, len(fresh_subjects), self.cfg.autoscaler_max_pods)
             summary["keepalive_protected"] = protected_count > 0
+            fuse_reason = (
+                f"last heartbeat {max(hb_ages.values()):.0f}s ago"
+                if hb_ages
+                else "no heartbeats recorded"
+            )
 
             if len(self._managed_pods) <= protected_count:
                 self._queue_empty_since = None
                 summary["action"] = "keepalive_protected"
                 return summary
 
-            # Prewarm grace: a recently prewarmed pod (no jobs yet, not explicitly released)
-            # gets extra runway so its ~4-6min bootstrap isn't cut short by the idle
-            # terminator. Explicit release withdraws prewarm grace immediately.
-            prewarm_grace_active = any(
-                (ts - mp.spawned_at) < self.cfg.autoscaler_prewarm_grace_sec
-                and not mp.adopted
-                and not mp.prewarm_released
-                for mp in self._managed_pods.values()
-            )
-            effective_idle_limit = (
-                self.cfg.autoscaler_prewarm_grace_sec
-                if prewarm_grace_active
-                else self.cfg.autoscaler_idle_terminate_sec
-            )
-
-            if self._queue_empty_since is None:
-                self._queue_empty_since = ts
-                self._log(
-                    f"queue empty with {len(self._managed_pods)} pod(s) active "
-                    f"(protected={protected_count}); idle countdown started ({effective_idle_limit}"
-                    f"{'+prewarm_grace' if prewarm_grace_active else ''}s)"
-                )
-                return summary
-
-            idle_sec = ts - self._queue_empty_since
-            if idle_sec >= effective_idle_limit:
-                # Keep up to `protected_count` newest pod(s); terminate excess/all others.
+            # Fresh heartbeat but more pods than the 1 protected: keep the newest
+            # warm, terminate the excess immediately.
+            if protected_count > 0:
                 ordered_pods = sorted(
                     self._managed_pods.values(),
                     key=lambda mp: mp.spawned_at,
@@ -845,12 +834,37 @@ class RunPodAutoscaler:
                         _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
                         self._managed_pods.pop(pid, None)
                         terminated_ids.append(pid)
-                        self._log(f"TERMINATED idle pod id={pid} (queue empty {idle_sec:.0f}s >= {effective_idle_limit}s)")
+                        self._log(f"TERMINATED excess pod id={pid} (keepalive fresh, warm cap=1)")
                     except Exception as term_exc:
                         self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
                 self._queue_empty_since = None
-                summary["action"] = f"terminated:{','.join(terminated_ids)}"
                 summary["pods"] = len(self._managed_pods)
+                summary["action"] = (
+                    f"terminated:{','.join(terminated_ids)}" if terminated_ids else "keepalive_protected"
+                )
+                return summary
+
+            # Hard fuse: queue empty AND zero fresh heartbeats -> terminate ALL
+            # managed pods this tick. Mid-render pods never reach this branch
+            # (step 4 returns early while jobs are still active).
+            self._log(
+                f"HARD FUSE expired ({fuse_reason}); terminating {len(self._managed_pods)} pod(s)"
+            )
+            terminated_ids: List[str] = []
+            for mp in list(self._managed_pods.values()):
+                pid = mp.pod_id
+                try:
+                    _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
+                    self._managed_pods.pop(pid, None)
+                    terminated_ids.append(pid)
+                    self._log(f"TERMINATED pod id={pid} (hard fuse: {fuse_reason})")
+                except Exception as term_exc:
+                    self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
+            self._queue_empty_since = None
+            summary["action"] = (
+                f"terminated:{','.join(terminated_ids)}" if terminated_ids else "noop"
+            )
+            summary["pods"] = len(self._managed_pods)
             return summary
 
         except Exception as exc:
