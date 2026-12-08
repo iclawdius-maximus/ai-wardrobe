@@ -781,6 +781,34 @@ class RunPodAutoscaler:
                     elif last_exc is not None:
                         raise last_exc
                     elif tiers_skipped_cooldown and not tiers_tried:
+                        # 2026-12-08 deadlock fix: when the ladder is exhausted by
+                        # cooldowns, pods whose workers already exited (post_job_exit)
+                        # would otherwise block spawning forever — queued jobs +
+                        # stale-heartbeat zombies = self-starvation loop. Apply the
+                        # same J hard-fuse rule here: stale heartbeat (<=0 fresh) ->
+                        # terminate zombie pods this tick so the next tick spawns
+                        # fresh workers for the queued jobs.
+                        hb_ages_cd = {k: round(ts - v, 1) for k, v in list(self._heartbeats.items())}
+                        fresh_subjects_cd = self.fresh_heartbeat_subjects(now=ts)
+                        if not fresh_subjects_cd and self._managed_pods:
+                            fuse_reason_cd = (
+                                f"last heartbeat {max(hb_ages_cd.values()):.0f}s ago"
+                                if hb_ages_cd
+                                else "no heartbeats recorded"
+                            )
+                            self._log(
+                                f"HARD FUSE expired during ladder cooldown ({fuse_reason_cd}); "
+                                f"terminating {len(self._managed_pods)} zombie pod(s) to unblock queued jobs"
+                            )
+                            for mp in list(self._managed_pods.values()):
+                                pid = mp.pod_id
+                                try:
+                                    _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
+                                    self._managed_pods.pop(pid, None)
+                                    self._log(f"TERMINATED zombie pod id={pid} (ladder-cooldown fuse: {fuse_reason_cd})")
+                                except Exception as term_exc:
+                                    self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
+                            self._last_spawn_ts = 0.0
                         summary["action"] = "waiting_gpu_cooldown"
                         summary["waiting_tiers"] = dict(tier_status)
                         summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
