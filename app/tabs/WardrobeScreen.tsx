@@ -67,11 +67,13 @@ export default function WardrobeScreen({ navigation }: { navigation: any }) {
         onPress={() => navigation.navigate('GarmentDetail', { id: item.id })}
       >
         <View style={styles.imageContainer}>
-          <Image 
-            source={{ uri: displayUrl }} 
-            style={styles.garmentImage} 
-            contentFit="cover"
+          <Image
+            source={{ uri: displayUrl }}
+            style={styles.garmentImage}
+            contentFit="contain"
+            contentPosition="center"
             placeholder={{ blurhash: 'LEHV6nWB2yk8pyo0adR*.7kCMdnj' }}
+            placeholderContentFit="cover"
             transition={200}
           />
           {isProcessing && (
@@ -221,12 +223,17 @@ const styles = StyleSheet.create({
   },
   imageContainer: {
     position: 'relative',
+    width: '100%',
+    aspectRatio: 1,
+    backgroundColor: '#F5F5F7',
+    borderTopLeftRadius: 10,
+    borderTopRightRadius: 10,
+    overflow: 'hidden',
+    padding: 8,
   },
   garmentImage: {
     width: '100%',
-    height: 150,
-    borderTopLeftRadius: 10,
-    borderTopRightRadius: 10,
+    height: '100%',
   },
   typeBadge: {
     position: 'absolute',
