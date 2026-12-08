@@ -4,6 +4,9 @@ import { supabase } from '../supabase';
 import { RenderCache, Garment } from '../database.types';
 import { FashnService } from './FashnService';
 
+// One garment per category slot: bottom, top, dress, outerwear, shoes, accessory
+export const MAX_GARMENTS_PER_RENDER = 6;
+
 export class RenderPipeline {
   private renderService: RenderService;
   private isWarmedUp: boolean = false;
@@ -109,7 +112,7 @@ export class RenderPipeline {
 
     onProgress?.({ status: RenderStatus.PROCESSING, progress: 50, message: 'Loading garment data...' });
 
-    const garmentIds = request.garment_ids.slice(0, 2);
+    const garmentIds = request.garment_ids.slice(0, MAX_GARMENTS_PER_RENDER);
     const garments: Garment[] = [];
 
     for (const id of garmentIds) {
@@ -146,7 +149,6 @@ export class RenderPipeline {
     for (let i = 0; i < totalSteps; i++) {
       const garment = sortedGarments[i];
       const garmentImageUrl = garment.segmented_url || garment.image_url;
-      const category = this.mapGarmentTypeToCategory(garment.type);
       const stepNum = i + 1;
       const baseProgress = 60 + Math.round((i / totalSteps) * 35);
       const garmentLabel = garment.nickname || garment.type;
@@ -157,24 +159,43 @@ export class RenderPipeline {
         message: `Rendering garment ${stepNum} of ${totalSteps}: ${garmentLabel}...`,
       });
 
-      currentModelImage = await fashn.runTryOn(
-        {
-          model_image: currentModelImage,
-          garment_image: garmentImageUrl!,
-          category,
-          mode: 'balanced',
-          garment_photo_type: 'auto',
-          num_samples: 1,
-          output_format: 'png',
-        },
-        (message) => {
-          onProgress?.({
-            status: RenderStatus.PROCESSING,
-            progress: baseProgress + 5,
-            message: `[${garmentLabel}] ${message}`,
-          });
-        }
-      );
+      const stepProgress = (message: string) => {
+        onProgress?.({
+          status: RenderStatus.PROCESSING,
+          progress: baseProgress + 5,
+          message: `[${garmentLabel}] ${message}`,
+        });
+      };
+
+      if (this.requiresTryOnMax(garment.type)) {
+        // FASHN tryon-v1.6 only supports tops, bottoms, and one-pieces.
+        // Footwear and accessories require tryon-max with product_image.
+        currentModelImage = await fashn.runTryOnMax(
+          {
+            model_image: currentModelImage,
+            product_image: garmentImageUrl!,
+            resolution: '1k',
+            generation_mode: 'balanced',
+            num_images: 1,
+            output_format: 'png',
+          },
+          stepProgress
+        );
+      } else {
+        const category = this.mapGarmentTypeToCategory(garment.type);
+        currentModelImage = await fashn.runTryOn(
+          {
+            model_image: currentModelImage,
+            garment_image: garmentImageUrl!,
+            category,
+            mode: 'balanced',
+            garment_photo_type: 'auto',
+            num_samples: 1,
+            output_format: 'png',
+          },
+          stepProgress
+        );
+      }
     }
 
     const cacheKey = this.generateCacheKey(request);
@@ -204,6 +225,10 @@ export class RenderPipeline {
     return null;
   }
 
+  private requiresTryOnMax(type: string): boolean {
+    return type === 'shoes' || type === 'accessory';
+  }
+
   private mapGarmentTypeToCategory(type: string): 'tops' | 'bottoms' | 'one-pieces' | 'auto' {
     switch (type) {
       case 'top':
@@ -219,8 +244,8 @@ export class RenderPipeline {
   }
 
   private generateCacheKey(request: RenderRequest): string {
-    const sortedGarmentIds = [...request.garment_ids].sort();
-    const content = `${request.user_id}_${sortedGarmentIds.join('_')}_${request.pose}`;
+    const sortedGarmentIds = [...request.garment_ids.slice(0, MAX_GARMENTS_PER_RENDER)].sort();
+    const content = `v2_${request.user_id}_${sortedGarmentIds.join('_')}_${request.pose}`;
     let hash = 0;
     for (let i = 0; i < content.length; i++) {
       const char = content.charCodeAt(i);

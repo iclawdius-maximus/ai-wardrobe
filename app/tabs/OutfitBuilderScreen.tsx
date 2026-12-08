@@ -14,6 +14,7 @@ import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/authContext';
 import { useNavigation } from '@react-navigation/native';
 import { Garment } from '../../lib/database.types';
+import { MAX_GARMENTS_PER_RENDER } from '../../lib/rendering/RenderPipeline';
 
 // Define garment types in order
 const GARMENT_TYPES = [
@@ -80,8 +81,11 @@ export default function OutfitBuilderScreen() {
       Alert.alert('No Garments Selected', 'Please select at least one garment to render.');
       return;
     }
-    if (selectedIds.length > 2) {
-      Alert.alert('Too Many Garments', 'You can render up to 2 garments at a time. Please remove some selections.');
+    if (selectedIds.length > MAX_GARMENTS_PER_RENDER) {
+      Alert.alert(
+        'Too Many Garments',
+        `You can render up to ${MAX_GARMENTS_PER_RENDER} garments at a time. Please remove some selections.`
+      );
       return;
     }
     
@@ -118,7 +122,13 @@ export default function OutfitBuilderScreen() {
         style={[styles.garmentItem, isSelected && styles.selectedGarment]}
         onPress={() => handleGarmentSelect(garment.id, garment.type)}
       >
-        <Image source={{ uri: garment.image_url }} style={styles.garmentImage} resizeMode="cover" />
+        <View style={styles.garmentImageContainer}>
+          <Image
+            source={{ uri: garment.segmented_url || garment.image_url }}
+            style={styles.garmentImage}
+            resizeMode="contain"
+          />
+        </View>
         <Text style={styles.garmentName} numberOfLines={1} ellipsizeMode="tail">
           {garment.nickname || 'Unnamed Garment'}
         </Text>
@@ -263,11 +273,18 @@ const styles = StyleSheet.create({
     borderWidth: 3,
     borderColor: '#007AFF',
   },
-  garmentImage: {
+  garmentImageContainer: {
     width: '100%',
     height: 120,
+    backgroundColor: '#F5F5F7',
     borderTopLeftRadius: 10,
     borderTopRightRadius: 10,
+    overflow: 'hidden',
+    padding: 6,
+  },
+  garmentImage: {
+    width: '100%',
+    height: '100%',
   },
   garmentName: {
     padding: 8,
