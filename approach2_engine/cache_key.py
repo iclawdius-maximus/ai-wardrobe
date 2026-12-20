@@ -93,7 +93,7 @@ def compute_outfit_cache_key(
     avatar_id: str,
     layers: List[Dict[str, Any]],
     styling: Dict[str, Any],
-    engine_version: str = "a2-v2.1",
+    engine_version: str = "a2-v2.2",
     pose_id: str = NEUTRAL_POSE_ID,
 ) -> str:
     """Compute a deterministic SHA-256 hex cache key invariant to input layer ordering.
