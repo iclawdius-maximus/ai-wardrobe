@@ -1,0 +1,28 @@
+app = 'ai-wardrobe-approach2-engine-v2'
+primary_region = 'iad'
+
+[build]
+  image = 'registry.fly.io/ai-wardrobe-approach2-engine:deployment-01M99WXWQXFQEZBQJXES114XP0'
+
+[env]
+  APPROACH2_ENGINE_VERSION = 'a2-v2.0'
+  PORT = '8080'
+  VLM_PROVIDER = 'local_qwen25vl'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '10s'
+    method = 'GET'
+    path = '/health'
+
+[[vm]]
+  size = 'shared-cpu-1x'
+  memory = '512mb'
