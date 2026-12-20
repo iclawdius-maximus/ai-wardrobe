@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -9,6 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { Image } from 'expo-image';
@@ -16,17 +17,70 @@ import { ReticleOverlay, type ReticleVariant } from '../components/ReticleOverla
 import {
   ICON_ALERT_DANGER,
   ICON_CAMERA_ON_LIME,
+  ICON_CHEVRON_DOWN_INK,
+  ICON_CHEVRON_UP_INK,
   ICON_RETAKE_ON_LIME,
 } from '../components/StudioIcons';
 import { TelemetryChip } from '../components/TelemetryChip';
 import { useWardrobe } from '../state/wardrobeStore';
 import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
 import {
+  SHOE_CATEGORY_OPTIONS,
   SLOT_DISPLAY_LABEL,
   type GarmentPhotoSource,
   type UiGarmentSlot,
 } from '../types';
 import { checkGarmentCaptureFrame } from '../utils/frameCoverage';
+
+export const SHOES_CHECKLIST_COLLAPSED_KEY = '@ai_wardrobe_shoes_checklist_collapsed_v1';
+
+interface MinimalWebStorage {
+  getItem?: (key: string) => string | null;
+  setItem?: (key: string, value: string) => void;
+}
+
+function getAvailableLocalStorage(): MinimalWebStorage | null {
+  try {
+    if (Platform.OS === 'web') {
+      const ls = (globalThis as { localStorage?: MinimalWebStorage }).localStorage;
+      return ls ?? null;
+    }
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    if (desc && 'value' in desc && desc.value && typeof desc.value === 'object') {
+      return desc.value as MinimalWebStorage;
+    }
+  } catch {
+    // Ignore restricted/unavailable localStorage
+  }
+  return null;
+}
+
+function readSyncShoesChecklistCollapsed(): boolean | null {
+  try {
+    const ls = getAvailableLocalStorage();
+    if (ls && typeof ls.getItem === 'function') {
+      const raw = ls.getItem(SHOES_CHECKLIST_COLLAPSED_KEY);
+      if (raw === 'true' || raw === '1') return true;
+      if (raw === 'false' || raw === '0') return false;
+    }
+  } catch {
+    // Ignore restricted/unavailable localStorage
+  }
+  return null;
+}
+
+function writeShoesChecklistCollapsed(collapsed: boolean): void {
+  const serialized = collapsed ? 'true' : 'false';
+  try {
+    const ls = getAvailableLocalStorage();
+    if (ls && typeof ls.setItem === 'function') {
+      ls.setItem(SHOES_CHECKLIST_COLLAPSED_KEY, serialized);
+    }
+  } catch {
+    // Ignore restricted/unavailable localStorage
+  }
+  AsyncStorage.setItem(SHOES_CHECKLIST_COLLAPSED_KEY, serialized).catch(() => {});
+}
 
 interface GarmentSnapStageProps {
   isActive: boolean;
@@ -78,7 +132,7 @@ const SLOT_RETICLE_VARIANT: Record<UiGarmentSlot, ReticleVariant> = {
   inner_top: 'top',
   bottom: 'bottom',
   outerwear: 'outerwear',
-  shoes: 'bottom',
+  shoes: 'shoes',
   legwear: 'bottom',
   base_layer: 'top',
 };
@@ -102,6 +156,45 @@ export function GarmentSnapStage({
   const [slot, setSlot] = useState<UiGarmentSlot>('inner_top');
   const [sizeText, setSizeText] = useState('');
   const [source, setSource] = useState<GarmentPhotoSource>('flat-lay');
+  const [category, setCategory] = useState<string>('');
+  const [checklistCollapsed, setChecklistCollapsed] = useState<boolean>(
+    () => readSyncShoesChecklistCollapsed() ?? false,
+  );
+  const checklistToggledRef = useRef(false);
+
+  useEffect(() => {
+    let mounted = true;
+    if (readSyncShoesChecklistCollapsed() !== null) return;
+    AsyncStorage.getItem(SHOES_CHECKLIST_COLLAPSED_KEY)
+      .then((raw) => {
+        if (!mounted || checklistToggledRef.current) return;
+        if (raw === 'true' || raw === '1') {
+          setChecklistCollapsed(true);
+        } else if (raw === 'false' || raw === '0') {
+          setChecklistCollapsed(false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleToggleShoesChecklist = () => {
+    checklistToggledRef.current = true;
+    setChecklistCollapsed((prev) => {
+      const next = !prev;
+      writeShoesChecklistCollapsed(next);
+      return next;
+    });
+  };
+
+  const handleSelectSlot = (nextSlot: UiGarmentSlot) => {
+    setSlot(nextSlot);
+    if (nextSlot !== 'shoes') {
+      setCategory('');
+    }
+  };
 
   const [pendingPhoto, setPendingPhoto] = useState<{
     uri: string;
@@ -234,16 +327,53 @@ export function GarmentSnapStage({
 
   const handleConfirm = () => {
     if (!pendingPhoto) return;
+    const normalizedCategory = slot === 'shoes' ? category.trim().toLowerCase() : '';
     setGarmentDraft({
       localUri: pendingPhoto.uri,
       slot,
       size: sizeText.trim(),
       source,
+      ...(normalizedCategory ? { category: normalizedCategory } : {}),
       width: pendingPhoto.width,
       height: pendingPhoto.height,
     });
     setPendingPhoto(null);
+    setCategory('');
     onGarmentConfirmed();
+  };
+
+  const renderShoesCategoryRow = () => {
+    if (slot !== 'shoes') return null;
+    return (
+      <View style={styles.categoryRow} testID="garment-shoes-category-row">
+        <Text style={styles.categoryLabel}>TYPE</Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.categoryChipsTrack}
+        >
+          {SHOE_CATEGORY_OPTIONS.map((opt) => {
+            const active = category === opt.value;
+            return (
+              <TouchableOpacity
+                key={opt.value}
+                testID={`garment-shoes-category-${opt.value}`}
+                style={[styles.categoryChip, active && styles.categoryChipActive]}
+                onPress={() => setCategory(active ? '' : opt.value)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+              >
+                <Text
+                  style={[styles.categoryChipText, active && styles.categoryChipTextActive]}
+                >
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </View>
+    );
   };
 
   const renderSizeAndSourceRow = () => (
@@ -328,7 +458,7 @@ export function GarmentSnapStage({
                 <TouchableOpacity
                   key={s}
                   style={[styles.confirmSlotChip, selected && styles.confirmSlotChipActive]}
-                  onPress={() => setSlot(s)}
+                  onPress={() => handleSelectSlot(s)}
                   testID={`garment-confirm-slot-${s}`}
                 >
                   <Text
@@ -343,6 +473,8 @@ export function GarmentSnapStage({
               );
             })}
           </ScrollView>
+
+          {renderShoesCategoryRow()}
 
           {renderSizeAndSourceRow()}
 
@@ -394,11 +526,12 @@ export function GarmentSnapStage({
         </View>
       )}
 
-      {/* Precision slot-specific garment reticle overlay (Top / Bottom / Outerwear) */}
+      {/* Precision slot-specific garment reticle overlay (Top / Bottom / Outerwear / Shoes) */}
       <ReticleOverlay
         variant={SLOT_RETICLE_VARIANT[slot]}
         isError={hasError}
         style={styles.overlayWrap}
+        testID="garment-reticle-overlay"
       />
 
       {/* Top HUD */}
@@ -439,7 +572,7 @@ export function GarmentSnapStage({
                 key={s}
                 style={[styles.camSlotChip, active && styles.camSlotChipActive]}
                 onPress={() => {
-                  setSlot(s);
+                  handleSelectSlot(s);
                   setPendingSoftCapture(null);
                   setTip(null);
                 }}
@@ -456,17 +589,39 @@ export function GarmentSnapStage({
         {slot === 'shoes' && (
           <View
             testID="garment-shoes-checklist-card"
-            style={styles.checklistCard}
-            pointerEvents="none"
+            style={[
+              styles.checklistCard,
+              checklistCollapsed && styles.checklistCardCollapsed,
+            ]}
           >
-            {source === 'model' ? (
-              <Text testID="garment-shoes-checklist-worn" style={styles.checklistWornText}>
-                {SHOES_WORN_GUIDANCE}
+            <TouchableOpacity
+              testID="garment-shoes-checklist-toggle"
+              style={styles.checklistHeader}
+              onPress={handleToggleShoesChecklist}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: !checklistCollapsed }}
+              accessibilityLabel={
+                checklistCollapsed ? 'Expand shoe capture tips' : 'Collapse shoe capture tips'
+              }
+              activeOpacity={0.75}
+            >
+              <Text testID="garment-shoes-checklist-title" style={styles.checklistTitle}>
+                {source === 'model' ? 'Worn shoe tips' : 'For best results:'}
               </Text>
-            ) : (
-              <>
-                <Text style={styles.checklistTitle}>For best results:</Text>
-                <View style={styles.checklistList}>
+              <Image
+                testID="garment-shoes-checklist-chevron"
+                source={{ uri: checklistCollapsed ? ICON_CHEVRON_DOWN_INK : ICON_CHEVRON_UP_INK }}
+                style={styles.checklistChevron}
+                contentFit="contain"
+              />
+            </TouchableOpacity>
+            {!checklistCollapsed &&
+              (source === 'model' ? (
+                <Text testID="garment-shoes-checklist-worn" style={styles.checklistWornText}>
+                  {SHOES_WORN_GUIDANCE}
+                </Text>
+              ) : (
+                <View testID="garment-shoes-checklist-body" style={styles.checklistList}>
                   {SHOES_FLATLAY_CHECKLIST.map((item) => (
                     <View key={item} style={styles.checklistRow}>
                       <Text style={styles.checklistBullet}>•</Text>
@@ -474,8 +629,7 @@ export function GarmentSnapStage({
                     </View>
                   ))}
                 </View>
-              </>
-            )}
+              ))}
           </View>
         )}
       </View>
@@ -510,7 +664,10 @@ export function GarmentSnapStage({
             )}
           </View>
         ) : (
-          renderSizeAndSourceRow()
+          <>
+            {renderShoesCategoryRow()}
+            {renderSizeAndSourceRow()}
+          </>
         )}
 
         <TouchableOpacity
@@ -680,6 +837,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     gap: 5,
   },
+  checklistCardCollapsed: {
+    paddingVertical: 7,
+    gap: 0,
+  },
+  checklistHeader: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 22,
+    gap: 8,
+  },
+  checklistChevron: {
+    width: 16,
+    height: 16,
+  },
   checklistTitle: {
     color: STUDIO.ink,
     fontSize: 12.5,
@@ -782,6 +955,45 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  categoryRow: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  categoryLabel: {
+    ...MONO_TEXT,
+    fontSize: 10.5,
+    fontWeight: '600',
+    letterSpacing: 0.6,
+    color: STUDIO.inkMuted,
+  },
+  categoryChipsTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  categoryChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.surface,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  categoryChipActive: {
+    backgroundColor: STUDIO.ink,
+    borderColor: STUDIO.ink,
+  },
+  categoryChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: STUDIO.inkSecondary,
+  },
+  categoryChipTextActive: {
+    color: STUDIO.surface,
+    fontWeight: '700',
   },
   sizeWell: {
     flex: 0.92,

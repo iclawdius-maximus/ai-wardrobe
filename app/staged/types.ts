@@ -101,9 +101,22 @@ export interface GarmentCaptureDraft {
   slot: UiGarmentSlot;
   size: string;
   source: GarmentPhotoSource;
+  /** Optional garment category hint (e.g. 'boots', 'sneakers', 'heels', 'sandals', 'flats'). */
+  category?: string;
   width?: number;
   height?: number;
 }
+
+/** Canonical footwear subtype hints matching approach2_worker/zindex_compiler.py SHOE_SUBTYPE_PROMPT_HINTS. */
+export type ShoeCategoryHint = 'boots' | 'sneakers' | 'heels' | 'sandals' | 'flats';
+
+export const SHOE_CATEGORY_OPTIONS: readonly { value: ShoeCategoryHint; label: string }[] = [
+  { value: 'boots', label: 'Boots' },
+  { value: 'sneakers', label: 'Sneakers' },
+  { value: 'heels', label: 'Heels' },
+  { value: 'sandals', label: 'Sandals' },
+  { value: 'flats', label: 'Flats' },
+] as const;
 
 export const SLOT_DISPLAY_LABEL: Record<UiGarmentSlot, string> = {
   inner_top: 'Top',

@@ -75,7 +75,7 @@ export function DigitizeStage({
 
   useEffect(() => {
     if (!isActive || !garmentDraft?.localUri) return;
-    const draftKey = `${garmentDraft.localUri}|${garmentDraft.slot}|${garmentDraft.size}|${retrySeed}`;
+    const draftKey = `${garmentDraft.localUri}|${garmentDraft.slot}|${garmentDraft.size}|${garmentDraft.category ?? ''}|${retrySeed}`;
     if (startedKeyRef.current === draftKey) return;
 
     startedKeyRef.current = draftKey;
@@ -181,6 +181,7 @@ export function DigitizeStage({
       name: `${SLOT_DISPLAY_LABEL[garmentDraft.slot]} (${sizeLabel})`,
       slot: garmentDraft.slot,
       size: sizeLabel,
+      ...(garmentDraft.category ? { category: garmentDraft.category } : {}),
       source: garmentDraft.source,
       garmentPhotoType: garmentDraft.source,
       originalImageUri: garmentDraft.localUri,

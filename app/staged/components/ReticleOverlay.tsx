@@ -8,11 +8,13 @@ import {
   GARMENT_BOTTOM_OUTLINE_SVG_URI,
   GARMENT_OUTERWEAR_OUTLINE_ERROR_SVG_URI,
   GARMENT_OUTERWEAR_OUTLINE_SVG_URI,
+  GARMENT_SHOES_OUTLINE_ERROR_SVG_URI,
+  GARMENT_SHOES_OUTLINE_SVG_URI,
   GARMENT_TOP_OUTLINE_ERROR_SVG_URI,
   GARMENT_TOP_OUTLINE_SVG_URI,
 } from './CameraOverlaySvg';
 
-export type ReticleVariant = 'body' | 'top' | 'bottom' | 'outerwear';
+export type ReticleVariant = 'body' | 'top' | 'bottom' | 'outerwear' | 'shoes';
 
 export interface ReticleOverlayProps {
   variant: ReticleVariant;
@@ -38,12 +40,16 @@ const RETICLE_URIS: Record<ReticleVariant, { default: string; error: string }> =
     default: GARMENT_OUTERWEAR_OUTLINE_SVG_URI,
     error: GARMENT_OUTERWEAR_OUTLINE_ERROR_SVG_URI,
   },
+  shoes: {
+    default: GARMENT_SHOES_OUTLINE_SVG_URI,
+    error: GARMENT_SHOES_OUTLINE_ERROR_SVG_URI,
+  },
 };
 
 /**
  * Pure-presentational camera reticle overlay (Monolith Studio):
- * Corner L-brackets (#C8FF2E default, crimson on framing error), HEAD/FEET datum lines
- * for full-body capture, and distinct silhouettes for Body, Top, Bottom, and Outerwear.
+ * Corner L-brackets (Safety Lime default, crimson on framing error), HEAD/FEET datum lines
+ * for full-body capture, and distinct silhouettes for Body, Top, Bottom, Outerwear, and Shoes.
  */
 export function ReticleOverlay({
   variant,
@@ -55,7 +61,12 @@ export function ReticleOverlay({
 
   return (
     <View style={[styles.wrap, style]} pointerEvents="none" testID={testID}>
-      <Image source={{ uri }} style={styles.svg} contentFit="contain" />
+      <Image
+        testID={testID ? `${testID}-image` : undefined}
+        source={{ uri }}
+        style={styles.svg}
+        contentFit="contain"
+      />
     </View>
   );
 }

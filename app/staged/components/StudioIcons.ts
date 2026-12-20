@@ -67,6 +67,18 @@ export const ICON_CHEVRON_RIGHT_MUTED = toSvgDataUri(`
 </svg>
 `);
 
+export const ICON_CHEVRON_DOWN_INK = toSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${STUDIO.inkSecondary}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M6 9l6 6 6-6"/>
+</svg>
+`);
+
+export const ICON_CHEVRON_UP_INK = toSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${STUDIO.inkSecondary}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M18 15l-6-6-6 6"/>
+</svg>
+`);
+
 export const ICON_SETTINGS_INK = toSvgDataUri(`
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${STUDIO.ink}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
   <circle cx="12" cy="12" r="3"/>

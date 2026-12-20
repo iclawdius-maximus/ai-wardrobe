@@ -111,6 +111,49 @@ function buildGarmentOuterwearReticleSvg(isError: boolean): string {
 `);
 }
 
+function buildGarmentShoesReticleSvg(isError: boolean): string {
+  const bracket = isError ? STUDIO.reticleError : STUDIO.reticleDefault;
+  const outline = isError ? STUDIO.reticleError : STUDIO.reticleOutline;
+  const frame = isError ? STUDIO.reticleErrorFrame : STUDIO.reticleFrame;
+  const datum = isError ? STUDIO.reticleError : STUDIO.reticleDatum;
+  const fill = isError ? STUDIO.reticleErrorFill : STUDIO.reticleFill;
+
+  return toSvgDataUri(`
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 440" fill="none">
+  <rect x="20" y="20" width="320" height="400" rx="18" stroke="${frame}" stroke-width="1"/>
+  <path d="M16 54 L16 28 Q16 16 28 16 L54 16" stroke="${bracket}" stroke-width="3" stroke-linecap="round"/>
+  <path d="M306 16 L332 16 Q344 16 344 28 L344 54" stroke="${bracket}" stroke-width="3" stroke-linecap="round"/>
+  <path d="M16 386 L16 412 Q16 424 28 424 L54 424" stroke="${bracket}" stroke-width="3" stroke-linecap="round"/>
+  <path d="M306 424 L332 424 Q344 424 344 412 L344 386" stroke="${bracket}" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Top-down toes-up alignment datum -->
+  <line x1="68" y1="68" x2="292" y2="68" stroke="${datum}" stroke-width="1.25" stroke-dasharray="4 6"/>
+  <text x="180" y="56" text-anchor="middle" fill="${datum}" font-family="SF Mono, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="1.2">TOES UP</text>
+
+  <!-- Center gap separation guide (pair side by side, no overlap) -->
+  <line x1="180" y1="106" x2="180" y2="342" stroke="${datum}" stroke-width="1.25" stroke-dasharray="4 6" stroke-opacity="0.72"/>
+
+  <!-- Left shoe silhouette (top-down, rounded toe box pointing up, arch waist, rounded heel) -->
+  <path data-shoe="left"
+        d="M122 88 C148 88 164 114 162 152 C160 190 150 222 152 260 C154 298 158 326 146 344 C138 354 126 358 118 358 C104 358 92 350 86 334 C78 304 82 262 78 214 C74 168 74 134 86 108 C94 94 106 88 122 88 Z"
+        stroke="${outline}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.86" fill="${fill}"/>
+  <path d="M119 216 C134 216 143 236 141 274 C140 304 132 322 118 322 C104 322 97 304 97 274 C96 236 104 216 119 216 Z"
+        stroke="${datum}" stroke-width="1.4" stroke-dasharray="4 4" stroke-opacity="0.78"/>
+
+  <!-- Right shoe silhouette (mirrored across x=180, clear center gap) -->
+  <path data-shoe="right"
+        d="M238 88 C212 88 196 114 198 152 C200 190 210 222 208 260 C206 298 202 326 214 344 C222 354 234 358 242 358 C256 358 268 350 274 334 C282 304 278 262 282 214 C286 168 286 134 274 108 C266 94 254 88 238 88 Z"
+        stroke="${outline}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.86" fill="${fill}"/>
+  <path d="M241 216 C226 216 217 236 219 274 C220 304 228 322 242 322 C256 322 263 304 263 274 C264 236 256 216 241 216 Z"
+        stroke="${datum}" stroke-width="1.4" stroke-dasharray="4 4" stroke-opacity="0.78"/>
+
+  <!-- Heel alignment datum -->
+  <line x1="68" y1="376" x2="292" y2="376" stroke="${datum}" stroke-width="1.25" stroke-dasharray="4 6"/>
+  <text x="180" y="394" text-anchor="middle" fill="${datum}" font-family="SF Mono, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="1.2">HEELS</text>
+</svg>
+`);
+}
+
 /** S1: Full-body head-to-feet precision L-bracket reticle + HEAD/FEET datum lines. */
 export const BODY_OUTLINE_SVG_URI = buildBodyReticleSvg(false);
 export const BODY_OUTLINE_ERROR_SVG_URI = buildBodyReticleSvg(true);
@@ -126,6 +169,10 @@ export const GARMENT_BOTTOM_OUTLINE_ERROR_SVG_URI = buildGarmentBottomReticleSvg
 /** S3: Outerwear garment L-bracket reticle. */
 export const GARMENT_OUTERWEAR_OUTLINE_SVG_URI = buildGarmentOuterwearReticleSvg(false);
 export const GARMENT_OUTERWEAR_OUTLINE_ERROR_SVG_URI = buildGarmentOuterwearReticleSvg(true);
+
+/** S3: Shoes pair (side by side, toes up) L-bracket reticle. */
+export const GARMENT_SHOES_OUTLINE_SVG_URI = buildGarmentShoesReticleSvg(false);
+export const GARMENT_SHOES_OUTLINE_ERROR_SVG_URI = buildGarmentShoesReticleSvg(true);
 
 /** S2/S5: Studio-grey body matte placeholder silhouette for animated processing pulse. */
 export const AVATAR_MATTE_SVG_URI = toSvgDataUri(`

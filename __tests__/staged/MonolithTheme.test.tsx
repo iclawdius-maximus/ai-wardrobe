@@ -5,6 +5,7 @@ import {
   BODY_OUTLINE_SVG_URI,
   GARMENT_BOTTOM_OUTLINE_SVG_URI,
   GARMENT_OUTERWEAR_OUTLINE_SVG_URI,
+  GARMENT_SHOES_OUTLINE_SVG_URI,
   GARMENT_TOP_OUTLINE_SVG_URI,
 } from '../../app/staged/components/CameraOverlaySvg';
 import { ReticleOverlay } from '../../app/staged/components/ReticleOverlay';
@@ -113,11 +114,16 @@ describe('Monolith Studio theme & pure-presentational components', () => {
     expect(decodeSvg(GARMENT_TOP_OUTLINE_SVG_URI)).toContain(STUDIO.reticleDefault);
     expect(decodeSvg(GARMENT_BOTTOM_OUTLINE_SVG_URI)).toContain(STUDIO.reticleDefault);
     expect(decodeSvg(GARMENT_OUTERWEAR_OUTLINE_SVG_URI)).toContain(STUDIO.reticleDefault);
+    expect(decodeSvg(GARMENT_SHOES_OUTLINE_SVG_URI)).toContain(STUDIO.reticleDefault);
     expect(GARMENT_OUTERWEAR_OUTLINE_SVG_URI).not.toBe(GARMENT_TOP_OUTLINE_SVG_URI);
+    expect(GARMENT_SHOES_OUTLINE_SVG_URI).not.toBe(GARMENT_BOTTOM_OUTLINE_SVG_URI);
 
     const { getByTestId, rerender } = await render(
       <ReticleOverlay variant="body" testID="reticle-test" />,
     );
+    expect(getByTestId('reticle-test')).toBeTruthy();
+
+    await rerender(<ReticleOverlay variant="shoes" testID="reticle-test" />);
     expect(getByTestId('reticle-test')).toBeTruthy();
 
     await rerender(<ReticleOverlay variant="outerwear" isError testID="reticle-test" />);

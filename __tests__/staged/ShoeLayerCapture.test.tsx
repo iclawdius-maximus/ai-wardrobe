@@ -1,13 +1,27 @@
 import fs from 'fs';
 import path from 'path';
 import React from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import * as Camera from 'expo-camera';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
-import { GarmentSnapStage } from '../../app/staged/screens/GarmentSnapStage';
+import {
+  GARMENT_BOTTOM_OUTLINE_SVG_URI,
+  GARMENT_SHOES_OUTLINE_ERROR_SVG_URI,
+  GARMENT_SHOES_OUTLINE_SVG_URI,
+} from '../../app/staged/components/CameraOverlaySvg';
+import {
+  ICON_CHEVRON_DOWN_INK,
+  ICON_CHEVRON_UP_INK,
+} from '../../app/staged/components/StudioIcons';
+import {
+  GarmentSnapStage,
+  SHOES_CHECKLIST_COLLAPSED_KEY,
+} from '../../app/staged/screens/GarmentSnapStage';
 import { runGarmentDigitizeStage } from '../../app/staged/services/stagedPipeline';
 import { useWardrobe, type WardrobeContextValue } from '../../app/staged/state/wardrobeStore';
+import { STUDIO } from '../../app/staged/theme';
 import type { UiGarmentSlot } from '../../app/staged/types';
 import {
   MIN_DARK_FRAME_B64_LEN,
@@ -94,6 +108,7 @@ function makeStoreMock(): WardrobeContextValue {
 describe('Shoe layer P0: capture checklist card & advisory frame coverage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
     mockUseWardrobe.mockReturnValue(makeStoreMock());
     (Camera.useCameraPermissions as jest.Mock).mockReturnValue([
       { granted: false },
@@ -286,6 +301,9 @@ describe('Shoe layer P0: capture checklist card & advisory frame coverage', () =
     const files = [
       'app/staged/screens/GarmentSnapStage.tsx',
       'app/staged/utils/frameCoverage.ts',
+      'app/staged/components/ReticleOverlay.tsx',
+      'app/staged/components/CameraOverlaySvg.ts',
+      'app/staged/components/StudioIcons.ts',
     ];
     const hexPattern = /#[0-9A-Fa-f]{3,8}\b/g;
     for (const rel of files) {
@@ -294,6 +312,216 @@ describe('Shoe layer P0: capture checklist card & advisory frame coverage', () =
       const matches = codeOnly.match(hexPattern) ?? [];
       expect({ file: rel, matches }).toEqual({ file: rel, matches: [] });
     }
+  });
+});
+
+describe('Shoe layer capture UX: shoe-pair reticle outline & collapsible info panel', () => {
+  const originalLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(null);
+    mockUseWardrobe.mockReturnValue(makeStoreMock());
+    (Camera.useCameraPermissions as jest.Mock).mockReturnValue([
+      { granted: false },
+      jest.fn().mockResolvedValue({ granted: false }),
+    ]);
+  });
+
+  afterEach(() => {
+    if (originalLocalStorageDesc) {
+      Object.defineProperty(globalThis, 'localStorage', originalLocalStorageDesc);
+    } else {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  });
+
+  it('switches the reticle overlay to the dedicated shoes pair silhouette (two shoes side by side, toes up) and error variant on framing tip', async () => {
+    const svg = decodeURIComponent(
+      GARMENT_SHOES_OUTLINE_SVG_URI.replace(/^data:image\/svg\+xml;utf8,/, ''),
+    );
+    const errSvg = decodeURIComponent(
+      GARMENT_SHOES_OUTLINE_ERROR_SVG_URI.replace(/^data:image\/svg\+xml;utf8,/, ''),
+    );
+    expect(GARMENT_SHOES_OUTLINE_SVG_URI).not.toBe(GARMENT_BOTTOM_OUTLINE_SVG_URI);
+    expect(svg).toContain('data-shoe="left"');
+    expect(svg).toContain('data-shoe="right"');
+    expect(svg).toContain('TOES UP');
+    expect(svg).toContain('HEELS');
+    expect(svg).toContain(STUDIO.reticleDefault);
+    expect(errSvg).toContain(STUDIO.reticleError);
+
+    (Camera.useCameraPermissions as jest.Mock).mockReturnValue([
+      { granted: true },
+      jest.fn().mockResolvedValue({ granted: true }),
+    ]);
+    mockCameraTakePicture = jest.fn().mockResolvedValueOnce({
+      uri: 'file:///shoes_dark.jpg',
+      width: 1080,
+      height: 1920,
+    });
+    mockManipulateAsync.mockResolvedValueOnce({
+      uri: 'file:///thumb_dark.jpg',
+      width: 96,
+      height: 128,
+      base64: 'B'.repeat(250),
+    });
+
+    const screen = await render(
+      <GarmentSnapStage isActive onGarmentConfirmed={jest.fn()} />,
+    );
+
+    // Bottom slot uses bottom reticle
+    await fireEvent.press(screen.getByTestId('garment-cam-slot-bottom'));
+    expect(screen.getByTestId('garment-reticle-overlay-image').props.source).toEqual({
+      uri: GARMENT_BOTTOM_OUTLINE_SVG_URI,
+    });
+
+    // Shoes slot switches to the shoe-pair reticle
+    await fireEvent.press(screen.getByTestId('garment-cam-slot-shoes'));
+    expect(screen.getByTestId('garment-reticle-overlay-image').props.source).toEqual({
+      uri: GARMENT_SHOES_OUTLINE_SVG_URI,
+    });
+
+    // Framing error turns the shoe-pair reticle crimson
+    await fireEvent.press(screen.getByLabelText('Snap garment photo'));
+    await waitFor(() => {
+      expect(screen.getByTestId('garment-reticle-overlay-image').props.source).toEqual({
+        uri: GARMENT_SHOES_OUTLINE_ERROR_SVG_URI,
+      });
+    });
+  });
+
+  it('toggles the shoes checklist panel between expanded and compact collapsed states for both flat-lay and worn/model variants', async () => {
+    const screen = await render(
+      <GarmentSnapStage isActive onGarmentConfirmed={jest.fn()} />,
+    );
+
+    await fireEvent.press(screen.getByTestId('garment-cam-slot-shoes'));
+
+    // Default expanded on first entry
+    const toggle = screen.getByTestId('garment-shoes-checklist-toggle');
+    expect(toggle.props.accessibilityState).toEqual({ expanded: true });
+    expect(screen.getByTestId('garment-shoes-checklist-body')).toBeTruthy();
+    expect(screen.getByTestId('garment-shoes-checklist-chevron').props.source).toEqual({
+      uri: ICON_CHEVRON_UP_INK,
+    });
+
+    // Collapse -> compact title row only, bullets hidden, state persisted
+    await fireEvent.press(toggle);
+    expect(screen.getByTestId('garment-shoes-checklist-card')).toBeTruthy();
+    expect(screen.getByText('For best results:')).toBeTruthy();
+    expect(screen.queryByTestId('garment-shoes-checklist-body')).toBeNull();
+    expect(
+      screen.queryByText('Place the pair side by side, toes pointing up'),
+    ).toBeNull();
+    expect(screen.getByTestId('garment-shoes-checklist-chevron').props.source).toEqual({
+      uri: ICON_CHEVRON_DOWN_INK,
+    });
+    expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+      SHOES_CHECKLIST_COLLAPSED_KEY,
+      'true',
+    );
+
+    // Switch to Worn / model while collapsed -> worn title shown, body stays collapsed
+    await fireEvent.press(screen.getByText('Worn / model'));
+    expect(screen.getByText('Worn shoe tips')).toBeTruthy();
+    expect(screen.queryByTestId('garment-shoes-checklist-worn')).toBeNull();
+
+    // Expand in Worn / model -> worn guidance copy appears and persists 'false'
+    await fireEvent.press(screen.getByTestId('garment-shoes-checklist-toggle'));
+    expect(screen.getByTestId('garment-shoes-checklist-worn')).toBeTruthy();
+    expect(AsyncStorage.setItem).toHaveBeenLastCalledWith(
+      SHOES_CHECKLIST_COLLAPSED_KEY,
+      'false',
+    );
+  });
+
+  it('hydrates persisted collapsed state on repeat visits from both AsyncStorage and localStorage', async () => {
+    // 1) Native AsyncStorage persistence -> starts collapsed on repeat visit
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValueOnce('true');
+
+    const nativeScreen = await render(
+      <GarmentSnapStage isActive onGarmentConfirmed={jest.fn()} />,
+    );
+    await fireEvent.press(nativeScreen.getByTestId('garment-cam-slot-shoes'));
+
+    await waitFor(() => {
+      expect(nativeScreen.queryByTestId('garment-shoes-checklist-body')).toBeNull();
+    });
+    expect(nativeScreen.getByTestId('garment-shoes-checklist-card')).toBeTruthy();
+    expect(nativeScreen.getByText('For best results:')).toBeTruthy();
+    await nativeScreen.unmount();
+
+    // 2) Web localStorage persistence -> starts collapsed synchronously on repeat visit
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      },
+    });
+
+    const firstVisit = await render(
+      <GarmentSnapStage isActive onGarmentConfirmed={jest.fn()} />,
+    );
+    await fireEvent.press(firstVisit.getByTestId('garment-cam-slot-shoes'));
+    expect(firstVisit.getByTestId('garment-shoes-checklist-body')).toBeTruthy();
+
+    await fireEvent.press(firstVisit.getByTestId('garment-shoes-checklist-toggle'));
+    expect(store.get(SHOES_CHECKLIST_COLLAPSED_KEY)).toBe('true');
+    await firstVisit.unmount();
+
+    // Second mount starts collapsed immediately from localStorage
+    const repeatVisit = await render(
+      <GarmentSnapStage isActive onGarmentConfirmed={jest.fn()} />,
+    );
+    await fireEvent.press(repeatVisit.getByTestId('garment-cam-slot-shoes'));
+    expect(repeatVisit.queryByTestId('garment-shoes-checklist-body')).toBeNull();
+    expect(repeatVisit.getByTestId('garment-shoes-checklist-card')).toBeTruthy();
+  });
+
+  it('wires user-selected shoe category (e.g. boots) from GarmentSnapStage into setGarmentDraft', async () => {
+    const storeMock = makeStoreMock();
+    mockUseWardrobe.mockReturnValue(storeMock);
+    (ImagePicker.launchImageLibraryAsync as jest.Mock).mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ uri: 'content://media/wheat_boots.jpg', width: 1080, height: 1440 }],
+    });
+
+    const onGarmentConfirmed = jest.fn();
+    const screen = await render(
+      <GarmentSnapStage isActive onGarmentConfirmed={onGarmentConfirmed} />,
+    );
+
+    // Non-shoes slot does not render shoe category selector
+    expect(screen.queryByTestId('garment-shoes-category-row')).toBeNull();
+
+    // Select shoes slot + pick "Boots" subtype
+    await fireEvent.press(screen.getByTestId('garment-cam-slot-shoes'));
+    expect(screen.getByTestId('garment-shoes-category-row')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('garment-shoes-category-boots'));
+
+    // Pick photo from gallery -> confirm -> draft carries category: 'boots' and source: 'flat-lay'
+    await fireEvent.press(screen.getByText('Use photo from library'));
+    await waitFor(() => {
+      expect(screen.getByText('Continue')).toBeTruthy();
+    });
+    await fireEvent.press(screen.getByText('Continue'));
+
+    expect(storeMock.setGarmentDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        localUri: 'content://media/wheat_boots.jpg',
+        slot: 'shoes',
+        source: 'flat-lay',
+        category: 'boots',
+      }),
+    );
+    expect(onGarmentConfirmed).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -352,10 +580,58 @@ describe('Shoe layer P1: stagedPipeline normalize_flatlay payload flag', () => {
       const submittedBody = JSON.parse(String(postInit.body));
       expect(submittedBody.slot).toBe(slot);
       expect(submittedBody.normalize_flatlay).toBe(expectedNormalizeFlatlay);
+      expect(submittedBody.garment_photo_type).toBe('flat-lay');
     },
   );
 
-  it('Supabase garment_digitize fallback enqueue sends normalize_flatlay=true for shoes and false for non-shoes', async () => {
+  it('POST /v2/garments/digitize passes garment_photo_type="flat-lay" and user category hint (e.g. "boots") and preserves category on DigitizedGarment', async () => {
+    const mockFetch = global.fetch as jest.Mock;
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          job_id: 'job_boots_1',
+          garment_id: 'g_boots_1',
+          category: 'boots',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          job_id: 'job_boots_1',
+          status: 'complete',
+          stage: 'complete',
+          render_uri: 'https://cdn.example.com/boots_cutout.png',
+          result: {
+            cutout_uri: 'https://cdn.example.com/boots_cutout.png',
+            garment_photo_type: 'flat-lay',
+          },
+        }),
+      });
+
+    const digitized = await runGarmentDigitizeStage('subj_p1', {
+      localUri: 'file:///wheat_boots.jpg',
+      slot: 'shoes',
+      size: '9.5',
+      source: 'flat-lay',
+      category: 'Boots',
+    });
+
+    const [, postInit] = mockFetch.mock.calls[0];
+    const submittedBody = JSON.parse(String(postInit.body));
+    expect(submittedBody.slot).toBe('shoes');
+    expect(submittedBody.normalize_flatlay).toBe(true);
+    expect(submittedBody.garment_photo_type).toBe('flat-lay');
+    expect(submittedBody.source).toBe('flat-lay');
+    expect(submittedBody.category).toBe('boots');
+
+    expect(digitized.category).toBe('boots');
+    expect(digitized.garmentPhotoType).toBe('flat-lay');
+  });
+
+  it('Supabase garment_digitize fallback enqueue sends normalize_flatlay=true, garment_photo_type="flat-lay", and category for shoes', async () => {
     const mockFetch = global.fetch as jest.Mock;
     const enqueueSpy = approach2Queue.enqueueJob as jest.Mock;
 
@@ -373,11 +649,12 @@ describe('Shoe layer P1: stagedPipeline normalize_flatlay payload flag', () => {
         }),
       });
 
-    await runGarmentDigitizeStage('subj_p1', {
+    const fallbackBoots = await runGarmentDigitizeStage('subj_p1', {
       localUri: 'file:///shoes.jpg',
       slot: 'shoes',
       size: '9.5',
       source: 'flat-lay',
+      category: 'boots',
     });
 
     expect(enqueueSpy).toHaveBeenCalledWith(
@@ -385,8 +662,11 @@ describe('Shoe layer P1: stagedPipeline normalize_flatlay payload flag', () => {
       expect.objectContaining({
         slot: 'shoes',
         normalize_flatlay: true,
+        garment_photo_type: 'flat-lay',
+        category: 'boots',
       }),
     );
+    expect(fallbackBoots.category).toBe('boots');
 
     enqueueSpy.mockClear();
     mockFetch

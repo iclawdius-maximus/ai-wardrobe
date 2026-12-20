@@ -689,6 +689,7 @@ export async function runGarmentDigitizeStage(
     slot: UiGarmentSlot;
     size: string;
     source: GarmentPhotoSource;
+    category?: string;
   },
   callbacks: StageJobCallbacks = {},
 ): Promise<DigitizedGarment> {
@@ -722,9 +723,15 @@ export async function runGarmentDigitizeStage(
     const sizeLabel = draft.size.trim() || defaultSizeForSlot[draft.slot] || 'M';
     const displayName = `${SLOT_DISPLAY_LABEL[draft.slot]} (${sizeLabel})`;
     const normalizeFlatlay = draft.slot === 'shoes';
+    const garmentPhotoTypeInput: GarmentPhotoSource = sanitizeGarmentPhotoSource(
+      draft.source,
+      'flat-lay',
+    );
+    const normalizedCategory = draft.category?.trim().toLowerCase() || undefined;
 
     let jobId: string | null = null;
     let specsCm: Record<string, number> | undefined;
+    let resolvedCategory: string | undefined = normalizedCategory;
     let estimatedSec: number | undefined;
     let stageEstimates: Record<string, number> | undefined;
 
@@ -742,8 +749,10 @@ export async function runGarmentDigitizeStage(
           slot: draft.slot,
           size_label: sizeLabel,
           size: sizeLabel,
-          source: draft.source,
+          source: garmentPhotoTypeInput,
+          garment_photo_type: garmentPhotoTypeInput,
           normalize_flatlay: normalizeFlatlay,
+          ...(normalizedCategory ? { category: normalizedCategory } : {}),
         }),
         signal: withPostTimeout(callbacks.signal),
       });
@@ -752,6 +761,9 @@ export async function runGarmentDigitizeStage(
         if (typeof data.job_id === 'string' && data.job_id.trim()) jobId = data.job_id.trim();
         if (typeof data.garment_id === 'string' && data.garment_id.trim()) {
           garmentId = data.garment_id.trim();
+        }
+        if (typeof data.category === 'string' && data.category.trim()) {
+          resolvedCategory = data.category.trim().toLowerCase();
         }
         if (typeof data.estimated_sec === 'number' && data.estimated_sec >= 0) {
           estimatedSec = data.estimated_sec;
@@ -784,8 +796,10 @@ export async function runGarmentDigitizeStage(
         garment_image_uri: garmentImageUri,
         slot: draft.slot,
         size: sizeLabel,
-        source: draft.source,
+        source: garmentPhotoTypeInput,
+        garment_photo_type: garmentPhotoTypeInput,
         normalize_flatlay: normalizeFlatlay,
+        ...(normalizedCategory ? { category: normalizedCategory } : {}),
       });
     }
 
@@ -816,17 +830,21 @@ export async function runGarmentDigitizeStage(
       garmentImageUri;
     const garmentPhotoType = sanitizeGarmentPhotoSource(
       resObj.garment_photo_type,
-      draft.source,
+      garmentPhotoTypeInput,
     );
     const originalImageUri =
       (typeof resObj.original_image_uri === 'string' && resObj.original_image_uri.trim()) ||
       garmentImageUri;
+    const finalCategory =
+      (typeof resObj.category === 'string' && resObj.category.trim().toLowerCase()) ||
+      resolvedCategory;
 
     return {
       garmentId,
       name: displayName,
       slot: draft.slot,
       size: sizeLabel,
+      ...(finalCategory ? { category: finalCategory } : {}),
       source: garmentPhotoType,
       garmentPhotoType,
       originalImageUri,
