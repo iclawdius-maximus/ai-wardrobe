@@ -47,10 +47,23 @@ const SLOT_INSTRUCTION: Record<UiGarmentSlot, string> = {
   inner_top: 'Lay it flat, fill the frame.',
   bottom: 'Align waistband and legs inside outline.',
   outerwear: 'Open front evenly, sleeves visible.',
-  shoes: 'Place pair side by side, soles flat and visible.',
+  shoes: 'Follow the shoe capture checklist below.',
   legwear: 'Lay tights, leggings, or socks flat from waist to toe.',
   base_layer: 'Lay slip, camisole, or bodysuit flat with straps visible.',
 };
+
+const SHOES_FLATLAY_CHECKLIST: readonly string[] = [
+  'Place the pair side by side, toes pointing up',
+  'Shoot from directly above (top-down), soles flat on a plain surface',
+  'Use a plain, light background (floor or table — no clutter)',
+  'Fill the frame: shoes should span most of the outline',
+  'Even lighting, no harsh shadows',
+  'One pair per photo — do not stack or overlap',
+  'Whole shoes visible: crop nothing, include heels fully',
+];
+
+const SHOES_WORN_GUIDANCE =
+  'Shoot the shoe from the side at foot height, plain background, full shoe visible.';
 
 const SLOT_SIZE_PLACEHOLDER: Record<UiGarmentSlot, string> = {
   inner_top: 'L',
@@ -96,16 +109,44 @@ export function GarmentSnapStage({
     height?: number;
     coveragePct: number;
   } | null>(null);
+  const [pendingSoftCapture, setPendingSoftCapture] = useState<{
+    uri: string;
+    width?: number;
+    height?: number;
+    coveragePct: number;
+    suggestedSlot: UiGarmentSlot;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [tip, setTip] = useState<string | null>(null);
 
-  const evaluatePhoto = async (uri: string, width?: number, height?: number) => {
+  const evaluatePhoto = async (
+    uri: string,
+    width?: number,
+    height?: number,
+    opts?: { source?: 'camera' | 'gallery'; skipFrameCheck?: boolean },
+  ) => {
     setBusy(true);
     setTip(null);
+    setPendingSoftCapture(null);
     try {
-      const check = await checkGarmentCaptureFrame(uri, slot, width, height);
+      const check = await checkGarmentCaptureFrame(uri, slot, width, height, {
+        source: opts?.source,
+        bypassSoftWarnings: opts?.skipFrameCheck,
+      });
       if (!check.ok) {
         setTip(check.tip || 'Lay it flat on a plain surface and fill the outline.');
+        return;
+      }
+      if (check.advisory && check.tip) {
+        // Soft warning only — let the user retake OR tap "Use photo anyway"
+        setPendingSoftCapture({
+          uri,
+          width,
+          height,
+          coveragePct: check.coveragePct,
+          suggestedSlot: check.suggestedSlot,
+        });
+        setTip(check.tip);
         return;
       }
       setSlot(check.suggestedSlot);
@@ -114,6 +155,20 @@ export function GarmentSnapStage({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleUsePhotoAnyway = () => {
+    if (!pendingSoftCapture) return;
+    const capture = pendingSoftCapture;
+    setPendingSoftCapture(null);
+    setTip(null);
+    setSlot(capture.suggestedSlot);
+    setPendingPhoto({
+      uri: capture.uri,
+      width: capture.width,
+      height: capture.height,
+      coveragePct: capture.coveragePct,
+    });
   };
 
   const handleSnap = async () => {
@@ -136,10 +191,11 @@ export function GarmentSnapStage({
     }
     setBusy(true);
     setTip(null);
+    setPendingSoftCapture(null);
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.85 });
       if (photo?.uri) {
-        await evaluatePhoto(photo.uri, photo.width, photo.height);
+        await evaluatePhoto(photo.uri, photo.width, photo.height, { source: 'camera' });
       } else {
         setTip("Let's try that again — lay it flat on a plain surface.");
       }
@@ -154,6 +210,7 @@ export function GarmentSnapStage({
     if (busy) return;
     setBusy(true);
     setTip(null);
+    setPendingSoftCapture(null);
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
@@ -162,7 +219,11 @@ export function GarmentSnapStage({
       });
       if (!result.canceled && result.assets[0]?.uri) {
         const asset = result.assets[0];
-        await evaluatePhoto(asset.uri, asset.width, asset.height);
+        // Deliberate gallery selection skips on-device heuristics completely.
+        await evaluatePhoto(asset.uri, asset.width, asset.height, {
+          source: 'gallery',
+          skipFrameCheck: true,
+        });
       }
     } catch {
       setTip("Let's try that again — we couldn't open that photo.");
@@ -206,6 +267,7 @@ export function GarmentSnapStage({
           return (
             <TouchableOpacity
               key={src}
+              testID={`garment-source-${src}`}
               style={[styles.sourceTab, active && styles.sourceTabActive]}
               onPress={() => setSource(src)}
               accessibilityRole="button"
@@ -376,7 +438,11 @@ export function GarmentSnapStage({
               <TouchableOpacity
                 key={s}
                 style={[styles.camSlotChip, active && styles.camSlotChipActive]}
-                onPress={() => setSlot(s)}
+                onPress={() => {
+                  setSlot(s);
+                  setPendingSoftCapture(null);
+                  setTip(null);
+                }}
                 testID={`garment-cam-slot-${s}`}
               >
                 <Text style={[styles.camSlotText, active && styles.camSlotTextActive]}>
@@ -386,18 +452,62 @@ export function GarmentSnapStage({
             );
           })}
         </ScrollView>
+
+        {slot === 'shoes' && (
+          <View
+            testID="garment-shoes-checklist-card"
+            style={styles.checklistCard}
+            pointerEvents="none"
+          >
+            {source === 'model' ? (
+              <Text testID="garment-shoes-checklist-worn" style={styles.checklistWornText}>
+                {SHOES_WORN_GUIDANCE}
+              </Text>
+            ) : (
+              <>
+                <Text style={styles.checklistTitle}>For best results:</Text>
+                <View style={styles.checklistList}>
+                  {SHOES_FLATLAY_CHECKLIST.map((item) => (
+                    <View key={item} style={styles.checklistRow}>
+                      <Text style={styles.checklistBullet}>•</Text>
+                      <Text style={styles.checklistItemText}>{item}</Text>
+                    </View>
+                  ))}
+                </View>
+              </>
+            )}
+          </View>
+        )}
       </View>
 
       {/* Bottom Studio Plaster sheet: Size + Flat-lay/Worn toggle + Safety Lime CTA */}
       <View style={styles.bottomHud}>
         {tip ? (
-          <View style={styles.tipBanner}>
-            <Image
-              source={{ uri: ICON_ALERT_DANGER }}
-              style={styles.tipIcon}
-              contentFit="contain"
-            />
-            <Text style={styles.tipText}>{tip}</Text>
+          <View
+            testID="garment-capture-tip-banner"
+            style={[styles.tipBanner, pendingSoftCapture && styles.advisoryBanner]}
+          >
+            <View style={styles.tipBannerRow}>
+              <Image
+                source={{ uri: ICON_ALERT_DANGER }}
+                style={styles.tipIcon}
+                contentFit="contain"
+              />
+              <Text style={[styles.tipText, pendingSoftCapture && styles.advisoryText]}>
+                {tip}
+              </Text>
+            </View>
+            {pendingSoftCapture && (
+              <TouchableOpacity
+                testID="garment-capture-use-anyway"
+                style={styles.useAnywayBtn}
+                onPress={handleUsePhotoAnyway}
+                accessibilityRole="button"
+                accessibilityLabel="Use photo anyway"
+              >
+                <Text style={styles.useAnywayBtnText}>Use photo anyway</Text>
+              </TouchableOpacity>
+            )}
           </View>
         ) : (
           renderSizeAndSourceRow()
@@ -560,6 +670,49 @@ const styles = StyleSheet.create({
     color: STUDIO.accentContrastOnLime,
     fontWeight: '700',
   },
+  checklistCard: {
+    width: '100%',
+    backgroundColor: STUDIO.cameraGlassBg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    borderRadius: RADIUS.md,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 5,
+  },
+  checklistTitle: {
+    color: STUDIO.ink,
+    fontSize: 12.5,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  },
+  checklistList: {
+    gap: 3,
+  },
+  checklistRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+  },
+  checklistBullet: {
+    color: STUDIO.inkSecondary,
+    fontSize: 11.5,
+    lineHeight: 15.5,
+    fontWeight: '700',
+  },
+  checklistItemText: {
+    flex: 1,
+    color: STUDIO.inkSecondary,
+    fontSize: 11.5,
+    lineHeight: 15.5,
+    fontWeight: '500',
+  },
+  checklistWornText: {
+    color: STUDIO.ink,
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontWeight: '600',
+  },
   bottomHud: {
     position: 'absolute',
     bottom: 0,
@@ -578,15 +731,22 @@ const styles = StyleSheet.create({
   },
   tipBanner: {
     width: '100%',
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
     backgroundColor: STUDIO.dangerBg,
     borderWidth: 1,
     borderColor: STUDIO.dangerBorder,
     borderRadius: RADIUS.md,
     paddingVertical: 12,
     paddingHorizontal: 14,
+    gap: 10,
+  },
+  advisoryBanner: {
+    backgroundColor: STUDIO.warnBg,
+    borderColor: STUDIO.warn,
+  },
+  tipBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
   },
   tipIcon: {
     width: 17,
@@ -599,6 +759,23 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     lineHeight: 19,
     fontWeight: '500',
+  },
+  advisoryText: {
+    color: STUDIO.ink,
+  },
+  useAnywayBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: STUDIO.surface,
+    borderWidth: 1,
+    borderColor: STUDIO.borderStrong,
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  useAnywayBtnText: {
+    color: STUDIO.ink,
+    fontSize: 13,
+    fontWeight: '700',
   },
   metaControlRow: {
     width: '100%',

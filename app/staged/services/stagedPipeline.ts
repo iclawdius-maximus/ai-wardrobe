@@ -721,6 +721,7 @@ export async function runGarmentDigitizeStage(
     };
     const sizeLabel = draft.size.trim() || defaultSizeForSlot[draft.slot] || 'M';
     const displayName = `${SLOT_DISPLAY_LABEL[draft.slot]} (${sizeLabel})`;
+    const normalizeFlatlay = draft.slot === 'shoes';
 
     let jobId: string | null = null;
     let specsCm: Record<string, number> | undefined;
@@ -742,7 +743,7 @@ export async function runGarmentDigitizeStage(
           size_label: sizeLabel,
           size: sizeLabel,
           source: draft.source,
-          normalize_flatlay: false,
+          normalize_flatlay: normalizeFlatlay,
         }),
         signal: withPostTimeout(callbacks.signal),
       });
@@ -784,7 +785,7 @@ export async function runGarmentDigitizeStage(
         slot: draft.slot,
         size: sizeLabel,
         source: draft.source,
-        normalize_flatlay: false,
+        normalize_flatlay: normalizeFlatlay,
       });
     }
 

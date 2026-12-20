@@ -1,0 +1,420 @@
+import fs from 'fs';
+import path from 'path';
+import React from 'react';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import * as Camera from 'expo-camera';
+import * as ImageManipulator from 'expo-image-manipulator';
+import * as ImagePicker from 'expo-image-picker';
+import { GarmentSnapStage } from '../../app/staged/screens/GarmentSnapStage';
+import { runGarmentDigitizeStage } from '../../app/staged/services/stagedPipeline';
+import { useWardrobe, type WardrobeContextValue } from '../../app/staged/state/wardrobeStore';
+import type { UiGarmentSlot } from '../../app/staged/types';
+import {
+  MIN_DARK_FRAME_B64_LEN,
+  checkGarmentCaptureFrame,
+} from '../../app/staged/utils/frameCoverage';
+import * as approach2Queue from '../../lib/approach2/queue';
+
+let mockCameraTakePicture = jest.fn();
+
+jest.mock('expo-camera', () => {
+  const ReactActual = jest.requireActual<typeof import('react')>('react');
+  const CameraView = ReactActual.forwardRef(function MockCameraView(
+    _props: unknown,
+    ref: React.Ref<unknown>,
+  ) {
+    ReactActual.useImperativeHandle(ref, () => ({
+      takePictureAsync: (...args: unknown[]) => mockCameraTakePicture(...args),
+    }));
+    return null;
+  });
+  return {
+    CameraView,
+    useCameraPermissions: jest.fn(() => [
+      { granted: false },
+      jest.fn().mockResolvedValue({ granted: false }),
+    ]),
+  };
+});
+
+jest.mock('expo-image-picker', () => ({
+  launchImageLibraryAsync: jest.fn().mockResolvedValue({ canceled: true, assets: [] }),
+}));
+
+jest.mock('../../app/staged/state/wardrobeStore', () => ({
+  useWardrobe: jest.fn(),
+}));
+
+jest.mock('../../lib/approach2/queue', () => ({
+  uploadCaptureImage: jest.fn().mockResolvedValue('https://cdn.example.com/shoe_upload.jpg'),
+  enqueueJob: jest.fn().mockResolvedValue('job_supa_shoe_1'),
+  pollJobUntilDone: jest.fn(),
+}));
+
+const mockUseWardrobe = useWardrobe as jest.MockedFunction<typeof useWardrobe>;
+const mockManipulateAsync = ImageManipulator.manipulateAsync as jest.MockedFunction<
+  typeof ImageManipulator.manipulateAsync
+>;
+
+function makeStoreMock(): WardrobeContextValue {
+  return {
+    hydrated: true,
+    subjectId: 'subj_shoes',
+    avatar: null,
+    garments: [],
+    activeLayerIds: [],
+    savedOutfits: [],
+    graduated: false,
+    postGradView: 'closet',
+    stageIndex: 2,
+    maxUnlockedStage: 2,
+    bodyDraft: null,
+    garmentDraft: null,
+    activeRenderUri: null,
+    activeOutfitId: null,
+    renderTriggerKey: 0,
+    setStageIndex: jest.fn(),
+    setBodyDraft: jest.fn(),
+    setAvatar: jest.fn(),
+    setGarmentDraft: jest.fn(),
+    addDigitizedGarment: jest.fn(),
+    deleteGarment: jest.fn(),
+    deleteSavedOutfit: jest.fn(),
+    toggleActiveLayer: jest.fn(),
+    setActiveRender: jest.fn(),
+    saveCurrentOutfit: jest.fn(),
+    startAddAnotherGarment: jest.fn(),
+    openComposeReveal: jest.fn(),
+    openMirror: jest.fn(),
+    returnToCloset: jest.fn(),
+    retakeBody: jest.fn(),
+  };
+}
+
+describe('Shoe layer P0: capture checklist card & advisory frame coverage', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockUseWardrobe.mockReturnValue(makeStoreMock());
+    (Camera.useCameraPermissions as jest.Mock).mockReturnValue([
+      { granted: false },
+      jest.fn().mockResolvedValue({ granted: false }),
+    ]);
+  });
+
+  it('renders the flat-lay checklist card only for the shoes slot and switches to worn copy when Worn / model is selected', async () => {
+    const screen = await render(
+      <GarmentSnapStage isActive onGarmentConfirmed={jest.fn()} />,
+    );
+
+    // Default slot (inner_top) does not show the shoes checklist card
+    expect(screen.queryByTestId('garment-shoes-checklist-card')).toBeNull();
+
+    // Switch to shoes slot -> flat-lay checklist card renders with all spec bullets
+    await fireEvent.press(screen.getByTestId('garment-cam-slot-shoes'));
+    expect(screen.getByTestId('garment-shoes-checklist-card')).toBeTruthy();
+    expect(screen.getByText('For best results:')).toBeTruthy();
+    expect(screen.getByText('Place the pair side by side, toes pointing up')).toBeTruthy();
+    expect(
+      screen.getByText('Shoot from directly above (top-down), soles flat on a plain surface'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Use a plain, light background (floor or table — no clutter)'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText('Fill the frame: shoes should span most of the outline'),
+    ).toBeTruthy();
+    expect(screen.getByText('Even lighting, no harsh shadows')).toBeTruthy();
+    expect(screen.getByText('One pair per photo — do not stack or overlap')).toBeTruthy();
+    expect(
+      screen.getByText('Whole shoes visible: crop nothing, include heels fully'),
+    ).toBeTruthy();
+
+    // Switch source to Worn / model -> alternate card copy renders instead of flat-lay checklist
+    await fireEvent.press(screen.getByText('Worn / model'));
+    expect(screen.getByTestId('garment-shoes-checklist-worn')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Shoot the shoe from the side at foot height, plain background, full shoe visible.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText('For best results:')).toBeNull();
+
+    // Switching back to another slot hides the shoes card
+    await fireEvent.press(screen.getByTestId('garment-cam-slot-bottom'));
+    expect(screen.queryByTestId('garment-shoes-checklist-card')).toBeNull();
+  });
+
+  it('checkGarmentCaptureFrame returns soft advisory for sparse shoes frames, hard fail below 600, hard fail for other slots, and skips gallery picks', async () => {
+    // 1. Shoes sparse frame (600 <= b64Len < 1300) -> advisory soft warning
+    mockManipulateAsync.mockResolvedValueOnce({
+      uri: 'file:///thumb_shoes_sparse.jpg',
+      width: 96,
+      height: 128,
+      base64: 'S'.repeat(900),
+    });
+    const shoesSparse = await checkGarmentCaptureFrame('file:///shoes_sparse.jpg', 'shoes', 1080, 1920, {
+      source: 'camera',
+    });
+    expect(shoesSparse.ok).toBe(true);
+    expect(shoesSparse.advisory).toBe(true);
+    expect(shoesSparse.suggestedSlot).toBe('shoes');
+    expect(shoesSparse.tip).toMatch(/mostly empty/i);
+
+    // 2. Shoes true dark frame (b64Len < MIN_DARK_FRAME_B64_LEN) -> hard fail
+    mockManipulateAsync.mockResolvedValueOnce({
+      uri: 'file:///thumb_shoes_dark.jpg',
+      width: 96,
+      height: 128,
+      base64: 'D'.repeat(MIN_DARK_FRAME_B64_LEN - 100),
+    });
+    const shoesDark = await checkGarmentCaptureFrame('file:///shoes_dark.jpg', 'shoes', 1080, 1920, {
+      source: 'camera',
+    });
+    expect(shoesDark.ok).toBe(false);
+    expect(shoesDark.advisory).toBe(false);
+
+    // 3. Other slots (e.g. inner_top, bottom) keep hard reject below 1300 unchanged
+    mockManipulateAsync.mockResolvedValueOnce({
+      uri: 'file:///thumb_top_sparse.jpg',
+      width: 96,
+      height: 128,
+      base64: 'T'.repeat(900),
+    });
+    const topSparse = await checkGarmentCaptureFrame('file:///top_sparse.jpg', 'inner_top', 1080, 1920, {
+      source: 'camera',
+    });
+    expect(topSparse.ok).toBe(false);
+    expect(topSparse.advisory).toBe(false);
+
+    // 4. Gallery pick bypasses manipulator heuristics completely
+    mockManipulateAsync.mockClear();
+    const galleryRes = await checkGarmentCaptureFrame('content://gallery/shoes.jpg', 'shoes', 1080, 1920, {
+      source: 'gallery',
+    });
+    expect(galleryRes.ok).toBe(true);
+    expect(galleryRes.advisory).toBe(false);
+    expect(galleryRes.suggestedSlot).toBe('shoes');
+    expect(mockManipulateAsync).not.toHaveBeenCalled();
+  });
+
+  it('GarmentSnapStage offers "Use photo anyway" for sparse shoes captures and proceeds to confirm view', async () => {
+    (Camera.useCameraPermissions as jest.Mock).mockReturnValue([
+      { granted: true },
+      jest.fn().mockResolvedValue({ granted: true }),
+    ]);
+    mockCameraTakePicture = jest.fn().mockResolvedValueOnce({
+      uri: 'file:///shoes_sparse_cam.jpg',
+      width: 1080,
+      height: 1920,
+    });
+    mockManipulateAsync.mockResolvedValueOnce({
+      uri: 'file:///thumb_shoes_sparse.jpg',
+      width: 96,
+      height: 128,
+      base64: 'S'.repeat(950),
+    });
+
+    const onGarmentConfirmed = jest.fn();
+    const screen = await render(
+      <GarmentSnapStage isActive onGarmentConfirmed={onGarmentConfirmed} />,
+    );
+
+    await fireEvent.press(screen.getByTestId('garment-cam-slot-shoes'));
+    await fireEvent.press(screen.getByLabelText('Snap garment photo'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('garment-capture-tip-banner')).toBeTruthy();
+      expect(screen.getByTestId('garment-capture-use-anyway')).toBeTruthy();
+    });
+    expect(screen.queryByText('Continue')).toBeNull();
+
+    // Tapping "Use photo anyway" moves to the post-snap confirm view
+    await fireEvent.press(screen.getByTestId('garment-capture-use-anyway'));
+    await waitFor(() => {
+      expect(screen.getByText('Continue')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByText('Continue'));
+    expect(onGarmentConfirmed).toHaveBeenCalledTimes(1);
+  });
+
+  it('GarmentSnapStage hard-rejects true dark shoes frames without Use photo anyway, and gallery picks bypass heuristics', async () => {
+    (Camera.useCameraPermissions as jest.Mock).mockReturnValue([
+      { granted: true },
+      jest.fn().mockResolvedValue({ granted: true }),
+    ]);
+    mockCameraTakePicture = jest.fn().mockResolvedValueOnce({
+      uri: 'file:///shoes_black_cam.jpg',
+      width: 1080,
+      height: 1920,
+    });
+    mockManipulateAsync.mockResolvedValueOnce({
+      uri: 'file:///thumb_shoes_black.jpg',
+      width: 96,
+      height: 128,
+      base64: 'B'.repeat(300),
+    });
+
+    const screen = await render(
+      <GarmentSnapStage isActive onGarmentConfirmed={jest.fn()} />,
+    );
+
+    await fireEvent.press(screen.getByTestId('garment-cam-slot-shoes'));
+    await fireEvent.press(screen.getByLabelText('Snap garment photo'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('garment-capture-tip-banner')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('garment-capture-use-anyway')).toBeNull();
+
+    // Gallery pick skips heuristics entirely and advances straight to confirm view
+    mockManipulateAsync.mockClear();
+    (ImagePicker.launchImageLibraryAsync as jest.Mock).mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ uri: 'content://media/shoes_pick.jpg', width: 1080, height: 1920 }],
+    });
+
+    await fireEvent.press(screen.getByText('Use photo from library'));
+    await waitFor(() => {
+      expect(screen.getByText('Continue')).toBeTruthy();
+    });
+    expect(mockManipulateAsync).not.toHaveBeenCalled();
+  });
+
+  it('contains zero hardcoded hex colors in modified shoe capture modules', () => {
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    const files = [
+      'app/staged/screens/GarmentSnapStage.tsx',
+      'app/staged/utils/frameCoverage.ts',
+    ];
+    const hexPattern = /#[0-9A-Fa-f]{3,8}\b/g;
+    for (const rel of files) {
+      const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+      const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      const matches = codeOnly.match(hexPattern) ?? [];
+      expect({ file: rel, matches }).toEqual({ file: rel, matches: [] });
+    }
+  });
+});
+
+describe('Shoe layer P1: stagedPipeline normalize_flatlay payload flag', () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    global.fetch = jest.fn();
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it.each<[UiGarmentSlot, boolean]>([
+    ['shoes', true],
+    ['inner_top', false],
+    ['bottom', false],
+    ['outerwear', false],
+    ['legwear', false],
+    ['base_layer', false],
+  ])(
+    'POST /v2/garments/digitize sends normalize_flatlay=%s for slot=%s',
+    async (slot, expectedNormalizeFlatlay) => {
+      const mockFetch = global.fetch as jest.Mock;
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            job_id: `job_${slot}`,
+            garment_id: `g_${slot}`,
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            job_id: `job_${slot}`,
+            status: 'complete',
+            stage: 'complete',
+            render_uri: `https://cdn.example.com/${slot}_cutout.png`,
+            result: { cutout_uri: `https://cdn.example.com/${slot}_cutout.png` },
+          }),
+        });
+
+      await runGarmentDigitizeStage('subj_p1', {
+        localUri: `file:///${slot}.jpg`,
+        slot,
+        size: slot === 'shoes' ? '9.5' : 'M',
+        source: 'flat-lay',
+      });
+
+      const [, postInit] = mockFetch.mock.calls[0];
+      const submittedBody = JSON.parse(String(postInit.body));
+      expect(submittedBody.slot).toBe(slot);
+      expect(submittedBody.normalize_flatlay).toBe(expectedNormalizeFlatlay);
+    },
+  );
+
+  it('Supabase garment_digitize fallback enqueue sends normalize_flatlay=true for shoes and false for non-shoes', async () => {
+    const mockFetch = global.fetch as jest.Mock;
+    const enqueueSpy = approach2Queue.enqueueJob as jest.Mock;
+
+    // Force Fly Engine POST to fail with 503 so fallback enqueueJob runs, then poll returns complete
+    mockFetch
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          job_id: 'job_supa_shoe_1',
+          status: 'complete',
+          stage: 'complete',
+          render_uri: 'https://cdn.example.com/shoe_cutout.png',
+        }),
+      });
+
+    await runGarmentDigitizeStage('subj_p1', {
+      localUri: 'file:///shoes.jpg',
+      slot: 'shoes',
+      size: '9.5',
+      source: 'flat-lay',
+    });
+
+    expect(enqueueSpy).toHaveBeenCalledWith(
+      'garment_digitize',
+      expect.objectContaining({
+        slot: 'shoes',
+        normalize_flatlay: true,
+      }),
+    );
+
+    enqueueSpy.mockClear();
+    mockFetch
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          job_id: 'job_supa_shoe_1',
+          status: 'complete',
+          stage: 'complete',
+          render_uri: 'https://cdn.example.com/top_cutout.png',
+        }),
+      });
+
+    await runGarmentDigitizeStage('subj_p1', {
+      localUri: 'file:///top.jpg',
+      slot: 'inner_top',
+      size: 'M',
+      source: 'flat-lay',
+    });
+
+    expect(enqueueSpy).toHaveBeenCalledWith(
+      'garment_digitize',
+      expect.objectContaining({
+        slot: 'inner_top',
+        normalize_flatlay: false,
+      }),
+    );
+  });
+});
