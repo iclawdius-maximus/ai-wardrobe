@@ -39,44 +39,53 @@ export const DIGITIZE_COACH_BODY =
 export const REVEAL_FALLBACK_BODY =
   "Let's try that again — styling took a little longer than expected.";
 
+export const UNKNOWN_STAGE_ERROR_TITLE = 'Something went wrong';
 export const UNKNOWN_STAGE_ERROR_MESSAGE =
   'Something went wrong — please try again.';
 
 export const MAX_SERVER_ERROR_CHARS = 180;
 
 /**
- * Explicit engine/worker framing & capture-QA substrings for S2 (Avatar build)
- * that should retain the body capture-coach copy.
+ * Explicit, unambiguous engine/worker framing & pose-QA substrings for S2
+ * (Avatar build) that should retain the body capture-coach copy.
  *
- * Sourced from `approach2_worker/worker.py`, `approach2_worker/inter_pass_qa.py`,
- * and `approach2_worker/vlm_fallback.py`.
+ * Intentionally tightened to exclude generic bare `qa gate failed`, VLM
+ * nondeterminism (`full_body_visible`, `camera_tilt`), inter-pass generation
+ * drift, and broad substrings (`full body`, `cropped`, `framing`, `too dark`).
  */
 export const AVATAR_FRAMING_ERROR_PATTERNS: readonly string[] = [
   'qa gate failed: face/head missing',
-  'qa gate failed',
   'pose qa gate failed',
   'face/head missing',
-  'ip-1 failed',
   'missing anatomy joints',
-  'keypoint drift',
-  'ip-4 failed',
-  'head ratio drift',
-  'shoulder line drift',
-  'leg/torso split drift',
-  'full_body_visible',
-  'camera_tilt',
+  'unable to detect pose',
+  'no pose detected',
+  'poseerror',
   'head not detected',
   'face not detected',
   'person not detected',
   'body not detected',
-  'no person',
-  'partial body',
-  'full body',
-  'out of frame',
-  'cropped',
-  'too dark',
-  'low light',
-  'framing',
+  'no person detected',
+] as const;
+
+/**
+ * Worker / VLM nondeterministic QA or opaque avatar failure tokens that must
+ * NOT blame user framing — instead they present neutral retry copy.
+ */
+export const AVATAR_NONDETERMINISTIC_QA_PATTERNS: readonly string[] = [
+  'qa gate failed',
+  'full_body_visible',
+  'camera_tilt',
+  'audit_capture',
+  'vlm_audit',
+  'avatar_build_failed',
+  'stage_failed',
+  'ip-1 failed',
+  'ip-4 failed',
+  'keypoint drift',
+  'head ratio drift',
+  'shoulder line drift',
+  'leg/torso split drift',
 ] as const;
 
 /**
@@ -144,7 +153,7 @@ const TIMEOUT_ERROR_CODES = new Set([
 ]);
 
 const NETWORK_MESSAGE_RE =
-  /network request failed|failed to fetch|fetch failed|load failed|networkerror|network error|internet connection appears to be offline|\boffline\b|unable to resolve host|could not resolve host|unreachable|connection refused|connection reset|econnrefused|econnreset|enotfound|enetunreach|ehostunreach|eai_again|err_network|socket hang up|failed to connect/i;
+  /network request failed|failed to fetch|fetch failed|\bload failed\b|networkerror|network error|internet connection appears to be offline|\boffline\b|unable to resolve host|could not resolve host|unreachable|connection refused|connection reset|econnrefused|econnreset|enotfound|enetunreach|ehostunreach|eai_again|err_network|socket hang up|failed to connect/i;
 
 const FETCH_TYPEERROR_RE =
   /fetch|network|load|connect|host|dns|offline|socket|ssl|tls|http/i;
@@ -270,6 +279,18 @@ export function isFramingOrQaEngineError(stage: StagedFlowKind, engineError: str
 }
 
 /**
+ * Returns true if an avatar server error is a nondeterministic worker/VLM QA
+ * rejection or opaque failure code that should surface neutral retry copy
+ * instead of framing-coach copy or raw internal QA flags.
+ */
+export function isNondeterministicAvatarQaError(engineError: string): boolean {
+  const lower = engineError.toLowerCase();
+  if (!lower) return false;
+  if (isFramingOrQaEngineError('avatar', lower)) return false;
+  return AVATAR_NONDETERMINISTIC_QA_PATTERNS.some((token) => lower.includes(token));
+}
+
+/**
  * Resolve final title, body, and retry priority for a stage screen error banner.
  * Returns `null` when the error is an explicit cancellation (silently ignored).
  */
@@ -315,6 +336,14 @@ export function resolveStageErrorPresentation(
         preferRetry: stage === 'reveal',
       };
     }
+    if (stage === 'avatar' && isNondeterministicAvatarQaError(classified.userMessage)) {
+      return {
+        kind: 'server',
+        title: options?.defaultTitle ?? UNKNOWN_STAGE_ERROR_TITLE,
+        body: UNKNOWN_STAGE_ERROR_MESSAGE,
+        preferRetry: true,
+      };
+    }
     return {
       kind: 'server',
       title: defaultTitle,
@@ -323,10 +352,13 @@ export function resolveStageErrorPresentation(
     };
   }
 
+  // Unclassified / unknown errors (Supabase upload errors, HTTP 502, JS exceptions,
+  // etc.) must NEVER fall through to framing-coach copy. Always surface neutral copy
+  // and promote in-place retry.
   return {
     kind: 'unknown',
-    title: defaultTitle,
-    body: coachBody,
-    preferRetry: stage === 'reveal',
+    title: options?.defaultTitle ?? UNKNOWN_STAGE_ERROR_TITLE,
+    body: UNKNOWN_STAGE_ERROR_MESSAGE,
+    preferRetry: true,
   };
 }

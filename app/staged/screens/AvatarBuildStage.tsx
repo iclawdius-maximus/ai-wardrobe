@@ -18,11 +18,13 @@ import {
   resolveStageErrorPresentation,
   type StageErrorPresentation,
 } from '../utils/stageErrors';
+import { isValidBodyPhotoUrl } from '../utils/bodyPhoto';
 
 interface AvatarBuildStageProps {
   isActive: boolean;
   onApproved: () => void;
   onCancelToCapture: () => void;
+  onKeepExistingPhoto?: () => void;
 }
 
 const AVATAR_TICKER = [
@@ -41,8 +43,19 @@ export function AvatarBuildStage({
   isActive,
   onApproved,
   onCancelToCapture,
+  onKeepExistingPhoto,
 }: AvatarBuildStageProps) {
-  const { subjectId, bodyDraft, avatar, graduated, setAvatar, setBodyDraft } = useWardrobe();
+  const {
+    subjectId,
+    bodyDraft,
+    avatar,
+    graduated,
+    setAvatar,
+    setBodyDraft,
+    returnToCloset,
+    setStageIndex,
+    keepExistingBodyPhoto,
+  } = useWardrobe();
   const [elapsedSec, setElapsedSec] = useState(0);
   const [stageError, setStageError] = useState<StageErrorPresentation | null>(null);
   const [running, setRunning] = useState(false);
@@ -148,6 +161,29 @@ export function AvatarBuildStage({
     setRetrySeed((n) => n + 1);
   };
 
+  const hasExistingBodyPhoto = Boolean(
+    avatar &&
+      (!bodyDraft || avatar.localFrontUri !== bodyDraft.localUri) &&
+      (isValidBodyPhotoUrl(avatar.avatarUri) || isValidBodyPhotoUrl(avatar.frontImageUrl)),
+  );
+
+  const handleKeepExisting = () => {
+    abortRef.current?.abort();
+    startedUriRef.current = null;
+    setRunning(false);
+    setStageError(null);
+    setBodyDraft(null);
+    if (onKeepExistingPhoto) {
+      onKeepExistingPhoto();
+    } else if (keepExistingBodyPhoto) {
+      keepExistingBodyPhoto();
+    } else if (graduated) {
+      returnToCloset();
+    } else {
+      setStageIndex(2);
+    }
+  };
+
   // Success gate shown to user (Plan v1 contract table row 1):
   // Preview of studio twin matte cutout on #EEF0F3 with "This is you — Continue?"
   const readyProfile =
@@ -231,6 +267,9 @@ export function AvatarBuildStage({
       preferRetry={stageError?.preferRetry ?? false}
       retryLabel="Try again"
       retakeLabel="Retake photo"
+      escapeActionLabel={hasExistingBodyPhoto ? 'Keep existing photo' : undefined}
+      onEscapeAction={hasExistingBodyPhoto ? handleKeepExisting : undefined}
+      escapeActionTestID="avatar-build-keep-existing"
       isOnboarding={!graduated}
       onCancel={handleCancel}
       onRetake={handleCancel}

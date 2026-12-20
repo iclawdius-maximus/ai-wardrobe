@@ -407,7 +407,7 @@ describe('Upload Speed-Up, Live Job Status, Always-Warm Pod, and JobProgressBar'
     );
     expect(onLeaveToCloset).toHaveBeenCalledTimes(1);
 
-    // Separate mount: failed admission/job shows exact existing blame-free error copy
+    // Separate mount: unclassified admission error shows neutral retry copy (never framing coach copy)
     const errScreen = await render(
       <DigitizeStage isActive onDigitized={jest.fn()} onCancelToSnap={jest.fn()} />,
     );
@@ -416,10 +416,13 @@ describe('Upload Speed-Up, Live Job Status, Always-Warm Pod, and JobProgressBar'
       await Promise.resolve();
     });
     expect(
-      errScreen.getByText(
+      errScreen.getByText('Something went wrong — please try again.'),
+    ).toBeTruthy();
+    expect(
+      errScreen.queryByText(
         "Let's try that again — lay the garment flat on a plain surface with even light.",
       ),
-    ).toBeTruthy();
+    ).toBeNull();
   });
 
   it('ClosetStage renders enhancing chip and clears it when background job completes', async () => {

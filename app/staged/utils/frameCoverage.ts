@@ -14,27 +14,80 @@ import type { UiGarmentSlot } from '../types';
 
 export interface BodyFrameCheck {
   ok: boolean;
+  /** True when `tip` is a non-blocking soft advisory rather than a hard failure. */
+  advisory?: boolean;
   coveragePct: number;
+  aspectRatio?: number;
   tip?: string;
+}
+
+export interface BodyFrameCheckOptions {
+  source?: 'camera' | 'gallery';
+  bypassSoftWarnings?: boolean;
 }
 
 export interface GarmentFrameCheck {
   ok: boolean;
+  /** True when `tip` is a non-blocking soft advisory rather than a hard failure. */
+  advisory?: boolean;
   coveragePct: number;
   suggestedSlot: UiGarmentSlot;
   tip?: string;
 }
 
+export interface GarmentFrameCheckOptions {
+  source?: 'camera' | 'gallery';
+  bypassSoftWarnings?: boolean;
+}
+
 /**
- * Validate a S1 full-body capture frame before uploading.
- * Checks tall portrait framing and minimum pixel density / exposure proxy.
- * Failure copy is always blame-free per plan v1 Note #5.
+ * Relaxed minimum base64 length for a 96px thumbnail at 0.55 JPEG quality.
+ * Minimalist/plain-wall studio photos legitimately compress to ~800-1300 bytes;
+ * only near-black/lens-covered frames fall below 600 chars.
+ */
+export const MIN_DARK_FRAME_B64_LEN = 600;
+
+/**
+ * Relaxed maximum width/height aspect ratio for portrait/full-body captures.
+ * Computed strictly from post-EXIF-rotation thumbnail dimensions so upright photos
+ * with rotated sensor metadata (e.g., 4032x3024 + EXIF Orientation 6) are never
+ * falsely flagged as landscape.
+ */
+export const MAX_PORTRAIT_ASPECT_RATIO = 1.35;
+
+/**
+ * Validate an S1 full-body capture frame before uploading.
+ *
+ * Fail-open guarantees:
+ * 1. Gallery-picked photos and explicit overrides skip client heuristics entirely.
+ * 2. Aspect ratio uses post-EXIF-rotation `thumb.width`/`thumb.height` rather than
+ *    raw pre-rotation sensor `width`/`height`.
+ * 3. Darkness (`b64Len < 600`) and horizontal aspect (`aspect > 1.35`) checks are
+ *    advisory soft warnings (`ok: true, advisory: true`), never hard rejections.
  */
 export async function checkBodyCaptureFrame(
   uri: string,
   width?: number,
   height?: number,
+  options?: BodyFrameCheckOptions,
 ): Promise<BodyFrameCheck> {
+  if (!uri || !uri.trim()) {
+    return {
+      ok: false,
+      advisory: false,
+      coveragePct: 0,
+      tip: 'No photo selected. Please choose or take a photo.',
+    };
+  }
+
+  // Deliberate gallery selections and explicit user overrides never trigger heuristic warnings.
+  if (options?.source === 'gallery' || options?.bypassSoftWarnings) {
+    console.log(
+      `[staged:s1] frameCheck: skipped (source=${options?.source ?? 'override'}) → fail-open`,
+    );
+    return { ok: true, advisory: false, coveragePct: 90 };
+  }
+
   try {
     console.log(`[staged:s1] frameCheck: start uri=${uri.slice(0, 64)}… dims=${width ?? '?'}x${height ?? '?'}`);
     const thumb = await ImageManipulator.manipulateAsync(
@@ -43,13 +96,14 @@ export async function checkBodyCaptureFrame(
       { compress: 0.55, format: ImageManipulator.SaveFormat.JPEG, base64: true },
     );
 
-    const w = width || thumb.width || 96;
-    const h = height || thumb.height || 128;
+    // Prefer post-EXIF-rotation dimensions from the manipulator when valid;
+    // fall back to caller dimensions only if manipulator did not report them.
+    const w = thumb.width && thumb.width > 0 ? thumb.width : width || 96;
+    const h = thumb.height && thumb.height > 0 ? thumb.height : height || 128;
     const aspect = w / Math.max(h, 1);
 
-    // Very dark or blank lens-covered JPEG compresses to tiny byte length (< 1.4 KB at 96px wide).
-    // If the manipulator can't produce base64 for the picked content:// URI, treat the check as
-    // UNAVAILABLE (fail-open) — an empty result is not evidence of a dark frame. Server QA validates.
+    // If the manipulator can't produce base64 for the URI, treat the check as
+    // UNAVAILABLE (fail-open) — an empty result is not evidence of a dark frame.
     const b64 = thumb.base64 || '';
     const b64Len = b64.length;
     console.log(
@@ -57,35 +111,41 @@ export async function checkBodyCaptureFrame(
     );
     if (b64Len === 0) {
       console.log('[staged:s1] frameCheck: base64 unavailable → fail-open');
-      return { ok: true, coveragePct: 88 };
+      return { ok: true, advisory: false, coveragePct: 88, aspectRatio: aspect };
     }
-    if (b64Len < 1400) {
+    if (b64Len < MIN_DARK_FRAME_B64_LEN) {
+      console.log(`[staged:s1] frameCheck: soft advisory (dark b64Len=${b64Len})`);
       return {
-        ok: false,
-        coveragePct: 22,
-        tip: "Let's try that again — it looked a bit dark. Find even lighting and step back so head and shoes fit inside the guide.",
+        ok: true,
+        advisory: true,
+        coveragePct: 68,
+        aspectRatio: aspect,
+        tip: 'This photo looks very dark. Even lighting works best — or tap "Use photo anyway" to continue.',
       };
     }
 
-    // Strongly landscape shot cuts off head or feet on tall framing
-    if (aspect > 1.15) {
+    // Strongly horizontal shot (using post-EXIF dimensions) -> advisory soft warning only
+    if (aspect > MAX_PORTRAIT_ASPECT_RATIO) {
+      console.log(`[staged:s1] frameCheck: soft advisory (horizontal aspect=${aspect.toFixed(2)})`);
       return {
-        ok: false,
-        coveragePct: 58,
-        tip: "Let's try that again — hold the phone upright and step back to get head + shoes in frame.",
+        ok: true,
+        advisory: true,
+        coveragePct: 72,
+        aspectRatio: aspect,
+        tip: 'This photo looks horizontal. Upright full-body photos work best — or tap "Use photo anyway" to continue.',
       };
     }
 
     // Estimate silhouette fill percentage from portrait ratio + detail density
     const ratioScore = aspect >= 0.45 && aspect <= 0.85 ? 92 : 84;
-    const densityBonus = Math.min(6, Math.round((b64Len - 1400) / 1200));
+    const densityBonus = Math.min(6, Math.round(Math.max(0, b64Len - MIN_DARK_FRAME_B64_LEN) / 1200));
     const coveragePct = Math.min(98, Math.max(76, ratioScore + densityBonus - 3));
     console.log(`[staged:s1] frameCheck: PASS coverage=${coveragePct}`);
-    return { ok: true, coveragePct };
+    return { ok: true, advisory: false, coveragePct, aspectRatio: aspect };
   } catch (err) {
     console.error('[staged:s1] frameCheck: manipulator FAILED → fail-open', err);
     // Never block user on manipulator quirks; let server QA validate
-    return { ok: true, coveragePct: 88 };
+    return { ok: true, advisory: false, coveragePct: 88 };
   }
 }
 
@@ -98,7 +158,16 @@ export async function checkGarmentCaptureFrame(
   currentSlot: UiGarmentSlot,
   width?: number,
   height?: number,
+  options?: GarmentFrameCheckOptions,
 ): Promise<GarmentFrameCheck> {
+  // Deliberate gallery selections and explicit overrides skip client heuristics entirely.
+  if (options?.source === 'gallery' || options?.bypassSoftWarnings) {
+    console.log(
+      `[staged:s3] garmentFrameCheck: skipped (slot=${currentSlot} source=${options?.source ?? 'override'}) → fail-open`,
+    );
+    return { ok: true, advisory: false, coveragePct: 90, suggestedSlot: currentSlot };
+  }
+
   try {
     console.log(`[staged:s3] garmentFrameCheck: start slot=${currentSlot} dims=${width ?? '?'}x${height ?? '?'}`);
     const thumb = await ImageManipulator.manipulateAsync(
@@ -107,8 +176,8 @@ export async function checkGarmentCaptureFrame(
       { compress: 0.55, format: ImageManipulator.SaveFormat.JPEG, base64: true },
     );
 
-    const w = width || thumb.width || 96;
-    const h = height || thumb.height || 128;
+    const w = thumb.width && thumb.width > 0 ? thumb.width : width || 96;
+    const h = thumb.height && thumb.height > 0 ? thumb.height : height || 128;
     const aspect = w / Math.max(h, 1);
     const b64 = thumb.base64 || '';
     const b64Len = b64.length || 4500;
@@ -129,8 +198,27 @@ export async function checkGarmentCaptureFrame(
       `[staged:s3] garmentFrameCheck: thumb dims=${thumb.width}x${thumb.height} aspect=${aspect.toFixed(2)} b64Len=${b64Len}${b64 ? '' : ' (base64 unavailable → default density)'}`,
     );
     if (b64Len < 1300) {
+      if (currentSlot === 'shoes') {
+        if (b64Len < MIN_DARK_FRAME_B64_LEN) {
+          return {
+            ok: false,
+            advisory: false,
+            coveragePct: 24,
+            suggestedSlot,
+            tip: 'This frame looks too dark — retake in even light with the shoes clearly visible.',
+          };
+        }
+        return {
+          ok: true,
+          advisory: true,
+          coveragePct: 68,
+          suggestedSlot,
+          tip: 'Looks like the frame is mostly empty — move closer or use a plainer background.',
+        };
+      }
       return {
         ok: false,
+        advisory: false,
         coveragePct: 48,
         suggestedSlot,
         tip: "Let's try that again — move a little closer so the garment fills the outline on a plain surface.",
@@ -141,6 +229,7 @@ export async function checkGarmentCaptureFrame(
     if (b64Len > 16000) {
       return {
         ok: true,
+        advisory: false,
         coveragePct: 85,
         suggestedSlot,
         tip: 'Tip: lay it flat on a plain surface for the cleanest edge.',
@@ -149,9 +238,9 @@ export async function checkGarmentCaptureFrame(
 
     const coveragePct = Math.min(97, Math.max(85, Math.round(84 + Math.min(13, b64Len / 900))));
     console.log(`[staged:s3] garmentFrameCheck: PASS coverage=${coveragePct} slot=${suggestedSlot} b64Len=${b64Len}`);
-    return { ok: true, coveragePct, suggestedSlot };
+    return { ok: true, advisory: false, coveragePct, suggestedSlot };
   } catch (err) {
     console.error('[staged:s3] garmentFrameCheck: manipulator FAILED → fail-open', err);
-    return { ok: true, coveragePct: 88, suggestedSlot: currentSlot };
+    return { ok: true, advisory: false, coveragePct: 88, suggestedSlot: currentSlot };
   }
 }

@@ -16,6 +16,7 @@ import type {
   OnboardingStageIndex,
   SavedOutfit,
 } from '../types';
+import { fetchExistingBodyPhotoFromSupabase } from '../utils/bodyPhoto';
 
 const STORAGE_KEY = '@ai_wardrobe_staged_v1';
 
@@ -75,6 +76,7 @@ export interface WardrobeContextValue {
   openMirror: () => void;
   returnToCloset: () => void;
   retakeBody: () => void;
+  keepExistingBodyPhoto?: () => void;
   openSettings?: () => void;
   openGarmentQueue?: () => void;
 }
@@ -100,40 +102,67 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
   const [activeOutfitId, setActiveOutfitId] = useState<string | null>(null);
   const [renderTriggerKey, setRenderTriggerKey] = useState(0);
 
-  // Hydrate cached avatar/garments/outfits from AsyncStorage (Plan v1 skip rules)
+  // Hydrate cached avatar/garments/outfits from AsyncStorage (Plan v1 skip rules),
+  // falling back to Supabase (profiles / approach2_subjects / completed avatar jobs)
+  // when local storage is empty or missing an avatar so users with a valid server-side
+  // body photo are never force-looped through S1 body capture.
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
         const raw = await AsyncStorage.getItem(STORAGE_KEY);
         if (!mounted) return;
+
+        let loadedSubjectId: string | undefined;
+        let loadedAvatar: AvatarProfile | null = null;
+        let loadedGarments: DigitizedGarment[] = [];
+        let loadedOutfits: SavedOutfit[] = [];
+        let loadedLayers: string[] = [];
+        let loadedGraduated = false;
+
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<PersistedState>;
-          if (parsed.subjectId) setSubjectId(parsed.subjectId);
-          const loadedAvatar = parsed.avatar ?? null;
-          const loadedGarments = Array.isArray(parsed.garments) ? parsed.garments : [];
-          const loadedOutfits = Array.isArray(parsed.savedOutfits) ? parsed.savedOutfits : [];
-          const loadedLayers = Array.isArray(parsed.activeLayerIds)
+          if (parsed.subjectId) {
+            loadedSubjectId = parsed.subjectId;
+            setSubjectId(parsed.subjectId);
+          }
+          loadedAvatar = parsed.avatar ?? null;
+          loadedGarments = Array.isArray(parsed.garments) ? parsed.garments : [];
+          loadedOutfits = Array.isArray(parsed.savedOutfits) ? parsed.savedOutfits : [];
+          loadedLayers = Array.isArray(parsed.activeLayerIds)
             ? parsed.activeLayerIds
             : loadedGarments.slice(-1).map((g) => g.garmentId);
+          loadedGraduated = Boolean(parsed.graduated);
+        }
 
-          setAvatarState(loadedAvatar);
-          setGarments(loadedGarments);
-          setSavedOutfits(loadedOutfits);
-          // Sanitize restored selection: IDs pointing at garments that no longer
-          // exist (deleted / replaced across sessions) must not inflate the count.
-          const validLayers = loadedLayers.filter((id) =>
-            loadedGarments.some((g) => g.garmentId === id),
-          );
-          setActiveLayerIds(validLayers);
-
-          // Skip rule (Note #9): cached avatar + garments jump directly into S6 Closet
-          if (parsed.graduated || (loadedAvatar && loadedGarments.length > 0)) {
-            setGraduated(true);
-            setPostGradView('closet');
-          } else if (loadedAvatar) {
-            setStageIndexState(2); // Skip S1/S2 directly to S3 Garment Snap
+        if (!loadedAvatar) {
+          const remoteAvatar = await fetchExistingBodyPhotoFromSupabase(loadedSubjectId);
+          if (!mounted) return;
+          if (remoteAvatar) {
+            loadedAvatar = remoteAvatar;
+            if (remoteAvatar.subjectId) {
+              setSubjectId(remoteAvatar.subjectId);
+            }
           }
+        }
+
+        setAvatarState(loadedAvatar);
+        setGarments(loadedGarments);
+        setSavedOutfits(loadedOutfits);
+        // Sanitize restored selection: IDs pointing at garments that no longer
+        // exist (deleted / replaced across sessions) must not inflate the count.
+        const validLayers = loadedLayers.filter((id) =>
+          loadedGarments.some((g) => g.garmentId === id),
+        );
+        setActiveLayerIds(validLayers);
+
+        // Skip rule (Note #9): cached avatar + garments jump directly into S6 Closet;
+        // existing avatar (local or hydrated from Supabase) skips S1/S2 to S3 Garment Snap.
+        if (loadedGraduated || (loadedAvatar && loadedGarments.length > 0)) {
+          setGraduated(true);
+          setPostGradView('closet');
+        } else if (loadedAvatar) {
+          setStageIndexState(2);
         }
       } catch {
         // Fresh state fallback
@@ -304,6 +333,16 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     }
   }, [graduated]);
 
+  const keepExistingBodyPhoto = useCallback(() => {
+    if (!avatar) return;
+    setBodyDraft(null);
+    if (graduated) {
+      setPostGradView('closet');
+    } else {
+      setStageIndexState(2);
+    }
+  }, [avatar, graduated]);
+
   const openSettings = useCallback(() => {
     setGraduated(true);
     setPostGradView('settings');
@@ -347,6 +386,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       openMirror,
       returnToCloset,
       retakeBody,
+      keepExistingBodyPhoto,
       openSettings,
       openGarmentQueue,
     }),
@@ -380,6 +420,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       openMirror,
       returnToCloset,
       retakeBody,
+      keepExistingBodyPhoto,
       openSettings,
       openGarmentQueue,
     ],

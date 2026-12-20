@@ -20,12 +20,14 @@ import {
 import { TelemetryChip } from '../components/TelemetryChip';
 import { useWardrobe } from '../state/wardrobeStore';
 import { RADIUS, SPACING, STUDIO } from '../theme';
+import { isValidBodyPhotoUrl, type BodyPhotoSource } from '../utils/bodyPhoto';
 import { checkBodyCaptureFrame } from '../utils/frameCoverage';
 
 interface BodyCaptureStageProps {
   isActive: boolean;
   onCaptureReady: () => void;
   onBack?: () => void;
+  onKeepExistingPhoto?: () => void;
 }
 
 /**
@@ -39,46 +41,101 @@ export function BodyCaptureStage({
   isActive,
   onCaptureReady,
   onBack,
+  onKeepExistingPhoto,
 }: BodyCaptureStageProps) {
-  const { setBodyDraft, graduated } = useWardrobe();
+  const {
+    avatar,
+    setBodyDraft,
+    graduated,
+    returnToCloset,
+    setStageIndex,
+    keepExistingBodyPhoto,
+  } = useWardrobe();
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView | null>(null);
   const [busy, setBusy] = useState(false);
   const [tip, setTip] = useState<string | null>(null);
+  const [pendingSoftCapture, setPendingSoftCapture] = useState<{
+    uri: string;
+    width?: number;
+    height?: number;
+  } | null>(null);
+
+  const existingPhotoUrl = isValidBodyPhotoUrl(avatar?.avatarUri)
+    ? avatar.avatarUri
+    : isValidBodyPhotoUrl(avatar?.frontImageUrl)
+      ? avatar.frontImageUrl
+      : null;
+
+  const commitCaptureAndAdvance = (uri: string, width?: number, height?: number) => {
+    console.log('[staged:s1] accept: setBodyDraft + advance to Stage 2');
+    setPendingSoftCapture(null);
+    setTip(null);
+    setBodyDraft({ localUri: uri, width, height });
+    onCaptureReady();
+  };
 
   const acceptAndAdvance = async (
     uri: string,
     width?: number,
     height?: number,
-    opts?: { skipFrameCheck?: boolean },
+    opts?: { source?: BodyPhotoSource; skipFrameCheck?: boolean },
   ) => {
     setBusy(true);
     setTip(null);
+    setPendingSoftCapture(null);
     console.log(
-      `[staged:s1] accept: enter uri=${uri.slice(0, 64)}… dims=${width ?? '?'}x${height ?? '?'} skipFrameCheck=${Boolean(opts?.skipFrameCheck)}`,
+      `[staged:s1] accept: enter uri=${uri.slice(0, 64)}… dims=${width ?? '?'}x${height ?? '?'} source=${opts?.source ?? 'camera'} skipFrameCheck=${Boolean(opts?.skipFrameCheck)}`,
     );
     try {
-      const check = opts?.skipFrameCheck
-        ? { ok: true as const, coveragePct: 90 }
-        : await checkBodyCaptureFrame(uri, width, height);
+      const check = await checkBodyCaptureFrame(uri, width, height, {
+        source: opts?.source,
+        bypassSoftWarnings: opts?.skipFrameCheck,
+      });
       console.log(
-        `[staged:s1] accept: frameCheck ok=${check.ok} coveragePct=${check.coveragePct}${check.tip ? ` tip="${check.tip.slice(0, 80)}"` : ''}`,
+        `[staged:s1] accept: frameCheck ok=${check.ok} advisory=${Boolean(check.advisory)} coveragePct=${check.coveragePct}${check.tip ? ` tip="${check.tip.slice(0, 80)}"` : ''}`,
       );
       if (!check.ok) {
-        setTip(
-          check.tip ||
-            "Let's try that again — step back to get head + shoes in frame.",
-        );
+        setTip(check.tip || 'No photo selected. Please choose or take a photo.');
         return;
       }
-      console.log('[staged:s1] accept: setBodyDraft + advance to Stage 2');
-      setBodyDraft({ localUri: uri, width, height });
-      onCaptureReady();
+      if (check.advisory && check.tip) {
+        // Soft warning only — let the user retake OR tap "Use photo anyway"
+        setPendingSoftCapture({ uri, width, height });
+        setTip(check.tip);
+        return;
+      }
+      commitCaptureAndAdvance(uri, width, height);
     } catch (err) {
       console.error('[staged:s1] accept: FAILED', err);
-      setTip("Something went wrong processing that photo — let's try again.");
+      // Fail-open on unexpected check errors so a valid capture is never dead-ended
+      commitCaptureAndAdvance(uri, width, height);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleUsePhotoAnyway = () => {
+    if (!pendingSoftCapture) return;
+    commitCaptureAndAdvance(
+      pendingSoftCapture.uri,
+      pendingSoftCapture.width,
+      pendingSoftCapture.height,
+    );
+  };
+
+  const handleKeepExisting = () => {
+    setPendingSoftCapture(null);
+    setTip(null);
+    setBodyDraft(null);
+    if (onKeepExistingPhoto) {
+      onKeepExistingPhoto();
+    } else if (keepExistingBodyPhoto) {
+      keepExistingBodyPhoto();
+    } else if (graduated) {
+      returnToCloset();
+    } else {
+      setStageIndex(2);
     }
   };
 
@@ -111,7 +168,7 @@ export function BodyCaptureStage({
         `[staged:s1] capture: takePictureAsync uri=${photo?.uri ? `${photo.uri.slice(0, 64)}…` : 'null'} dims=${photo?.width ?? '?'}x${photo?.height ?? '?'}`,
       );
       if (photo?.uri) {
-        await acceptAndAdvance(photo.uri, photo.width, photo.height);
+        await acceptAndAdvance(photo.uri, photo.width, photo.height, { source: 'camera' });
       } else {
         setTip("Let's try that again — we couldn't grab that frame.");
       }
@@ -139,10 +196,11 @@ export function BodyCaptureStage({
         `[staged:s1] pick: result canceled=${result.canceled} uri=${asset?.uri ? `${asset.uri.slice(0, 64)}…` : 'none'} mimeType=${asset?.mimeType ?? '?'} dims=${asset?.width ?? '?'}x${asset?.height ?? '?'} fileSize=${asset?.fileSize ?? '?'}`,
       );
       if (asset?.uri) {
-        // Deliberate gallery selection: skip the on-device dark check (calibrated for
-        // live camera frames — picked content:// URIs make the manipulator return a
-        // near-blank thumb, misfiring as "too dark"). Server QA validates in Stage 2.
-        await acceptAndAdvance(asset.uri, asset.width, asset.height, { skipFrameCheck: true });
+        // Deliberate gallery selection skips on-device heuristics completely.
+        await acceptAndAdvance(asset.uri, asset.width, asset.height, {
+          source: 'gallery',
+          skipFrameCheck: true,
+        });
       }
     } catch (err) {
       console.error('[staged:s1] pick: FAILED', err);
@@ -230,16 +288,58 @@ export function BodyCaptureStage({
         </Text>
       </View>
 
-      {/* Bottom Studio Plaster sheet — one Safety Lime primary CTA + library link */}
+      {/* Bottom Studio Plaster sheet — one Safety Lime primary CTA + library link + escape hatch */}
       <View style={styles.bottomHud}>
-        {tip && (
-          <View style={styles.tipBanner}>
+        {existingPhotoUrl && (
+          <View testID="body-capture-existing-card" style={styles.existingCard}>
             <Image
-              source={{ uri: ICON_ALERT_DANGER }}
-              style={styles.tipIcon}
-              contentFit="contain"
+              source={{ uri: existingPhotoUrl }}
+              style={styles.existingThumb}
+              contentFit="cover"
             />
-            <Text style={styles.tipText}>{tip}</Text>
+            <View style={styles.existingBody}>
+              <Text style={styles.existingTitle}>Body photo already on file</Text>
+              <Text style={styles.existingSub}>Continue without taking a new photo</Text>
+            </View>
+            <TouchableOpacity
+              testID="body-capture-keep-existing"
+              style={styles.existingBtn}
+              onPress={handleKeepExisting}
+              disabled={busy}
+              accessibilityRole="button"
+              accessibilityLabel="Keep existing photo"
+            >
+              <Text style={styles.existingBtnText}>Keep existing photo</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {tip && (
+          <View
+            testID="body-capture-tip-banner"
+            style={[styles.tipBanner, pendingSoftCapture && styles.advisoryBanner]}
+          >
+            <View style={styles.tipBannerRow}>
+              <Image
+                source={{ uri: ICON_ALERT_DANGER }}
+                style={styles.tipIcon}
+                contentFit="contain"
+              />
+              <Text style={[styles.tipText, pendingSoftCapture && styles.advisoryText]}>
+                {tip}
+              </Text>
+            </View>
+            {pendingSoftCapture && (
+              <TouchableOpacity
+                testID="body-capture-use-anyway"
+                style={styles.useAnywayBtn}
+                onPress={handleUsePhotoAnyway}
+                accessibilityRole="button"
+                accessibilityLabel="Use photo anyway"
+              >
+                <Text style={styles.useAnywayBtnText}>Use photo anyway</Text>
+              </TouchableOpacity>
+            )}
           </View>
         )}
 
@@ -384,17 +484,68 @@ const styles = StyleSheet.create({
     gap: 12,
     alignItems: 'center',
   },
-  tipBanner: {
+  existingCard: {
     width: '100%',
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: 10,
+    backgroundColor: STUDIO.surface,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    borderRadius: RADIUS.md,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  existingThumb: {
+    width: 36,
+    height: 44,
+    borderRadius: RADIUS.xs,
+    backgroundColor: STUDIO.surfaceSubtle,
+  },
+  existingBody: {
+    flex: 1,
+    gap: 2,
+  },
+  existingTitle: {
+    color: STUDIO.ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  existingSub: {
+    color: STUDIO.inkSecondary,
+    fontSize: 11.5,
+  },
+  existingBtn: {
+    backgroundColor: STUDIO.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: STUDIO.borderStrong,
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  existingBtnText: {
+    color: STUDIO.ink,
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  tipBanner: {
+    width: '100%',
     backgroundColor: STUDIO.dangerBg,
     borderWidth: 1,
     borderColor: STUDIO.dangerBorder,
     borderRadius: RADIUS.md,
     paddingVertical: 12,
     paddingHorizontal: 14,
+    gap: 10,
+  },
+  advisoryBanner: {
+    backgroundColor: STUDIO.warnBg,
+    borderColor: STUDIO.warn,
+  },
+  tipBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
   },
   tipIcon: {
     width: 17,
@@ -407,6 +558,23 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     lineHeight: 19,
     fontWeight: '500',
+  },
+  advisoryText: {
+    color: STUDIO.ink,
+  },
+  useAnywayBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: STUDIO.surface,
+    borderWidth: 1,
+    borderColor: STUDIO.borderStrong,
+    borderRadius: RADIUS.pill,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  useAnywayBtnText: {
+    color: STUDIO.ink,
+    fontSize: 13,
+    fontWeight: '700',
   },
   primaryCta: {
     width: '100%',

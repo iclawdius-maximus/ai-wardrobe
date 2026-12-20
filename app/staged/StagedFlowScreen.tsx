@@ -143,6 +143,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
             isActive
             onApproved={returnToCloset}
             onCancelToCapture={() => setStageIndex(0)}
+            onKeepExistingPhoto={returnToCloset}
           />
         );
       }
@@ -151,6 +152,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
           isActive
           onCaptureReady={() => setStageIndex(1)}
           onBack={returnToCloset}
+          onKeepExistingPhoto={returnToCloset}
         />
       );
     }
@@ -208,6 +210,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
             isActive={stageIndex === 0}
             onCaptureReady={() => goToStage(1)}
             onBack={canGoBackFromOnboarding ? () => navigation?.goBack?.() : undefined}
+            onKeepExistingPhoto={() => goToStage(2)}
           />
         </View>
 
@@ -216,6 +219,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
             isActive={stageIndex === 1}
             onApproved={() => goToStage(2)}
             onCancelToCapture={() => goToStage(0)}
+            onKeepExistingPhoto={() => goToStage(2)}
           />
         </View>
 

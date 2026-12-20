@@ -93,6 +93,12 @@ export interface ProcessingStageProps {
   retryTestID?: string;
   /** When true and onRetry is supplied, promotes "Try again" to the primary CTA. */
   preferRetry?: boolean;
+  /** Optional escape hatch CTA shown in error state (e.g. "Keep existing photo"). */
+  escapeActionLabel?: string;
+  /** Handler for optional error-state escape hatch CTA. */
+  onEscapeAction?: () => void;
+  /** TestID for optional error-state escape hatch CTA. */
+  escapeActionTestID?: string;
 }
 
 function formatElapsed(sec: number): string {
@@ -147,6 +153,9 @@ export function ProcessingStage({
   retryLabel = 'Try again',
   retryTestID = 'processing-retry-btn',
   preferRetry = false,
+  escapeActionLabel,
+  onEscapeAction,
+  escapeActionTestID = 'processing-escape-btn',
 }: ProcessingStageProps) {
   const pulse = useRef(new Animated.Value(0.45)).current;
   const [tickIndex, setTickIndex] = useState(0);
@@ -392,6 +401,17 @@ export function ProcessingStage({
                 />
                 <Text style={styles.primaryBtnText}>{retryLabel}</Text>
               </TouchableOpacity>
+              {escapeActionLabel && onEscapeAction ? (
+                <TouchableOpacity
+                  testID={escapeActionTestID}
+                  style={styles.secondaryRetryBtn}
+                  onPress={onEscapeAction}
+                  accessibilityRole="button"
+                  accessibilityLabel={escapeActionLabel}
+                >
+                  <Text style={styles.secondaryRetryBtnText}>{escapeActionLabel}</Text>
+                </TouchableOpacity>
+              ) : null}
               {onRetake && onRetake !== onRetry ? (
                 <TouchableOpacity
                   style={styles.tertiaryLink}
@@ -437,6 +457,17 @@ export function ProcessingStage({
                   <Text style={onRetake ? styles.secondaryRetryBtnText : styles.primaryBtnText}>
                     {retryLabel}
                   </Text>
+                </TouchableOpacity>
+              ) : null}
+              {escapeActionLabel && onEscapeAction ? (
+                <TouchableOpacity
+                  testID={escapeActionTestID}
+                  style={styles.secondaryRetryBtn}
+                  onPress={onEscapeAction}
+                  accessibilityRole="button"
+                  accessibilityLabel={escapeActionLabel}
+                >
+                  <Text style={styles.secondaryRetryBtnText}>{escapeActionLabel}</Text>
                 </TouchableOpacity>
               ) : null}
               <TouchableOpacity
