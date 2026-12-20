@@ -1589,6 +1589,7 @@ class Approach2Worker:
             out_qa = res.inter_pass_qa
             engine_used = res.engine_used
             extra = {
+                "seed": seed,
                 "stages_run": res.stages_run,
                 "latency_sec": res.latency_sec,
                 "prompt_used": res.prompt_used,
@@ -1609,6 +1610,7 @@ class Approach2Worker:
             out_qa = res.inter_pass_qa
             engine_used = res.engine_used
             extra = {
+                "seed": seed,
                 "stages_run": res.stages_run,
                 "latency_sec": res.latency_sec,
                 "prompt_used": res.prompt_used,
@@ -1749,6 +1751,7 @@ class Approach2Worker:
             out_qa = dag_res.inter_pass_qa
             engine_used = dag_res.engine_used
             extra = {
+                "seed": seed,
                 "backend": dag_res.backend,
                 "compiled_plan": dag_res.compiled_plan,
                 "retried": dag_res.retried,
@@ -1759,6 +1762,11 @@ class Approach2Worker:
                 "prefix_cache_key": dag_res.prefix_cache_key,
                 "layer_assets_written": dag_res.layer_assets_written,
                 "layer_assets": dag_res.layer_assets,
+                **(
+                    {"pass_backends": dict(dag_res.pass_backends)}
+                    if dag_res.pass_backends
+                    else {}
+                ),
                 **(
                     {"accessories_post_pass": dag_res.accessories_post_pass}
                     if dag_res.accessories_post_pass is not None

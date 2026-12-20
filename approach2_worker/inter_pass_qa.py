@@ -31,8 +31,11 @@ from .config import (
     IP2_MIN_PROTECTED_PSNR_DB,
     IP3_MAX_METRIC_BOUNDARY_ERR_PCT,
     IP3_MAX_SEAM_HALO_SCORE,
+    SHOES_QA_BOTTOM_BAND_FRACTION,
+    SHOES_QA_FLOOR_TOLERANCE_FRACTION,
 )
 from .metric_fit_guide import GarmentMetricBoundsPx
+from .perception import SEGFORMER_LEFT_SHOE, SEGFORMER_RIGHT_SHOE
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,31 @@ class IP3Result:
 IP4_MAX_VERTICAL_DRIFT_PCT: float = 4.0
 INNER_LAYER_MAX_CHANGED_RATIO: float = 0.60
 INNER_LAYER_PIXEL_DELTA_THRESHOLD: float = 22.0
+
+# Structured footwear QA outcome codes (docs/SHOE-LAYER-SPEC.md P2)
+QA_SHOES_MISSING: str = "QA_SHOES_MISSING"
+QA_SHOES_FLOOR_MISMATCH: str = "QA_SHOES_FLOOR_MISMATCH"
+SHOES_QA_CLASSES: Tuple[int, int] = (SEGFORMER_LEFT_SHOE, SEGFORMER_RIGHT_SHOE)
+
+
+@dataclass(frozen=True)
+class ShoesQAResult:
+    """Post-pass footwear detection & floor-contact QA gate (docs/SHOE-LAYER-SPEC.md P2).
+
+    Emits structured error codes (`QA_SHOES_MISSING`, `QA_SHOES_FLOOR_MISMATCH`) —
+    never free-form user coaching copy.
+    """
+
+    shoe_classes_detected: Tuple[int, ...]
+    shoe_pixel_count: int
+    shoe_bottom_y: Optional[float]
+    person_lowest_y: Optional[float]
+    floor_delta_px: Optional[float]
+    floor_tolerance_px: float
+    bottom_band_start_y: int
+    passed: bool
+    error_code: Optional[str] = None
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -197,6 +225,7 @@ class InterPassQAReport:
     ip4: Optional[IP4Result] = None
     ip5: Optional[IP5Result] = None
     ip1_arcface_raw: Optional[float] = None
+    shoes_qa: Optional[ShoesQAResult] = None
 
     def to_metrics_dict(
         self,
@@ -265,6 +294,33 @@ class InterPassQAReport:
                     "ip5_pant_hem_err_px": round(self.ip5.pant_hem_err_px, 1),
                     "ip5_pant_hem_ok": self.ip5.pant_hem_ok,
                     "ip5_reason": self.ip5.reason,
+                }
+            )
+        if self.shoes_qa is not None:
+            out.update(
+                {
+                    "shoes_qa_passed": self.shoes_qa.passed,
+                    "shoes_qa_error_code": self.shoes_qa.error_code,
+                    "shoes_qa_shoe_classes": list(self.shoes_qa.shoe_classes_detected),
+                    "shoes_qa_shoe_pixel_count": self.shoes_qa.shoe_pixel_count,
+                    "shoes_qa_shoe_bottom_y": (
+                        round(self.shoes_qa.shoe_bottom_y, 1)
+                        if self.shoes_qa.shoe_bottom_y is not None
+                        else None
+                    ),
+                    "shoes_qa_person_lowest_y": (
+                        round(self.shoes_qa.person_lowest_y, 1)
+                        if self.shoes_qa.person_lowest_y is not None
+                        else None
+                    ),
+                    "shoes_qa_floor_delta_px": (
+                        round(self.shoes_qa.floor_delta_px, 1)
+                        if self.shoes_qa.floor_delta_px is not None
+                        else None
+                    ),
+                    "shoes_qa_floor_tolerance_px": round(
+                        self.shoes_qa.floor_tolerance_px, 1
+                    ),
                 }
             )
         return out
@@ -720,6 +776,143 @@ def evaluate_ip5_garment_fit(
     )
 
 
+def _extract_person_lowest_silhouette_row(
+    perc: Any,
+    expected_h: int,
+) -> Optional[float]:
+    """Return the lowest silhouette row index from a PerceptionBundle's person segmentation."""
+    if perc is None:
+        return None
+    fg = getattr(perc, "foreground_matte", None)
+    if fg is not None and getattr(fg, "ndim", 0) >= 2 and fg.shape[0] == expected_h:
+        fg_ys = np.where(fg > 0.5)[0]
+        if len(fg_ys) > 0:
+            return float(int(fg_ys.max()))
+    parsing = getattr(perc, "parsing_map", None)
+    if parsing is not None and getattr(parsing, "ndim", 0) >= 2 and parsing.shape[0] == expected_h:
+        p_ys = np.where(parsing > 0)[0]
+        if len(p_ys) > 0:
+            return float(int(p_ys.max()))
+    return None
+
+
+def evaluate_shoes_qa(
+    cand_perc: Any,
+    ref_perc: Optional[Any] = None,
+    *,
+    img_h: Optional[int] = None,
+    bottom_band_fraction: float = SHOES_QA_BOTTOM_BAND_FRACTION,
+    floor_tolerance_fraction: float = SHOES_QA_FLOOR_TOLERANCE_FRACTION,
+) -> ShoesQAResult:
+    """Verify post-pass footwear presence and floor-plane contact (docs/SHOE-LAYER-SPEC.md P2).
+
+    Checks:
+      1. At least one SegFormer-Clothes shoe class (`SEGFORMER_LEFT_SHOE` or
+         `SEGFORMER_RIGHT_SHOE`) is detected in the bottom `bottom_band_fraction`
+         (default 20%) of the frame. Fails with `QA_SHOES_MISSING` otherwise.
+      2. The shoe mask bottom edge falls within `floor_tolerance_fraction * frame_h`
+         (default 2% of frame height) of the person segmentation's lowest silhouette
+         row (reusing `ref_perc` foreground/parsing silhouette, falling back to
+         `cand_perc`). Fails with `QA_SHOES_FLOOR_MISMATCH` otherwise.
+    """
+    parsing = getattr(cand_perc, "parsing_map", None) if cand_perc is not None else None
+    if parsing is None or getattr(parsing, "ndim", 0) < 2 or parsing.shape[0] == 0:
+        h_fallback = max(1, int(img_h or 1))
+        band_start = max(0, min(h_fallback - 1, int(math.floor(h_fallback * (1.0 - bottom_band_fraction)))))
+        tol_px = float(h_fallback) * float(floor_tolerance_fraction)
+        person_y = _extract_person_lowest_silhouette_row(ref_perc, h_fallback)
+        return ShoesQAResult(
+            shoe_classes_detected=(),
+            shoe_pixel_count=0,
+            shoe_bottom_y=None,
+            person_lowest_y=person_y,
+            floor_delta_px=None,
+            floor_tolerance_px=tol_px,
+            bottom_band_start_y=band_start,
+            passed=False,
+            error_code=QA_SHOES_MISSING,
+            reason=QA_SHOES_MISSING,
+        )
+
+    h = int(parsing.shape[0])
+    band_start = max(0, min(h - 1, int(math.floor(h * (1.0 - float(bottom_band_fraction))))))
+    tol_px = float(h) * float(floor_tolerance_fraction)
+
+    bottom_slice = parsing[band_start:, :]
+    left_mask = bottom_slice == SEGFORMER_LEFT_SHOE
+    right_mask = bottom_slice == SEGFORMER_RIGHT_SHOE
+    detected: List[int] = []
+    if bool(np.any(left_mask)):
+        detected.append(SEGFORMER_LEFT_SHOE)
+    if bool(np.any(right_mask)):
+        detected.append(SEGFORMER_RIGHT_SHOE)
+
+    shoe_bottom_mask = left_mask | right_mask
+    shoe_px = int(np.sum(shoe_bottom_mask))
+
+    person_lowest_y = _extract_person_lowest_silhouette_row(ref_perc, h)
+    if person_lowest_y is None:
+        person_lowest_y = _extract_person_lowest_silhouette_row(cand_perc, h)
+
+    if not detected or shoe_px == 0:
+        return ShoesQAResult(
+            shoe_classes_detected=tuple(detected),
+            shoe_pixel_count=0,
+            shoe_bottom_y=None,
+            person_lowest_y=person_lowest_y,
+            floor_delta_px=None,
+            floor_tolerance_px=tol_px,
+            bottom_band_start_y=band_start,
+            passed=False,
+            error_code=QA_SHOES_MISSING,
+            reason=QA_SHOES_MISSING,
+        )
+
+    shoe_ys_rel = np.where(shoe_bottom_mask)[0]
+    shoe_bottom_y = float(band_start + int(shoe_ys_rel.max()))
+    if person_lowest_y is None:
+        return ShoesQAResult(
+            shoe_classes_detected=tuple(detected),
+            shoe_pixel_count=shoe_px,
+            shoe_bottom_y=shoe_bottom_y,
+            person_lowest_y=None,
+            floor_delta_px=None,
+            floor_tolerance_px=tol_px,
+            bottom_band_start_y=band_start,
+            passed=False,
+            error_code=QA_SHOES_FLOOR_MISMATCH,
+            reason=QA_SHOES_FLOOR_MISMATCH,
+        )
+
+    floor_delta_px = abs(shoe_bottom_y - person_lowest_y)
+    if floor_delta_px > tol_px:
+        return ShoesQAResult(
+            shoe_classes_detected=tuple(detected),
+            shoe_pixel_count=shoe_px,
+            shoe_bottom_y=shoe_bottom_y,
+            person_lowest_y=person_lowest_y,
+            floor_delta_px=floor_delta_px,
+            floor_tolerance_px=tol_px,
+            bottom_band_start_y=band_start,
+            passed=False,
+            error_code=QA_SHOES_FLOOR_MISMATCH,
+            reason=QA_SHOES_FLOOR_MISMATCH,
+        )
+
+    return ShoesQAResult(
+        shoe_classes_detected=tuple(detected),
+        shoe_pixel_count=shoe_px,
+        shoe_bottom_y=shoe_bottom_y,
+        person_lowest_y=person_lowest_y,
+        floor_delta_px=floor_delta_px,
+        floor_tolerance_px=tol_px,
+        bottom_band_start_y=band_start,
+        passed=True,
+        error_code=None,
+        reason="",
+    )
+
+
 def evaluate_inter_pass_gates(
     *,
     ip1: IP1Result,
@@ -728,9 +921,10 @@ def evaluate_inter_pass_gates(
     ip4: Optional[IP4Result] = None,
     ip5: Optional[IP5Result] = None,
     ip1_arcface_raw: Optional[float] = None,
+    shoes_qa: Optional[ShoesQAResult] = None,
     attempt: int = 1,
 ) -> InterPassQAReport:
-    """Aggregate IP-1/IP-2/IP-3/IP-4/IP-5 and decide advance vs. single retry vs. Track-1 escalation."""
+    """Aggregate IP-1/IP-2/IP-3/IP-4/IP-5/ShoesQA and decide advance vs. single retry vs. Track-1 escalation."""
     warnings: List[str] = []
     if not ip1.passed:
         warnings.append(f"IP-1 failed: {ip1.reason}")
@@ -742,6 +936,8 @@ def evaluate_inter_pass_gates(
         warnings.append(f"IP-4 failed: {ip4.reason}")
     if ip5 is not None and not ip5.passed:
         warnings.append(f"IP-5 failed: {ip5.reason}")
+    if shoes_qa is not None and not shoes_qa.passed:
+        warnings.append(shoes_qa.error_code or QA_SHOES_MISSING)
 
     passed = (
         ip1.passed
@@ -749,6 +945,7 @@ def evaluate_inter_pass_gates(
         and ip3.passed
         and (ip4.passed if ip4 is not None else True)
         and (ip5.passed if ip5 is not None else True)
+        and (shoes_qa.passed if shoes_qa is not None else True)
     )
     if passed:
         action = "advance"
@@ -764,6 +961,7 @@ def evaluate_inter_pass_gates(
         ip4=ip4,
         ip5=ip5,
         ip1_arcface_raw=ip1_arcface_raw,
+        shoes_qa=shoes_qa,
         passed=passed,
         warnings=warnings,
         recommended_action=action,

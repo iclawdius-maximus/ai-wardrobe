@@ -16,6 +16,7 @@ Compiles an OutfitSpec (1–4 garments + styling flags) into:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional
 
@@ -59,6 +60,120 @@ DEFAULT_SLOT_Z: Dict[str, int] = {
     "outerwear": 30,
 }
 
+# Shared ankle-break phrasing reused across metric_fit_guide.py and Track-1 shoes clauses
+# (docs/SHOE-LAYER-SPEC.md P2).
+ANKLE_BREAK_PHRASE: str = "single-break hem on shoes at ankle with no stacking"
+
+# Small data-driven footwear subtype -> Track-1 prompt clause fragments (docs/SHOE-LAYER-SPEC.md P2).
+SHOE_SUBTYPE_PROMPT_HINTS: Dict[str, str] = {
+    "heels": "heels: elevate heel, toe contacts floor, preserve arch pitch",
+    "boots": "boots: wrap shaft smoothly around ankle and lower calf with natural cuff-to-leg transition",
+    "sneakers": "sneakers: flat athletic outsole flush on floor plane, preserve collar height around ankle",
+    "sandals": "sandals: flat sole flush on floor plane, keep exposed foot skin and straps natural",
+    "flats": "flats: low-profile sole flush on floor plane, clean vamp line below ankle",
+}
+
+_SHOE_SUBTYPE_ALIASES: Dict[str, str] = {
+    "heel": "heels",
+    "heels": "heels",
+    "high heel": "heels",
+    "high heels": "heels",
+    "stiletto": "heels",
+    "stilettos": "heels",
+    "pump": "heels",
+    "pumps": "heels",
+    "wedge": "heels",
+    "wedges": "heels",
+    "boot": "boots",
+    "boots": "boots",
+    "bootie": "boots",
+    "booties": "boots",
+    "ankle boot": "boots",
+    "ankle boots": "boots",
+    "chelsea boot": "boots",
+    "chelsea boots": "boots",
+    "knee high boot": "boots",
+    "knee high boots": "boots",
+    "sneaker": "sneakers",
+    "sneakers": "sneakers",
+    "trainer": "sneakers",
+    "trainers": "sneakers",
+    "running shoe": "sneakers",
+    "running shoes": "sneakers",
+    "sandal": "sandals",
+    "sandals": "sandals",
+    "slide": "sandals",
+    "slides": "sandals",
+    "flip flop": "sandals",
+    "flip flops": "sandals",
+    "espadrille": "sandals",
+    "espadrilles": "sandals",
+    "flat": "flats",
+    "flats": "flats",
+    "ballet flat": "flats",
+    "ballet flats": "flats",
+    "loafer": "flats",
+    "loafers": "flats",
+    "moccasin": "flats",
+    "moccasins": "flats",
+    "oxford": "flats",
+    "oxfords": "flats",
+    "derby": "flats",
+}
+
+
+def format_ankle_break_phrase(ankle_pct: Optional[int] = None) -> str:
+    """Format canonical ankle-break hem phrasing shared with metric_fit_guide.py."""
+    if ankle_pct is not None:
+        return f"single-break hem on shoes at ankle (~{int(ankle_pct)}%) with no stacking"
+    return ANKLE_BREAK_PHRASE
+
+
+def resolve_shoe_subtype(category: Any) -> Optional[str]:
+    """Map free-text footwear category to a canonical subtype key in SHOE_SUBTYPE_PROMPT_HINTS."""
+    raw = str(category or "").strip().lower()
+    if not raw:
+        return None
+    normalized = re.sub(r"[-_/]+", " ", raw)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    if normalized in SHOE_SUBTYPE_PROMPT_HINTS:
+        return normalized
+    if normalized in _SHOE_SUBTYPE_ALIASES:
+        return _SHOE_SUBTYPE_ALIASES[normalized]
+    # Substring fallback on canonical subtype keys / aliases (longest match first)
+    for token in sorted(_SHOE_SUBTYPE_ALIASES.keys(), key=len, reverse=True):
+        if re.search(rf"\b{re.escape(token)}\b", normalized):
+            return _SHOE_SUBTYPE_ALIASES[token]
+    return None
+
+
+def build_shoes_prompt_clause(
+    category: str = "",
+    size: str = "",
+    *,
+    ankle_pct: Optional[int] = None,
+) -> str:
+    """Build the dedicated Track-1 shoes prompt clause with optional subtype hints (docs/SHOE-LAYER-SPEC.md P2)."""
+    ankle_break = format_ankle_break_phrase(ankle_pct)
+    base_clause = (
+        "place the footwear on the model's feet, anchored to the floor plane at the "
+        "ankle-to-ground contact line, preserve the model's existing feet pose and leg "
+        f"garment hems, {ankle_break}, no floating or merged shoes"
+    )
+    subtype = resolve_shoe_subtype(category)
+    if not subtype:
+        return base_clause
+    hint = SHOE_SUBTYPE_PROMPT_HINTS[subtype]
+    size_clean = str(size or "").strip()
+    if (
+        subtype == "boots"
+        and size_clean
+        and bool(re.search(r"[a-zA-Z]", size_clean))
+        and size_clean.lower() not in ("os", "xs", "s", "m", "l", "xl", "xxl")
+    ):
+        hint = f"{hint}; shaft height and fit described by size label '{size_clean}'"
+    return f"{base_clause}; {hint}"
+
 
 @dataclass(frozen=True)
 class LayerInput:
@@ -94,6 +209,7 @@ class CompiledPass:
     tuck_transition_band_px: int = 0
     requires_inter_pass_qa: bool = True
     layer: Optional[LayerInput] = None
+    prompt_clause: str = ""
 
 
 @dataclass(frozen=True)
@@ -102,6 +218,7 @@ class Track1StagePlan:
     garment_ids: List[str]
     slots: List[GarmentSlot]
     preserve_inner_center_chest: bool = False
+    prompt_clauses: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -146,6 +263,7 @@ class CompiledOutfitPlan:
                     "central_corridor_freeze_ratio": p.central_corridor_freeze_ratio,
                     "tuck_transition_band_px": p.tuck_transition_band_px,
                     "dilation_cm": p.dilation_cm,
+                    **({"prompt_clause": p.prompt_clause} if p.prompt_clause else {}),
                 }
                 for p in self.passes
             ],
@@ -155,6 +273,7 @@ class CompiledOutfitPlan:
                     "garment_ids": list(s.garment_ids),
                     "slots": list(s.slots),
                     "preserve_inner_center_chest": s.preserve_inner_center_chest,
+                    **({"prompt_clauses": dict(s.prompt_clauses)} if s.prompt_clauses else {}),
                 }
                 for s in self.track1_stages
             ],
@@ -345,6 +464,7 @@ def compile_outfit_plan(
                         "preserve_feet_pose_floor_plane",
                     ],
                     layer=layer,
+                    prompt_clause=build_shoes_prompt_clause(layer.category, layer.size),
                 )
             )
 
@@ -537,6 +657,13 @@ def compile_outfit_plan(
                     )
                 )
 
+    def _stage_prompt_clauses(stage_layers: List[LayerInput]) -> Dict[str, str]:
+        clauses: Dict[str, str] = {}
+        for lyr in stage_layers:
+            if lyr.slot == "shoes":
+                clauses[lyr.garment_id] = build_shoes_prompt_clause(lyr.category, lyr.size)
+        return clauses
+
     # Track 1 Stage Plan (V2 §3A):
     # 1–3 garments -> 1 single joint pass; 4+ garments -> 2 joint stages
     if len(ordered) <= 3:
@@ -546,6 +673,7 @@ def compile_outfit_plan(
                 garment_ids=[l.garment_id for l in ordered],
                 slots=[l.slot for l in ordered],
                 preserve_inner_center_chest=False,
+                prompt_clauses=_stage_prompt_clauses(ordered),
             )
         ]
     else:
@@ -563,6 +691,7 @@ def compile_outfit_plan(
                     garment_ids=[l.garment_id for l in stage_a],
                     slots=[l.slot for l in stage_a],
                     preserve_inner_center_chest=False,
+                    prompt_clauses=_stage_prompt_clauses(stage_a),
                 )
             )
         if stage_b:
@@ -572,6 +701,7 @@ def compile_outfit_plan(
                     garment_ids=[l.garment_id for l in stage_b],
                     slots=[l.slot for l in stage_b],
                     preserve_inner_center_chest=(styling.outerwear_closure == "open"),
+                    prompt_clauses=_stage_prompt_clauses(stage_b),
                 )
             )
 

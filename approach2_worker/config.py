@@ -73,6 +73,10 @@ IP2_MAX_PROTECTED_L1: float = 0.015
 IP3_MAX_METRIC_BOUNDARY_ERR_PCT: float = 4.0
 IP3_MAX_SEAM_HALO_SCORE: float = 0.35
 
+# --- Shoes Layer Post-Pass QA Thresholds (docs/SHOE-LAYER-SPEC.md P2) ---
+SHOES_QA_BOTTOM_BAND_FRACTION: float = 0.20
+SHOES_QA_FLOOR_TOLERANCE_FRACTION: float = 0.02
+
 # Default working synthesis resolution on L4 (V2 §6 A2-5)
 DEFAULT_RENDER_WIDTH: int = 768
 DEFAULT_RENDER_HEIGHT: int = 1024

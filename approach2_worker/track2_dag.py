@@ -40,6 +40,8 @@ from .inter_pass_qa import (
     IP5Result,
     InnerLayerPreservationResult,
     InterPassQAReport,
+    QA_SHOES_MISSING,
+    ShoesQAResult,
     cosine_similarity,
     evaluate_inner_layer_preservation,
     evaluate_inter_pass_gates,
@@ -48,6 +50,7 @@ from .inter_pass_qa import (
     evaluate_ip3_boundary_coherence,
     evaluate_ip4_vertical_proportions,
     evaluate_ip5_garment_fit,
+    evaluate_shoes_qa,
 )
 from .metric_fit_guide import (
     BodyLandmarksPx,
@@ -379,6 +382,7 @@ class Track2DAGResult:
     layer_assets_written: List[Dict[str, Any]] = field(default_factory=list)
     layer_assets: List[Dict[str, Any]] = field(default_factory=list)
     accessories_post_pass: Optional[Dict[str, Any]] = None
+    pass_backends: Dict[str, str] = field(default_factory=dict)
 
 
 def _has_nonempty_file(path: str) -> bool:
@@ -960,6 +964,7 @@ class SinglePassVTONAdapter:
             seed=seed,
             width=w,
             height=h,
+            allow_shoes_retry=False,
         )
         out_rgb = res.render_rgb
         if out_rgb.shape[:2] != (h, w):
@@ -1941,6 +1946,10 @@ class Track2OcclusionDAG:
                         f"({cp.garment_id}): {store_exc}"
                     )
 
+        pass_backends: Dict[str, str] = {}
+        last_shoes_qa: Optional[ShoesQAResult] = None
+        shoes_fallback_meta: Optional[Dict[str, Any]] = None
+
         for pass_pos in range(start_pass_pos, len(executable_passes)):
             cpass = executable_passes[pass_pos]
             g_cutout_rgb = garment_images_by_id[cpass.garment_id]
@@ -1992,9 +2001,13 @@ class Track2OcclusionDAG:
             pass_ok = False
             pass_retried = False
             force_stronger_clamp = False
-            best_attempt: Optional[tuple] = None  # (score, locked_rgb, cand_rgb, qa, slot_mask, layer_mask)
+            best_attempt: Optional[tuple] = None  # (score, locked_rgb, cand_rgb, qa, slot_mask, layer_mask, backend_used, shoes_qa)
             chosen_slot_mask: Optional[np.ndarray] = None
             chosen_layer_mask: Optional[np.ndarray] = None
+            chosen_backend_used: str = self.backend
+            last_attempt_shoes_qa: Optional[ShoesQAResult] = None
+            last_attempt_backend: str = self.backend
+            last_attempt_pass_mask: Optional[GeneratedPassMask] = None
 
             for attempt in (1, 2):
                 feather = cpass.feather_px if attempt == 1 else max(4, cpass.feather_px + 4)
@@ -2249,6 +2262,20 @@ class Track2OcclusionDAG:
                     f"passed={ip5.passed}"
                 )
 
+                shoes_qa: Optional[ShoesQAResult] = None
+                if cpass.slot == "shoes" and not self.synthetic_mode:
+                    shoes_qa = evaluate_shoes_qa(lck_perc, ref_perc, img_h=height)
+                    print(
+                        f"[track2] SHOES QA (pass {cpass.pass_index} attempt {attempt} backend={pass_backend_used}): "
+                        f"passed={shoes_qa.passed} error_code={shoes_qa.error_code} "
+                        f"classes={shoes_qa.shoe_classes_detected} px={shoes_qa.shoe_pixel_count} "
+                        f"shoe_bottom_y={shoes_qa.shoe_bottom_y} person_lowest_y={shoes_qa.person_lowest_y} "
+                        f"delta_px={shoes_qa.floor_delta_px} tol_px={shoes_qa.floor_tolerance_px:.1f}"
+                    )
+                last_attempt_shoes_qa = shoes_qa
+                last_attempt_backend = pass_backend_used
+                last_attempt_pass_mask = pass_mask
+
                 qa = evaluate_inter_pass_gates(
                     ip1=ip1,
                     ip2=ip2,
@@ -2256,13 +2283,19 @@ class Track2OcclusionDAG:
                     ip4=ip4,
                     ip5=ip5,
                     ip1_arcface_raw=raw_arc,
+                    shoes_qa=shoes_qa,
                     attempt=attempt,
                 )
                 inner_ok = (inner_qa is None) or inner_qa.passed
                 if not inner_ok and inner_qa is not None and inner_qa.reason:
                     qa.warnings.append(inner_qa.reason)
+                shoes_ok = (shoes_qa is None) or shoes_qa.passed
 
-                sc = _score_attempt(ip1, ip4, ip5) + (0.0 if inner_ok else 150.0)
+                sc = (
+                    _score_attempt(ip1, ip4, ip5)
+                    + (0.0 if inner_ok else 150.0)
+                    + (0.0 if shoes_ok else 200.0)
+                )
                 if best_attempt is None or sc <= best_attempt[0]:
                     best_attempt = (
                         sc,
@@ -2271,6 +2304,8 @@ class Track2OcclusionDAG:
                         qa,
                         applied_slot_mask,
                         candidate_layer_mask,
+                        pass_backend_used,
+                        shoes_qa,
                     )
 
                 telem = {
@@ -2300,10 +2335,17 @@ class Track2OcclusionDAG:
                 if progress_cb is not None:
                     progress_cb(f"pass_{cpass.pass_index}_of_{total_passes}", telem["qa"])
 
-                if inner_ok and (qa.recommended_action == "advance" or (ip4.passed and ip5.passed)):
+                if (
+                    inner_ok
+                    and shoes_ok
+                    and (qa.recommended_action == "advance" or (ip4.passed and ip5.passed))
+                ):
                     current_rgb = locked.composited
                     chosen_slot_mask = applied_slot_mask
                     chosen_layer_mask = candidate_layer_mask
+                    chosen_backend_used = pass_backend_used
+                    if shoes_qa is not None:
+                        last_shoes_qa = shoes_qa
                     debug_frames["debug_track2_raw.png"] = cand_rgb
                     last_qa = qa
                     pass_ok = True
@@ -2311,6 +2353,11 @@ class Track2OcclusionDAG:
                 if attempt == 1:
                     if not inner_ok:
                         force_stronger_clamp = True
+                    if not shoes_ok and shoes_qa is not None:
+                        print(
+                            f"[track2] SHOES QA RETRY (pass {cpass.pass_index} attempt 1 -> 2): "
+                            f"error_code={shoes_qa.error_code} seed={pass_seed}->{pass_seed + 1}"
+                        )
                     any_retried = True
                     pass_retried = True
                     debug_frames["debug_attempt1_raw.png"] = cand_rgb
@@ -2318,12 +2365,188 @@ class Track2OcclusionDAG:
                     continue
                 break
 
+            # P2 Shoes QA fallback (docs/SHOE-LAYER-SPEC.md §4):
+            # If the shoes pass failed Shoes QA even after the seed+1 retry on a non-Qwen
+            # backend (e.g. fashn15), fall back to the Track-1 Qwen single-pass path and
+            # record which backend produced the final result.
+            if (
+                not pass_ok
+                and cpass.slot == "shoes"
+                and not self.synthetic_mode
+                and last_attempt_shoes_qa is not None
+                and not last_attempt_shoes_qa.passed
+                and last_attempt_backend != "track1_qwen"
+            ):
+                fb_reason = last_attempt_shoes_qa.error_code or QA_SHOES_MISSING
+                fallback_seed = compute_garment_pass_seed(seed, cpass.garment_id, attempt=3)
+                print(
+                    f"[track2] SHOES QA FALLBACK (pass {cpass.pass_index}): "
+                    f"backend={last_attempt_backend} failed after retry ({fb_reason}); "
+                    f"falling back to track1_qwen (seed={fallback_seed})"
+                )
+                fb_pass_mask = last_attempt_pass_mask or build_mask_for_pass(
+                    cpass, landmarks, feather_override_px=cpass.feather_px
+                )
+                self.adapter._pending_pass_context = {
+                    "layer_dict": layer_dict,
+                    "size": cpass.size,
+                    "raw_styling": raw_styling,
+                    "px_per_cm": px_per_cm,
+                    "fit_deltas": effective_fit_deltas,
+                }
+                try:
+                    fb_cand_rgb = self.adapter._infer_via_track1_qwen(
+                        current_rgb, g_rgb, cpass.slot, seed=fallback_seed
+                    )
+                finally:
+                    self.adapter._pending_pass_context = None
+
+                fb_backend_used = getattr(self.adapter, "last_pass_backend", "track1_qwen")
+                fb_cand_perc = self.perception.analyze_person(fb_cand_rgb)
+                fb_shoe_slot_m = _extract_slot_garment_mask(
+                    fb_cand_perc,
+                    "shoes",
+                    np.ones_like(fb_cand_perc.garment_mask, dtype=np.float32),
+                    fallback_edit_mask=fb_pass_mask.edit_mask,
+                )
+                fb_garm_for_clamp = np.maximum(fb_cand_perc.garment_mask, fb_shoe_slot_m)
+                fb_clamped_garm, _ = _clamp_garment_mask_to_avatar(
+                    fb_garm_for_clamp, ref_perc.foreground_matte, radius_px=45
+                )
+                fb_locked = apply_pixel_lock(
+                    original_rgb=avatar_resized,
+                    rendered_rgb=fb_cand_rgb,
+                    original_identity_mask=ref_perc.identity_lock_mask,
+                    rendered_garment_mask=fb_clamped_garm,
+                    feather_px=8,
+                    neck_band_mask=ref_perc.neck_mask,
+                )
+                fb_lck_perc = self.perception.analyze_person(fb_locked.composited)
+                fb_lck_shoe_m = _extract_slot_garment_mask(
+                    fb_lck_perc,
+                    "shoes",
+                    np.ones_like(fb_lck_perc.garment_mask, dtype=np.float32),
+                    fallback_edit_mask=fb_pass_mask.edit_mask,
+                )
+                fb_lck_garm_clamped, _ = _clamp_garment_mask_to_avatar(
+                    np.maximum(fb_lck_perc.garment_mask, fb_lck_shoe_m),
+                    ref_perc.foreground_matte,
+                    radius_px=45,
+                )
+                fb_slot_mask = _extract_slot_garment_mask(
+                    fb_lck_perc,
+                    cpass.slot,
+                    fb_lck_garm_clamped,
+                    fallback_edit_mask=fb_pass_mask.edit_mask,
+                )
+                fb_raw_arc = cosine_similarity(ref_perc.face_embedding, fb_cand_perc.face_embedding)
+                fb_ip1 = evaluate_ip1_identity_anatomy(
+                    ref_perc.face_embedding,
+                    fb_lck_perc.face_embedding,
+                    ref_perc.keypoints,
+                    fb_cand_perc.keypoints,
+                    ref_perc.body_height_px,
+                )
+                fb_ip2 = evaluate_ip2_occlusion_preservation(
+                    current_rgb,
+                    fb_locked.composited,
+                    fb_locked.lock_alpha > 0.9,
+                )
+                fb_seam = (fb_locked.lock_alpha > 0.08) & (fb_locked.lock_alpha < 0.92)
+                fb_ip3 = evaluate_ip3_boundary_coherence(
+                    fb_locked.composited,
+                    fb_lck_garm_clamped,
+                    fb_pass_mask.target_bounds,
+                    fb_seam,
+                    ref_perc.body_height_px,
+                )
+                fb_ip4 = evaluate_ip4_vertical_proportions(ref_perc, fb_lck_perc, height)
+                fb_ip5 = evaluate_ip5_garment_fit(
+                    ref_perc,
+                    fb_lck_perc,
+                    height,
+                    fit_deltas=effective_fit_deltas,
+                    clamped_garment_mask=fb_lck_garm_clamped,
+                )
+                fb_shoes_qa = evaluate_shoes_qa(fb_lck_perc, ref_perc, img_h=height)
+                print(
+                    f"[track2] SHOES QA FALLBACK RESULT (pass {cpass.pass_index} backend={fb_backend_used}): "
+                    f"passed={fb_shoes_qa.passed} error_code={fb_shoes_qa.error_code} "
+                    f"classes={fb_shoes_qa.shoe_classes_detected} px={fb_shoes_qa.shoe_pixel_count} "
+                    f"shoe_bottom_y={fb_shoes_qa.shoe_bottom_y} person_lowest_y={fb_shoes_qa.person_lowest_y} "
+                    f"delta_px={fb_shoes_qa.floor_delta_px} tol_px={fb_shoes_qa.floor_tolerance_px:.1f}"
+                )
+                fb_qa = evaluate_inter_pass_gates(
+                    ip1=fb_ip1,
+                    ip2=fb_ip2,
+                    ip3=fb_ip3,
+                    ip4=fb_ip4,
+                    ip5=fb_ip5,
+                    ip1_arcface_raw=fb_raw_arc,
+                    shoes_qa=fb_shoes_qa,
+                    attempt=2,
+                )
+                fb_sc = _score_attempt(fb_ip1, fb_ip4, fb_ip5) + (0.0 if fb_shoes_qa.passed else 200.0)
+                fb_telem = {
+                    "pass_index": cpass.pass_index,
+                    "total_passes": total_passes,
+                    "garment_id": cpass.garment_id,
+                    "slot": cpass.slot,
+                    "backend_used": fb_backend_used,
+                    "fallback_from_backend": last_attempt_backend,
+                    "fallback_reason": fb_reason,
+                    "garment_photo_type": photo_type,
+                    "garment_image_kind": g_img_kind,
+                    "mask_strategy": cpass.mask_strategy,
+                    "attempt": 3,
+                    "seed": fallback_seed,
+                    "score": round(fb_sc, 2),
+                    "qa": fb_qa.to_metrics_dict(
+                        retried=True,
+                        escalated_to_track1=True,
+                        pass_count=cpass.pass_index,
+                    ),
+                }
+                pass_telemetry.append(fb_telem)
+                if progress_cb is not None:
+                    progress_cb(f"pass_{cpass.pass_index}_of_{total_passes}", fb_telem["qa"])
+
+                current_rgb = fb_locked.composited
+                chosen_slot_mask = fb_slot_mask
+                chosen_layer_mask = fb_slot_mask
+                chosen_backend_used = fb_backend_used
+                last_shoes_qa = fb_shoes_qa
+                last_qa = fb_qa
+                shoes_fallback_meta = {
+                    "triggered": True,
+                    "from_backend": last_attempt_backend,
+                    "to_backend": fb_backend_used,
+                    "reason": fb_reason,
+                }
+                any_retried = True
+                pass_retried = True
+                pass_ok = True
+                debug_frames["debug_track2_raw.png"] = fb_cand_rgb
+
             if not pass_ok:
                 if best_attempt is not None and not allow_track1_escalation:
-                    _, best_locked, best_raw, best_qa, best_slot_mask, best_layer_mask = best_attempt
+                    (
+                        _,
+                        best_locked,
+                        best_raw,
+                        best_qa,
+                        best_slot_mask,
+                        best_layer_mask,
+                        best_backend,
+                        best_shoes_qa,
+                    ) = best_attempt
                     current_rgb = best_locked
                     chosen_slot_mask = best_slot_mask
                     chosen_layer_mask = best_layer_mask
+                    chosen_backend_used = best_backend
+                    if best_shoes_qa is not None:
+                        last_shoes_qa = best_shoes_qa
+                    pass_backends[cpass.slot] = chosen_backend_used
                     debug_frames["debug_track2_raw.png"] = best_raw
                     last_qa = best_qa
                     _record_carried_mask(cpass.slot, chosen_slot_mask, cpass.pass_index)
@@ -2360,6 +2583,7 @@ class Track2OcclusionDAG:
                 esc_qa.setdefault("warnings", []).append(
                     f"Track 2 pass {cpass.pass_index} ({cpass.slot}) failed QA after retry; escalated to track1_qwen."
                 )
+                pass_backends[cpass.slot] = "track1_qwen"
                 return Track2DAGResult(
                     render_rgb=t1.render_rgb,
                     engine_used="track1_qwen",
@@ -2376,8 +2600,10 @@ class Track2OcclusionDAG:
                     prefix_cache_key=matched_prefix_key,
                     layer_assets_written=layer_assets_written,
                     layer_assets=layer_assets,
+                    pass_backends=dict(pass_backends),
                 )
 
+            pass_backends[cpass.slot] = chosen_backend_used
             _record_carried_mask(cpass.slot, chosen_slot_mask, cpass.pass_index)
             _store_completed_pass_prefix(
                 pass_pos,
@@ -2431,7 +2657,7 @@ class Track2OcclusionDAG:
         if last_qa is not None:
             final_qa = last_qa.to_metrics_dict(
                 retried=any_retried,
-                escalated_to_track1=False,
+                escalated_to_track1=bool(shoes_fallback_meta is not None),
                 pass_count=total_passes,
             )
         elif cached_prefix_qa is not None:
@@ -2444,6 +2670,37 @@ class Track2OcclusionDAG:
             }
         else:
             final_qa = {"passed": True, "pass_count": 0}
+        if pass_backends:
+            final_qa["pass_backends"] = dict(pass_backends)
+            if "shoes" in pass_backends:
+                final_qa["shoes_backend_used"] = pass_backends["shoes"]
+        if shoes_fallback_meta is not None:
+            final_qa["shoes_fallback"] = dict(shoes_fallback_meta)
+        if last_shoes_qa is not None and "shoes_qa_passed" not in final_qa:
+            final_qa.update(
+                {
+                    "shoes_qa_passed": last_shoes_qa.passed,
+                    "shoes_qa_error_code": last_shoes_qa.error_code,
+                    "shoes_qa_shoe_classes": list(last_shoes_qa.shoe_classes_detected),
+                    "shoes_qa_shoe_pixel_count": last_shoes_qa.shoe_pixel_count,
+                    "shoes_qa_shoe_bottom_y": (
+                        round(last_shoes_qa.shoe_bottom_y, 1)
+                        if last_shoes_qa.shoe_bottom_y is not None
+                        else None
+                    ),
+                    "shoes_qa_person_lowest_y": (
+                        round(last_shoes_qa.person_lowest_y, 1)
+                        if last_shoes_qa.person_lowest_y is not None
+                        else None
+                    ),
+                    "shoes_qa_floor_delta_px": (
+                        round(last_shoes_qa.floor_delta_px, 1)
+                        if last_shoes_qa.floor_delta_px is not None
+                        else None
+                    ),
+                    "shoes_qa_floor_tolerance_px": round(last_shoes_qa.floor_tolerance_px, 1),
+                }
+            )
         return Track2DAGResult(
             render_rgb=current_rgb,
             engine_used=f"track2_vton_{self.backend}",
@@ -2452,7 +2709,7 @@ class Track2OcclusionDAG:
             pass_telemetry=pass_telemetry,
             inter_pass_qa=final_qa,
             retried=any_retried,
-            escalated_to_track1=False,
+            escalated_to_track1=bool(shoes_fallback_meta is not None),
             latency_sec=round(time.time() - t0, 2),
             debug_frames=debug_frames if upload_debug_images else {},
             prefix_cache_hit=prefix_cache_hit,
@@ -2461,4 +2718,5 @@ class Track2OcclusionDAG:
             layer_assets_written=layer_assets_written,
             layer_assets=layer_assets,
             accessories_post_pass=accessories_post_pass_meta,
+            pass_backends=dict(pass_backends),
         )

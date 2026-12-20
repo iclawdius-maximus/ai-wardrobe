@@ -28,6 +28,7 @@ from .inter_pass_qa import (
     IP4Result,
     IP5Result,
     InterPassQAReport,
+    ShoesQAResult,
     cosine_similarity,
     evaluate_inter_pass_gates,
     evaluate_ip1_identity_anatomy,
@@ -35,6 +36,7 @@ from .inter_pass_qa import (
     evaluate_ip3_boundary_coherence,
     evaluate_ip4_vertical_proportions,
     evaluate_ip5_garment_fit,
+    evaluate_shoes_qa,
 )
 
 VERTICAL_PROPORTION_PROMPT_CLAUSE = (
@@ -868,6 +870,7 @@ class _BaseTrack1Engine:
         seed: int = 42,
         width: int = DEFAULT_RENDER_WIDTH,
         height: int = DEFAULT_RENDER_HEIGHT,
+        allow_shoes_retry: bool = True,
     ) -> Track1SynthesisResult:
         """Execute Outfit-First Track 1 synthesis (1 pass for <=3 garments, 2 stages for 4)."""
         t0 = time.time()
@@ -1117,6 +1120,7 @@ class _BaseTrack1Engine:
         else:
             print(f"[track1A] FIT_MODE={_fit_mode or 'legacy'} fit_deltas_count={len(effective_fit_deltas)}")
 
+        last_shoes_qa: Optional[ShoesQAResult] = None
         for stage in plan.track1_stages:
             stage_layers = [layer_by_id[gid] for gid in stage.garment_ids if gid in layer_by_id]
             # H5 (v24): optional clean prompt override for A/B testing prompt
@@ -1345,6 +1349,16 @@ class _BaseTrack1Engine:
                     f"pant_hem_y={a_ip5.pant_hem_y:.1f}(ankle={a_ip5.ankle_y:.1f},err={a_ip5.pant_hem_err_px:.1f}px,ok={a_ip5.pant_hem_ok}) "
                     f"passed={a_ip5.passed}"
                 )
+                a_shoes_qa: Optional[ShoesQAResult] = None
+                if "shoes" in stage_slots_set and not self.synthetic_mode:
+                    a_shoes_qa = evaluate_shoes_qa(lck_perc, ref_perc, img_h=render_height)
+                    print(
+                        f"[track1A] SHOES QA (attempt {attempt_num}): "
+                        f"passed={a_shoes_qa.passed} error_code={a_shoes_qa.error_code} "
+                        f"classes={a_shoes_qa.shoe_classes_detected} px={a_shoes_qa.shoe_pixel_count} "
+                        f"shoe_bottom_y={a_shoes_qa.shoe_bottom_y} person_lowest_y={a_shoes_qa.person_lowest_y} "
+                        f"delta_px={a_shoes_qa.floor_delta_px} tol_px={a_shoes_qa.floor_tolerance_px:.1f}"
+                    )
                 a_qa = evaluate_inter_pass_gates(
                     ip1=a_ip1,
                     ip2=a_ip2,
@@ -1352,36 +1366,45 @@ class _BaseTrack1Engine:
                     ip4=a_ip4,
                     ip5=a_ip5,
                     ip1_arcface_raw=raw_arc,
+                    shoes_qa=a_shoes_qa,
                     attempt=attempt_num,
                 )
-                return c_rgb, lck, a_qa, a_ip1, a_ip4, a_ip5
+                return c_rgb, lck, a_qa, a_ip1, a_ip4, a_ip5, a_shoes_qa
 
             stage_retried = False
-            cand_rgb, locked, last_qa, ip1_res, ip4_res, ip5_res = _eval_attempt(
-                1, prompt, seed + stage.stage_index
+            attempt1_seed = seed + stage.stage_index
+            cand_rgb, locked, last_qa, ip1_res, ip4_res, ip5_res, shoes_qa_res = _eval_attempt(
+                1, prompt, attempt1_seed
             )
+            _shoes_failed = (shoes_qa_res is not None) and (not shoes_qa_res.passed)
             _need_retry = (
                 (_vertical_qa and ((not ip4_res.passed) or (ip1_res.keypoint_drift_pct > IP1_MAX_KEYPOINT_DRIFT_PCT)))
                 or (not ip5_res.passed)
+                or (allow_shoes_retry and _shoes_failed)
             )
             if _need_retry:
                 stage_retried = True
                 self.last_debug_frames["debug_attempt1_raw.png"] = cand_rgb
                 self.last_debug_frames["debug_attempt1_locked.png"] = locked.composited
+                retry_seed = (attempt1_seed + 1) if _shoes_failed else (attempt1_seed + 101)
                 print(
-                    f"[track1A] IP-4/IP-5/IP-1 RETRY triggered (attempt 1 -> 2): "
+                    f"[track1A] IP-4/IP-5/IP-1/SHOES RETRY triggered (attempt 1 -> 2, seed={attempt1_seed}->{retry_seed}): "
                     f"ip4_passed={ip4_res.passed} ({ip4_res.reason}) "
                     f"ip5_passed={ip5_res.passed} ({ip5_res.reason}) "
+                    f"shoes_qa_passed={shoes_qa_res.passed if shoes_qa_res is not None else 'na'} "
+                    f"({shoes_qa_res.error_code if shoes_qa_res is not None else None}) "
                     f"kp_drift={ip1_res.keypoint_drift_pct:.3f}% (limit {IP1_MAX_KEYPOINT_DRIFT_PCT}%)"
                 )
                 amend_txt = build_retry_amendment(stage_layers, ip4_res, ip5_res)
                 retry_prompt = f"{prompt} {amend_txt}".strip() if amend_txt else prompt
                 prompts_used.append(retry_prompt)
-                cand2, locked2, qa2, ip1_2, ip4_2, ip5_2 = _eval_attempt(
-                    2, retry_prompt, seed + stage.stage_index + 101
+                cand2, locked2, qa2, ip1_2, ip4_2, ip5_2, shoes_qa_2 = _eval_attempt(
+                    2, retry_prompt, retry_seed
                 )
 
-                def _attempt_score(r1, r4: IP4Result, r5: IP5Result) -> float:
+                def _attempt_score(
+                    r1, r4: IP4Result, r5: IP5Result, r_shoes: Optional[ShoesQAResult]
+                ) -> float:
                     ip5_fails = sum(1 for ok in (r5.hem_ok, r5.sleeve_ok, r5.width_ok, r5.pant_hem_ok) if not ok)
                     ip5_excess = (
                         r5.hem_err_px
@@ -1390,21 +1413,25 @@ class _BaseTrack1Engine:
                         + max(0.0, r5.chest_w_px - r5.max_chest_w_px)
                         + max(0.0, r5.waist_w_px - r5.max_waist_w_px)
                     )
+                    shoes_penalty = 0.0 if (r_shoes is None or r_shoes.passed) else 200.0
                     return (
                         (0.0 if r4.passed else 100.0)
                         + r4.max_drift_pct
                         + r1.keypoint_drift_pct
                         + ip5_fails * 25.0
                         + ip5_excess * 0.20
+                        + shoes_penalty
                     )
 
-                score1 = _attempt_score(ip1_res, ip4_res, ip5_res)
-                score2 = _attempt_score(ip1_2, ip4_2, ip5_2)
+                score1 = _attempt_score(ip1_res, ip4_res, ip5_res, shoes_qa_res)
+                score2 = _attempt_score(ip1_2, ip4_2, ip5_2, shoes_qa_2)
                 if score2 <= score1:
                     print(f"[track1A] RETRY SELECTED attempt 2 (score2={score2:.2f} <= score1={score1:.2f})")
-                    cand_rgb, locked, last_qa = cand2, locked2, qa2
+                    cand_rgb, locked, last_qa, shoes_qa_res = cand2, locked2, qa2, shoes_qa_2
                 else:
                     print(f"[track1A] RETRY KEPT attempt 1 (score1={score1:.2f} < score2={score2:.2f})")
+            if shoes_qa_res is not None:
+                last_shoes_qa = shoes_qa_res
 
             # H4 debug: stash the winning raw pre-pixel-lock candidate frame.
             self.last_debug_frames["debug_cand_raw.png"] = cand_rgb
@@ -1436,6 +1463,31 @@ class _BaseTrack1Engine:
             if last_qa is not None
             else {"passed": True, "pass_count": 0}
         )
+        if last_shoes_qa is not None and "shoes_qa_passed" not in qa_dict:
+            qa_dict.update(
+                {
+                    "shoes_qa_passed": last_shoes_qa.passed,
+                    "shoes_qa_error_code": last_shoes_qa.error_code,
+                    "shoes_qa_shoe_classes": list(last_shoes_qa.shoe_classes_detected),
+                    "shoes_qa_shoe_pixel_count": last_shoes_qa.shoe_pixel_count,
+                    "shoes_qa_shoe_bottom_y": (
+                        round(last_shoes_qa.shoe_bottom_y, 1)
+                        if last_shoes_qa.shoe_bottom_y is not None
+                        else None
+                    ),
+                    "shoes_qa_person_lowest_y": (
+                        round(last_shoes_qa.person_lowest_y, 1)
+                        if last_shoes_qa.person_lowest_y is not None
+                        else None
+                    ),
+                    "shoes_qa_floor_delta_px": (
+                        round(last_shoes_qa.floor_delta_px, 1)
+                        if last_shoes_qa.floor_delta_px is not None
+                        else None
+                    ),
+                    "shoes_qa_floor_tolerance_px": round(last_shoes_qa.floor_tolerance_px, 1),
+                }
+            )
         return Track1SynthesisResult(
             render_rgb=current_rgb,
             debug_frames=dict(self.last_debug_frames) if getattr(self, "debug_flags", {}) else {},

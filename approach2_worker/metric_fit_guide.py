@@ -17,7 +17,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
-from .zindex_compiler import CompiledPass, StylingFlags
+from .zindex_compiler import (
+    CompiledPass,
+    StylingFlags,
+    build_shoes_prompt_clause,
+    format_ankle_break_phrase,
+)
 
 
 @dataclass(frozen=True)
@@ -791,23 +796,25 @@ def derive_keyed_fit_deltas(
         g_specs = _lookup_garment_specs_cm(slot, size, explicit_specs)
 
         if slot == "shoes":
+            category = _resolve_layer_category(layer)
             directive = (
                 f"footwear anchored firmly to the floor plane at ankle/feet (~{ankle_pct}%), "
                 "preserving exact feet stance, ground contact shadow, and natural ankle alignment"
             )
-            results.append(
-                {
-                    "garment_id": gid,
-                    "slot": slot,
-                    "size": size,
-                    "verdict": "Fitted",
-                    "primary_ease_cm": 0.0,
-                    "fit_directive": directive,
-                    "landmark_pcts": landmark_pcts,
-                    "body_measurements_cm": body_meas,
-                    "garment_measurements_cm": g_specs,
-                }
-            )
+            shoe_delta: Dict[str, Any] = {
+                "garment_id": gid,
+                "slot": slot,
+                "size": size,
+                "verdict": "Fitted",
+                "primary_ease_cm": 0.0,
+                "fit_directive": directive,
+                "landmark_pcts": landmark_pcts,
+                "body_measurements_cm": body_meas,
+                "garment_measurements_cm": g_specs,
+            }
+            if category:
+                shoe_delta["category"] = category
+            results.append(shoe_delta)
         elif slot == "legwear":
             directive = (
                 f"skin-tight legwear contour with smooth waist rise (~{waist_pct}%) down to ankle (~{ankle_pct}%), "
@@ -862,7 +869,7 @@ def derive_keyed_fit_deltas(
                 directive = (
                     f"waist {g_waist:.0f}cm vs {body_waist_cm:.0f}cm ({waist_ease:+.1f}cm ease), "
                     f"waistband at natural waist (~{waist_pct}%), slim-straight thigh with zero bagging, "
-                    f"single-break hem on shoes at ankle (~{ankle_pct}%) with no stacking"
+                    f"{format_ankle_break_phrase(ankle_pct)}"
                 )
             delta_row: Dict[str, Any] = {
                 "garment_id": gid,
@@ -948,9 +955,11 @@ def build_spatial_drape_prompt(
         fit_clause = f" ({verdict}: {fit_dir})" if fit_dir else f" ({verdict})"
 
         if slot == "shoes":
+            category = _resolve_layer_category(layer) or str(finfo.get("category") or "")
+            ankle_p = landmark_pcts.get("ankle_pct") if landmark_pcts else None
+            shoes_clause = build_shoes_prompt_clause(category, size, ankle_pct=ankle_p)
             parts.append(
-                f"Wearing footwear/shoes from Picture {idx} size {size}{fit_clause}, "
-                "anchored naturally to the floor plane while preserving the person's exact feet pose and stance."
+                f"Wearing footwear/shoes from Picture {idx} size {size}{fit_clause}: {shoes_clause}."
             )
         elif slot == "legwear":
             parts.append(
