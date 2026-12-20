@@ -1,29 +1,32 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, Alert, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/authContext';
 import { useNavigation } from '@react-navigation/native';
+import { classifyBodyPhotoError, resolveExistingBodyPhoto } from '../../lib/bodyPhoto';
 
 export default function ScanProgressScreen() {
   const [status, setStatus] = useState<string>('uploading');
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState('Uploading your scan...');
+  const [hasExistingPhoto, setHasExistingPhoto] = useState(false);
   const { session } = useAuth();
   const navigation = useNavigation();
 
   useEffect(() => {
     if (!session?.user) return;
+    let active = true;
 
-    const interval = setInterval(async () => {
+    const pollStatus = async () => {
       try {
         const { data, error } = await supabase
           .from('profiles')
-          .select('body_scan_status, body_scan_progress, body_scan_message')
+          .select('body_scan_status, body_scan_progress, body_scan_message, model_photo_url, body_scan_photos')
           .eq('id', session.user.id)
           .single();
 
-        if (error) {
-          console.error('Error fetching profile status:', error);
+        if (!active || error || !data) {
+          if (error) console.error('Error fetching profile status:', error);
           return;
         }
 
@@ -31,15 +34,24 @@ export default function ScanProgressScreen() {
         if (data.body_scan_progress != null) setProgress(data.body_scan_progress);
         if (data.body_scan_message) setMessage(data.body_scan_message);
 
-        if (data.body_scan_status === 'complete') {
+        const existing = resolveExistingBodyPhoto(data);
+        setHasExistingPhoto(existing.hasExistingPhoto);
+
+        if (data.body_scan_status === 'complete' || data.body_scan_status === 'failed') {
           clearInterval(interval);
         }
       } catch (error) {
         console.error('Error polling profile status:', error);
       }
-    }, 3000);
+    };
 
-    return () => clearInterval(interval);
+    void pollStatus();
+    const interval = setInterval(pollStatus, 3000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, [session]);
 
   const retryScan = () => {
@@ -54,6 +66,9 @@ export default function ScanProgressScreen() {
     navigation.navigate('MainTabs' as never);
   };
 
+  const classifiedFailure =
+    status === 'failed' ? classifyBodyPhotoError(message || 'Scan processing failed') : null;
+
   return (
     <View style={styles.container}>
       <Text style={styles.title}>Scan Progress</Text>
@@ -61,14 +76,35 @@ export default function ScanProgressScreen() {
       {status === 'failed' ? (
         <View style={styles.stateContainer}>
           <Text style={[styles.icon, styles.errorIcon]}>⚠</Text>
-          <Text style={styles.stateTitle}>Scan Processing Failed</Text>
-          <Text style={styles.stateDescription}>{message || 'An error occurred during processing.'}</Text>
-          <TouchableOpacity style={styles.button} onPress={retryScan}>
-            <Text style={styles.buttonText}>Retry Scan</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.backButton} onPress={goBack}>
-            <Text style={styles.backButtonText}>Back to Home</Text>
-          </TouchableOpacity>
+          <Text style={styles.stateTitle}>
+            {classifiedFailure?.title || 'Scan Processing Failed'}
+          </Text>
+          <Text style={styles.stateDescription}>
+            {classifiedFailure?.message || message || 'An error occurred during processing.'}
+          </Text>
+          {hasExistingPhoto ? (
+            <>
+              <TouchableOpacity
+                style={styles.button}
+                onPress={continueToWardrobe}
+                testID="keep-existing-photo-btn"
+              >
+                <Text style={styles.buttonText}>Keep Existing Photo</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.backButton} onPress={retryScan}>
+                <Text style={styles.backButtonText}>Retry Scan</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <TouchableOpacity style={styles.button} onPress={retryScan}>
+                <Text style={styles.buttonText}>Retry Scan</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.backButton} onPress={goBack}>
+                <Text style={styles.backButtonText}>Back to Home</Text>
+              </TouchableOpacity>
+            </>
+          )}
         </View>
       ) : status === 'complete' ? (
         <View style={styles.stateContainer}>
@@ -93,7 +129,9 @@ export default function ScanProgressScreen() {
           </View>
           <Text style={styles.progressText}>{progress}%</Text>
           <TouchableOpacity style={styles.backButton} onPress={goBack}>
-            <Text style={styles.backButtonText}>Back to Home</Text>
+            <Text style={styles.backButtonText}>
+              {hasExistingPhoto ? 'Keep Existing Photo' : 'Back to Home'}
+            </Text>
           </TouchableOpacity>
         </View>
       )}

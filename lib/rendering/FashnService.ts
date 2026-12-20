@@ -1,223 +1,275 @@
 /**
- * FASHN Virtual Try-On API Service
+ * Self-Hosted Virtual Try-On Engine Client
  *
- * Uses FASHN's universal REST endpoint:
- * Flow: POST /v1/run → poll /v1/status/{id} → return result image URL
+ * Standing rule: ALL virtual try-on renders run on our own self-hosted engine
+ * using free, open-source FASHN VTON v1.5 weights (track2_vton).
+ * Paid hosted try-on APIs must NEVER be called.
  *
- * Models:
- * - tryon-v1.6: Tops, bottoms, and one-pieces (~1 credit/image)
- *   Docs: https://docs.fashn.ai/api-reference/tryon-v1-6
- * - tryon-max: Footwear (shoes/boots/sneakers/heels), accessories (hats/bags/jewelry),
- *   and complex wearables (~4 credits/image)
- *   Docs: https://docs.fashn.ai/api-reference/tryon-max
+ * Mirrors the engine URL/env pattern and minimal job surface from
+ * `deprecated-ai-wardrobe/app/staged/services/stagedPipeline.ts`:
+ *   - POST /v2/garments/digitize
+ *   - POST /v2/outfits + POST /v2/outfits/{outfit_id}/render
+ *   - GET  /v2/jobs/{job_id}
  */
 
-const FASHN_BASE_URL = 'https://api.fashn.ai/v1';
+export const DEFAULT_ENGINE_BASE_URL = 'https://ai-wardrobe-approach2-engine.fly.dev';
 
-export interface FashnInput {
-  model_image: string;   // URL or base64 of the person
-  garment_image: string; // URL or base64 of the garment
-  category?: 'tops' | 'bottoms' | 'one-pieces' | 'auto';
-  mode?: 'performance' | 'balanced' | 'quality';
-  garment_photo_type?: 'model' | 'flat-lay' | 'auto';
-  num_samples?: number;
-  output_format?: 'png' | 'jpeg';
+export const ENGINE_BASE_URL = (
+  (typeof process !== 'undefined' && process.env.EXPO_PUBLIC_APPROACH2_ENGINE_URL) ||
+  DEFAULT_ENGINE_BASE_URL
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+export const DEFAULT_POLL_INTERVAL_MS = 2_000;
+export const DEFAULT_MAX_POLL_ATTEMPTS = 150;
+
+export interface EngineDigitizeRequest {
+  garment_id: string;
+  subject_id: string;
+  name: string;
+  image_url: string;
+  garment_image_uri?: string;
+  slot: string;
+  size_label?: string;
+  size?: string;
+  source?: 'flat-lay' | 'model';
+  normalize_flatlay?: boolean;
 }
 
-export interface FashnTryOnMaxInput {
-  model_image: string;   // URL or base64 of the person
-  product_image: string; // URL or base64 of the footwear/accessory/product
-  prompt?: string;       // Optional styling or placement instructions
-  resolution?: '1k' | '2k' | '4k';
-  generation_mode?: 'fast' | 'balanced' | 'quality';
-  num_images?: number;
+export interface EngineDigitizeAdmission {
+  job_id: string;
+  garment_id: string;
+  estimated_sec?: number;
+  stage_estimates?: Record<string, number>;
+}
+
+export interface EngineOutfitLayer {
+  garment_id: string;
+  slot: string;
+  z_index: number;
+  size: string;
+  image_uri: string;
+  garment_photo_type: 'flat-lay' | 'model';
+  garment_source_image_uri?: string;
+  category?: string;
+}
+
+export interface EngineOutfitCreateRequest {
+  outfit_id: string;
+  avatar_id: string;
+  pose_id?: string;
+  styling: {
+    tuck_mode: 'untucked' | 'tucked' | 'french_tuck';
+    outerwear_closure: 'open' | 'closed';
+    sleeve_style: 'full' | 'rolled';
+  };
+  layers: EngineOutfitLayer[];
+  accessories?: Array<{
+    garment_id: string;
+    slot: 'accessories';
+    z_index: number;
+    size: string;
+    name?: string;
+    category?: string;
+    image_uri?: string;
+  }>;
+  body_measurements_cm?: Record<string, number>;
+}
+
+export interface EngineOutfitRenderOptions {
   seed?: number;
-  output_format?: 'png' | 'jpeg';
-  return_base64?: boolean;
+  pose_id?: string;
 }
 
-// The FASHN API returns output as a direct array of URL strings:
-// e.g. { "output": ["https://cdn.fashn.ai/.../output_0.png"] }
-export type FashnOutput = string[];
+export interface EngineOutfitRenderSubmission {
+  outfit_id: string;
+  cache_hit: boolean;
+  render_uri?: string;
+  job_id?: string;
+  engine: string;
+}
 
-export interface FashnPrediction {
-  id: string;
-  status: 'starting' | 'in_queue' | 'processing' | 'completed' | 'failed' | 'canceled';
-  output?: FashnOutput;
-  error?: string | null | Record<string, unknown>;
+export interface EngineJobStatus {
+  job_id?: string;
+  id?: string;
+  job_type?: string;
+  status: 'pending' | 'queued' | 'processing' | 'running' | 'complete' | 'failed' | string;
+  stage?: string;
+  engine?: string | null;
+  render_uri?: string | null;
+  cutout_uri?: string | null;
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+}
+
+export interface PollJobOptions {
+  onProgress?: (status: EngineJobStatus) => void;
+  pollIntervalMs?: number;
+  maxAttempts?: number;
+}
+
+function formatErrorValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value == null) return 'Unknown error';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
 }
 
 export class FashnService {
-  private apiKey: string;
+  private readonly baseUrl: string;
 
-  constructor(apiKey: string) {
-    if (!apiKey) {
-      throw new Error('FASHN_API_KEY is required');
+  constructor(baseUrl: string = ENGINE_BASE_URL) {
+    const normalized = baseUrl.trim().replace(/\/+$/, '');
+    if (!normalized) {
+      throw new Error('ENGINE_BASE_URL is required');
     }
-    this.apiKey = apiKey;
+    this.baseUrl = normalized;
+  }
+
+  public getBaseUrl(): string {
+    return this.baseUrl;
   }
 
   /**
-   * Submit a tryon-v1.6 prediction (tops, bottoms, one-pieces) and poll until complete.
-   * Returns the result image URL.
+   * Submit a garment digitization job to the self-hosted engine (POST /v2/garments/digitize).
    */
-  async runTryOn(
-    input: FashnInput,
-    onProgress?: (message: string) => void
-  ): Promise<string> {
-    // Step 1: Submit
-    onProgress?.('Submitting to FASHN...');
-    const predictionId = await this.submitPayload({
-      model_name: 'tryon-v1.6',
-      inputs: {
-        model_image: input.model_image,
-        garment_image: input.garment_image,
-        category: input.category || 'auto',
-        mode: input.mode || 'balanced',
-        garment_photo_type: input.garment_photo_type || 'auto',
-        num_samples: input.num_samples || 1,
-        output_format: input.output_format || 'png',
-      },
-    });
-
-    // Step 2: Poll until complete
-    const result = await this.poll(predictionId, onProgress);
-
-    // Step 3: Return first image URL
-    if (!result.output?.length) {
-      throw new Error('FASHN returned no images');
-    }
-
-    return result.output[0];
-  }
-
-  /**
-   * Submit a tryon-max prediction (footwear, accessories, and complex wearables)
-   * and poll until complete. Returns the result image URL.
-   */
-  async runTryOnMax(
-    input: FashnTryOnMaxInput,
-    onProgress?: (message: string) => void
-  ): Promise<string> {
-    onProgress?.('Submitting to FASHN Try-On Max...');
-
-    const inputs: Record<string, unknown> = {
-      model_image: input.model_image,
-      product_image: input.product_image,
-      resolution: input.resolution || '1k',
-      generation_mode: input.generation_mode || 'balanced',
-      num_images: input.num_images || 1,
-      output_format: input.output_format || 'png',
-    };
-
-    if (input.prompt) {
-      inputs.prompt = input.prompt;
-    }
-    if (input.seed !== undefined) {
-      inputs.seed = input.seed;
-    }
-    if (input.return_base64 !== undefined) {
-      inputs.return_base64 = input.return_base64;
-    }
-
-    const predictionId = await this.submitPayload({
-      model_name: 'tryon-max',
-      inputs,
-    });
-
-    const result = await this.poll(predictionId, onProgress);
-
-    if (!result.output?.length) {
-      throw new Error('FASHN returned no images');
-    }
-
-    return result.output[0];
-  }
-
-  /**
-   * Submit a prediction request to the universal /v1/run endpoint
-   */
-  private async submitPayload(payload: Record<string, unknown>): Promise<string> {
-    const response = await fetch(`${FASHN_BASE_URL}/run`, {
+  async submitDigitize(request: EngineDigitizeRequest): Promise<EngineDigitizeAdmission> {
+    const response = await fetch(`${this.baseUrl}/v2/garments/digitize`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.apiKey}`,
-      },
-      body: JSON.stringify(payload),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...request,
+        garment_image_uri: request.garment_image_uri ?? request.image_url,
+      }),
     });
 
     if (!response.ok) {
       const errorBody = await response.text();
-      throw new Error(`FASHN submit failed (${response.status}): ${errorBody}`);
+      throw new Error(`Engine digitize submit failed (${response.status}): ${errorBody}`);
     }
 
-    const data = await response.json();
-    if (!data.id) {
-      const errStr = data.error ? (typeof data.error === 'string' ? data.error : JSON.stringify(data.error)) : 'no prediction ID returned';
-      throw new Error(`FASHN submit failed: ${errStr}`);
+    const data = (await response.json()) as Record<string, unknown>;
+    const jobId = typeof data.job_id === 'string' ? data.job_id.trim() : '';
+    if (!jobId) {
+      throw new Error('Engine digitize submit failed: no job_id returned');
     }
 
-    return data.id;
+    return {
+      job_id: jobId,
+      garment_id:
+        typeof data.garment_id === 'string' && data.garment_id.trim()
+          ? data.garment_id.trim()
+          : request.garment_id,
+      ...(typeof data.estimated_sec === 'number' ? { estimated_sec: data.estimated_sec } : {}),
+      ...(data.stage_estimates && typeof data.stage_estimates === 'object'
+        ? { stage_estimates: data.stage_estimates as Record<string, number> }
+        : {}),
+    };
   }
 
   /**
-   * Poll for prediction status until complete or failed
+   * Persist outfit spec and submit an open-weights outfit render (track2_vton)
+   * to the self-hosted engine (POST /v2/outfits -> POST /v2/outfits/{id}/render).
    */
-  private async poll(
-    predictionId: string,
-    onProgress?: (message: string) => void
-  ): Promise<FashnPrediction> {
-    const maxAttempts = 60; // 3 minutes max at 3s intervals
-    let attempts = 0;
+  async submitOutfitRender(
+    outfit: EngineOutfitCreateRequest,
+    options: EngineOutfitRenderOptions = {}
+  ): Promise<EngineOutfitRenderSubmission> {
+    const createRes = await fetch(`${this.baseUrl}/v2/outfits`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(outfit),
+    });
 
-    while (attempts < maxAttempts) {
-      attempts++;
-
-      const response = await fetch(
-        `${FASHN_BASE_URL}/status/${predictionId}`,
-        {
-          headers: {
-            Authorization: `Bearer ${this.apiKey}`,
-          },
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error(`FASHN status check failed (${response.status})`);
-      }
-
-      const prediction: FashnPrediction = await response.json();
-
-      switch (prediction.status) {
-        case 'completed':
-          return prediction;
-
-        case 'failed':
-        case 'canceled': {
-          const errStr = typeof prediction.error === 'string'
-            ? prediction.error
-            : prediction.error
-              ? JSON.stringify(prediction.error)
-              : 'Unknown error';
-          throw new Error(`FASHN prediction ${prediction.status}: ${errStr}`);
-        }
-
-        case 'starting':
-          onProgress?.('FASHN is starting...');
-          break;
-        case 'in_queue':
-          onProgress?.('Waiting in FASHN queue...');
-          break;
-        case 'processing':
-          onProgress?.('FASHN is generating your outfit...');
-          break;
-      }
-
-      // Wait 3 seconds between polls
-      await new Promise((resolve) => setTimeout(resolve, 3000));
+    if (!createRes.ok) {
+      const errorBody = await createRes.text();
+      throw new Error(`Engine outfit create failed (${createRes.status}): ${errorBody}`);
     }
 
-    throw new Error('FASHN prediction timed out');
+    const created = (await createRes.json()) as Record<string, unknown>;
+    const persistedId =
+      typeof created.outfit_id === 'string' && created.outfit_id.trim()
+        ? created.outfit_id.trim()
+        : outfit.outfit_id;
+
+    const renderRes = await fetch(
+      `${this.baseUrl}/v2/outfits/${encodeURIComponent(persistedId)}/render`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          engine: 'track2_vton',
+          seed: options.seed ?? 43,
+          ...(options.pose_id ? { pose_id: options.pose_id } : {}),
+        }),
+      }
+    );
+
+    if (!renderRes.ok) {
+      const errorBody = await renderRes.text();
+      throw new Error(`Engine outfit render failed (${renderRes.status}): ${errorBody}`);
+    }
+
+    const data = (await renderRes.json()) as Record<string, unknown>;
+    const engine = typeof data.engine === 'string' ? data.engine : 'track2_vton';
+
+    if (data.cache_hit && typeof data.render_uri === 'string' && data.render_uri.trim()) {
+      return {
+        outfit_id: persistedId,
+        cache_hit: true,
+        render_uri: data.render_uri.trim(),
+        engine,
+      };
+    }
+
+    const jobId = typeof data.job_id === 'string' ? data.job_id.trim() : '';
+    if (!jobId) {
+      throw new Error('Engine outfit render failed: no job_id or cached render_uri returned');
+    }
+
+    return {
+      outfit_id: persistedId,
+      cache_hit: false,
+      job_id: jobId,
+      engine,
+    };
+  }
+
+  /**
+   * Poll a self-hosted engine job (GET /v2/jobs/{job_id}) until complete or failed.
+   */
+  async pollStatus(jobId: string, options: PollJobOptions = {}): Promise<EngineJobStatus> {
+    const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    const maxAttempts = options.maxAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const response = await fetch(`${this.baseUrl}/v2/jobs/${encodeURIComponent(jobId)}`);
+      if (!response.ok) {
+        throw new Error(`Engine status check failed (${response.status})`);
+      }
+
+      const job = (await response.json()) as EngineJobStatus;
+      options.onProgress?.(job);
+
+      if (job.status === 'complete') {
+        return job;
+      }
+
+      if (job.status === 'failed') {
+        throw new Error(`Engine job failed: ${formatErrorValue(job.error)}`);
+      }
+
+      if (attempt < maxAttempts && pollIntervalMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      }
+    }
+
+    throw new Error('Engine job timed out');
   }
 }
+
+export const SelfHostedEngineService = FashnService;

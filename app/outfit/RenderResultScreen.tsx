@@ -4,6 +4,7 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import { RenderPipeline } from '../../lib/rendering/RenderPipeline';
 import { RenderStatus, RenderResult } from '../../lib/rendering/types';
 import { supabase } from '../../lib/supabase';
+import { classifyBodyPhotoError } from '../../lib/bodyPhoto';
 
 export default function RenderResultScreen() {
   const navigation = useNavigation();
@@ -111,15 +112,16 @@ export default function RenderResultScreen() {
   };
 
   if (error) {
+    const classified = classifyBodyPhotoError(error);
     return (
       <View style={styles.container}>
-        <Text style={styles.title}>Render Failed</Text>
-        <Text style={styles.error}>{error}</Text>
+        <Text style={styles.title}>{classified.title}</Text>
+        <Text style={styles.error}>{classified.message}</Text>
         <View style={styles.buttonContainer}>
           <TouchableOpacity style={styles.retryButton} onPress={() => navigation.goBack()}>
             <Text style={styles.buttonText}>Back to Builder</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.retryButton} onPress={() => {
+          <TouchableOpacity style={styles.actionButton} onPress={() => {
             setError(null);
             setStatus(RenderStatus.PENDING);
             setMessage('Preparing your outfit...');
@@ -128,6 +130,14 @@ export default function RenderResultScreen() {
           }}>
             <Text style={styles.buttonText}>Try Again</Text>
           </TouchableOpacity>
+          {classified.kind === 'pose_or_framing' && (
+            <TouchableOpacity
+              style={styles.actionButton}
+              onPress={() => (navigation as any).navigate('MainTabs', { screen: 'Profile' })}
+            >
+              <Text style={styles.buttonText}>Review Model Photo</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
     );

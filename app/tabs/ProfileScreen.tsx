@@ -1,29 +1,60 @@
 import React, { useState, useCallback } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Image, Alert } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  ActivityIndicator,
+  Image,
+  Alert,
+  ScrollView,
+} from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Updates from 'expo-updates';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/authContext';
+import {
+  classifyBodyPhotoError,
+  ClassifiedBodyPhotoError,
+  computePortraitResizeAction,
+  resolveExistingBodyPhoto,
+  validateBodyPhoto,
+  withCacheBuster,
+} from '../../lib/bodyPhoto';
+
+interface PendingPhotoAsset {
+  uri: string;
+  width?: number;
+  height?: number;
+}
 
 export default function ProfileScreen() {
   const { session } = useAuth();
   const [modelPhotoUrl, setModelPhotoUrl] = useState<string | null>(null);
+  const [photoSource, setPhotoSource] = useState<'model_photo_url' | 'body_scan_photos' | null>(null);
   const [loading, setLoading] = useState(true);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadError, setUploadError] = useState<ClassifiedBodyPhotoError | null>(null);
+  const [pendingAsset, setPendingAsset] = useState<PendingPhotoAsset | null>(null);
 
   const fetchProfile = useCallback(async () => {
-    if (!session?.user?.id) return;
+    if (!session?.user?.id) {
+      setLoading(false);
+      return;
+    }
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('model_photo_url')
+        .select('model_photo_url, body_scan_photos, body_scan_status')
         .eq('id', session.user.id)
         .single();
 
       if (error) return;
-      setModelPhotoUrl(data.model_photo_url || null);
+      const resolved = resolveExistingBodyPhoto(data);
+      setModelPhotoUrl(resolved.existingPhotoUrl);
+      setPhotoSource(resolved.source);
     } finally {
       setLoading(false);
     }
@@ -33,13 +64,73 @@ export default function ProfileScreen() {
     fetchProfile();
   }, [fetchProfile]);
 
+  const persistModelPhoto = useCallback(
+    async (asset: PendingPhotoAsset) => {
+      if (!session?.user?.id) return;
+
+      setUploadingPhoto(true);
+      setUploadError(null);
+      setPendingAsset(asset);
+
+      try {
+        // Aspect-ratio-preserving resize so full-body proportions are never squashed to 1:1
+        const resizeActions = computePortraitResizeAction(asset.width, asset.height);
+        const compressed = await ImageManipulator.manipulateAsync(
+          asset.uri,
+          resizeActions,
+          { compress: 0.85, format: ImageManipulator.SaveFormat.JPEG }
+        );
+
+        // Upload to Supabase storage
+        const fileName = `${session.user.id}/model-photo.jpg`;
+        const base64 = await FileSystem.readAsStringAsync(compressed.uri, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        const byteArray = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+
+        const { error: uploadErrorRes } = await supabase.storage
+          .from('body-scans')
+          .upload(fileName, byteArray, { contentType: 'image/jpeg', upsert: true });
+
+        if (uploadErrorRes) throw uploadErrorRes;
+
+        // Get public URL with cache-buster so React Native Image & FASHN fetch the latest upload
+        const {
+          data: { publicUrl },
+        } = supabase.storage.from('body-scans').getPublicUrl(fileName);
+        const versionedUrl = withCacheBuster(publicUrl);
+
+        // Update profile only after storage upload succeeds (preserves prior valid photo on failure)
+        const { error: updateError } = await supabase
+          .from('profiles')
+          .update({ model_photo_url: versionedUrl })
+          .eq('id', session.user.id);
+
+        if (updateError) throw updateError;
+
+        setModelPhotoUrl(versionedUrl);
+        setPhotoSource('model_photo_url');
+        setPendingAsset(null);
+        setUploadError(null);
+        Alert.alert('Success', 'Model photo updated! You can now render outfits.');
+      } catch (err) {
+        const classified = classifyBodyPhotoError(err);
+        setUploadError(classified);
+        Alert.alert(classified.title, classified.message);
+      } finally {
+        setUploadingPhoto(false);
+      }
+    },
+    [session]
+  );
+
   const uploadModelPhoto = async (source: 'camera' | 'gallery') => {
     if (!session?.user?.id) return;
 
     try {
-      setUploadingPhoto(true);
+      setUploadError(null);
 
-      let result;
+      let result: ImagePicker.ImagePickerResult;
       if (source === 'camera') {
         const { status } = await ImagePicker.requestCameraPermissionsAsync();
         if (status !== 'granted') {
@@ -47,9 +138,8 @@ export default function ProfileScreen() {
           return;
         }
         result = await ImagePicker.launchCameraAsync({
-          mediaTypes: ImagePicker.MediaTypeOptions.Images,
-          allowsEditing: true,
-          aspect: [3, 4],
+          mediaTypes: ['images'],
+          allowsEditing: false,
           quality: 0.9,
         });
       } else {
@@ -59,60 +149,56 @@ export default function ProfileScreen() {
           return;
         }
         result = await ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ImagePicker.MediaTypeOptions.Images,
-          allowsEditing: true,
-          aspect: [3, 4],
+          mediaTypes: ['images'],
+          allowsEditing: false,
           quality: 0.9,
         });
       }
 
       if (result.canceled || !result.assets?.length) return;
 
-      // Compress and resize
-      const compressed = await ImageManipulator.manipulateAsync(
-        result.assets[0].uri,
-        [{ resize: { width: 1024, height: 1024 } }],
-        { compress: 0.85, format: ImageManipulator.SaveFormat.JPEG }
-      );
+      const picked = result.assets[0];
+      const nextAsset: PendingPhotoAsset = {
+        uri: picked.uri,
+        width: picked.width,
+        height: picked.height,
+      };
 
-      // Upload to Supabase storage
-      const fileName = `${session.user.id}/model-photo.jpg`;
-      const base64 = await FileSystem.readAsStringAsync(compressed.uri, {
-        encoding: FileSystem.EncodingType.Base64,
+      // Non-blocking, EXIF-safe check: gallery picks always pass; live camera advisories offer "Use Photo Anyway"
+      const check = await validateBodyPhoto(picked.uri, {
+        source,
+        width: picked.width,
+        height: picked.height,
       });
-      const byteArray = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
 
-      const { error: uploadError } = await supabase.storage
-        .from('body-scans')
-        .upload(fileName, byteArray, { contentType: 'image/jpeg', upsert: true });
+      if (!check.ok && !check.isHardError && check.warning) {
+        Alert.alert('Photo Tip', check.warning, [
+          { text: 'Retake', style: 'cancel' },
+          {
+            text: 'Use Photo Anyway',
+            onPress: () => {
+              void persistModelPhoto(nextAsset);
+            },
+          },
+        ]);
+        return;
+      }
 
-      if (uploadError) throw uploadError;
-
-      // Get public URL
-      const { data: { publicUrl } } = supabase.storage
-        .from('body-scans')
-        .getPublicUrl(fileName);
-
-      // Update profile
-      const { error: updateError } = await supabase
-        .from('profiles')
-        .update({ model_photo_url: publicUrl })
-        .eq('id', session.user.id);
-
-      if (updateError) throw updateError;
-
-      setModelPhotoUrl(publicUrl);
-      Alert.alert('Success', 'Model photo updated! You can now render outfits.');
+      await persistModelPhoto(nextAsset);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : (err as any)?.message || JSON.stringify(err);
-      Alert.alert('Error', typeof msg === 'string' ? msg : 'Upload failed');
-    } finally {
-      setUploadingPhoto(false);
+      const classified = classifyBodyPhotoError(err);
+      setUploadError(classified);
+      Alert.alert(classified.title, classified.message);
     }
   };
 
+  const handleKeepExistingPhoto = () => {
+    setUploadError(null);
+    setPendingAsset(null);
+  };
+
   return (
-    <View style={styles.container}>
+    <ScrollView contentContainerStyle={styles.container}>
       <Text style={styles.title}>Profile</Text>
 
       {/* Model Photo Section */}
@@ -124,12 +210,22 @@ export default function ProfileScreen() {
 
         {modelPhotoUrl ? (
           <View style={styles.modelPhotoContainer}>
-            <Image source={{ uri: modelPhotoUrl }} style={styles.modelPhoto} resizeMode="cover" />
+            <Image
+              source={{ uri: modelPhotoUrl }}
+              style={styles.modelPhoto}
+              resizeMode="contain"
+            />
+            {photoSource === 'body_scan_photos' && (
+              <Text style={styles.existingSourceBadge}>
+                Using existing body photo on file
+              </Text>
+            )}
             <View style={styles.photoButtons}>
               <TouchableOpacity
                 style={styles.secondaryButton}
                 onPress={() => uploadModelPhoto('camera')}
                 disabled={uploadingPhoto}
+                testID="camera-photo-btn"
               >
                 {uploadingPhoto ? (
                   <ActivityIndicator color="#333" />
@@ -141,6 +237,7 @@ export default function ProfileScreen() {
                 style={styles.secondaryButton}
                 onPress={() => uploadModelPhoto('gallery')}
                 disabled={uploadingPhoto}
+                testID="choose-photo-btn"
               >
                 <Text style={styles.secondaryButtonText}>🖼️ Choose</Text>
               </TouchableOpacity>
@@ -152,6 +249,7 @@ export default function ProfileScreen() {
               style={styles.photoButton}
               onPress={() => uploadModelPhoto('camera')}
               disabled={uploadingPhoto}
+              testID="camera-photo-btn"
             >
               {uploadingPhoto ? (
                 <ActivityIndicator color="white" />
@@ -163,9 +261,37 @@ export default function ProfileScreen() {
               style={styles.photoButton}
               onPress={() => uploadModelPhoto('gallery')}
               disabled={uploadingPhoto}
+              testID="choose-photo-btn"
             >
               <Text style={styles.photoButtonText}>🖼️ Choose</Text>
             </TouchableOpacity>
+          </View>
+        )}
+
+        {uploadError && (
+          <View style={styles.errorBanner} testID="upload-error-banner">
+            <Text style={styles.errorBannerTitle}>{uploadError.title}</Text>
+            <Text style={styles.errorBannerText}>{uploadError.message}</Text>
+            <View style={styles.errorActions}>
+              {pendingAsset && uploadError.canRetry && (
+                <TouchableOpacity
+                  style={styles.retryActionButton}
+                  onPress={() => persistModelPhoto(pendingAsset)}
+                  disabled={uploadingPhoto}
+                >
+                  <Text style={styles.retryActionText}>Try Again</Text>
+                </TouchableOpacity>
+              )}
+              {modelPhotoUrl && uploadError.shouldSuggestKeepExisting && (
+                <TouchableOpacity
+                  style={styles.keepActionButton}
+                  onPress={handleKeepExistingPhoto}
+                  disabled={uploadingPhoto}
+                >
+                  <Text style={styles.keepActionText}>Keep Existing Photo</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
         )}
 
@@ -190,15 +316,16 @@ export default function ProfileScreen() {
           Channel: {Updates.channel || 'N/A'}
         </Text>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
+    flexGrow: 1,
     backgroundColor: 'white',
     padding: 20,
+    justifyContent: 'space-between',
   },
   title: {
     fontSize: 24,
@@ -228,6 +355,12 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     marginBottom: 10,
     backgroundColor: '#f0f0f0',
+  },
+  existingSourceBadge: {
+    fontSize: 12,
+    color: '#2E7D32',
+    fontWeight: '600',
+    marginBottom: 10,
   },
   photoButtons: {
     flexDirection: 'row',
@@ -259,6 +392,55 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
   },
+  errorBanner: {
+    marginTop: 16,
+    backgroundColor: '#FFF3F2',
+    borderWidth: 1,
+    borderColor: '#FFCDD2',
+    borderRadius: 10,
+    padding: 14,
+  },
+  errorBannerTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#C62828',
+    marginBottom: 4,
+  },
+  errorBannerText: {
+    fontSize: 13,
+    color: '#5F2120',
+    lineHeight: 18,
+    marginBottom: 10,
+  },
+  errorActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  retryActionButton: {
+    backgroundColor: '#007AFF',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 6,
+  },
+  retryActionText: {
+    color: 'white',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  keepActionButton: {
+    backgroundColor: 'white',
+    borderWidth: 1,
+    borderColor: '#ccc',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 6,
+  },
+  keepActionText: {
+    color: '#333',
+    fontSize: 13,
+    fontWeight: '600',
+  },
   hint: {
     fontSize: 13,
     color: '#FF3B30',
@@ -268,13 +450,10 @@ const styles = StyleSheet.create({
   divider: {
     height: 1,
     backgroundColor: '#f0f0f0',
-    marginBottom: 20,
+    marginVertical: 20,
   },
   versionContainer: {
-    position: 'absolute',
-    bottom: 30,
-    left: 20,
-    right: 20,
+    paddingBottom: 20,
     alignItems: 'center',
   },
   versionText: {

@@ -1,10 +1,24 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Alert } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  ActivityIndicator,
+  Alert,
+  Image,
+  ScrollView,
+} from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as FileSystem from 'expo-file-system/legacy';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/authContext';
 import { useNavigation } from '@react-navigation/native';
+import {
+  classifyBodyPhotoError,
+  ExistingBodyPhotoInfo,
+  resolveExistingBodyPhoto,
+} from '../../lib/bodyPhoto';
 
 type ScanPhase = 'instructions' | 'camera' | 'uploading';
 
@@ -18,17 +32,67 @@ function decodeBase64(base64: string): Uint8Array {
   return bytes;
 }
 
+const EMPTY_EXISTING_PHOTO: ExistingBodyPhotoInfo = {
+  hasExistingPhoto: false,
+  existingPhotoUrl: null,
+  source: null,
+  hasCompletedScan: false,
+};
+
 export default function BodyScanScreen() {
   const [phase, setPhase] = useState<ScanPhase>('instructions');
   const [isRecording, setIsRecording] = useState(false);
   const [videoUri, setVideoUri] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checkingExisting, setCheckingExisting] = useState(true);
+  const [existingPhoto, setExistingPhoto] = useState<ExistingBodyPhotoInfo>(EMPTY_EXISTING_PHOTO);
   const [permission, requestPermission] = useCameraPermissions();
   const [facing, setFacing] = useState<'front' | 'back'>('front');
   const cameraRef = useRef<CameraView>(null);
   const { session } = useAuth();
   const navigation = useNavigation();
+
+  // Detect any existing valid body photo / completed scan on file so onboarding never force-loops
+  useEffect(() => {
+    let active = true;
+
+    const loadExistingBodyPhoto = async () => {
+      if (!session?.user?.id) {
+        if (active) setCheckingExisting(false);
+        return;
+      }
+
+      try {
+        const { data, error: profileErr } = await supabase
+          .from('profiles')
+          .select('model_photo_url, body_scan_photos, body_scan_status')
+          .eq('id', session.user.id)
+          .single();
+
+        if (!active) return;
+        if (!profileErr && data) {
+          setExistingPhoto(resolveExistingBodyPhoto(data));
+        }
+      } catch {
+        // Fail-open to normal instructions if profile lookup fails
+      } finally {
+        if (active) setCheckingExisting(false);
+      }
+    };
+
+    void loadExistingBodyPhoto();
+
+    return () => {
+      active = false;
+    };
+  }, [session?.user?.id]);
+
+  const hasEscapeHatch = existingPhoto.hasExistingPhoto || existingPhoto.hasCompletedScan;
+
+  const handleKeepExistingPhoto = useCallback(() => {
+    navigation.navigate('MainTabs' as never);
+  }, [navigation]);
 
   const handleStartScan = async () => {
     try {
@@ -47,14 +111,14 @@ export default function BodyScanScreen() {
       setVideoUri(null);
       setError(null);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to start camera';
-      setError(msg);
-      Alert.alert('Error', msg);
+      const classified = classifyBodyPhotoError(err);
+      setError(classified.message);
+      Alert.alert(classified.title, classified.message);
     }
   };
 
   const toggleFacing = useCallback(() => {
-    setFacing(prev => (prev === 'front' ? 'back' : 'front'));
+    setFacing((prev) => (prev === 'front' ? 'back' : 'front'));
   }, []);
 
   const startRecording = useCallback(async () => {
@@ -79,7 +143,7 @@ export default function BodyScanScreen() {
     if (!cameraRef.current || !isRecording) return;
     try {
       await cameraRef.current.stopRecording();
-    } catch (err) {
+    } catch {
       // stopRecording may throw if already stopped
     }
     setIsRecording(false);
@@ -100,49 +164,33 @@ export default function BodyScanScreen() {
     try {
       const fileName = `body-scan/${session.user.id}/${Date.now()}.mp4`;
 
-      // Remove any previous scan data before starting a new one
+      // Read existing scan paths for post-success cleanup ONLY — never wipe prior valid data
+      // before the replacement upload succeeds.
       const { data: existing } = await supabase
         .from('profiles')
         .select('body_scan_photos')
         .eq('id', session.user.id)
         .single();
 
-      if (existing?.body_scan_photos?.length) {
-        // Delete old scan video from storage
-        const oldPath = existing.body_scan_photos[0].split('/').slice(-2).join('/');
-        await supabase.storage.from('body-scans').remove([oldPath]);
-      }
+      const oldScanVideoUrl = existing?.body_scan_photos?.[0] ?? null;
 
-      // Reset profile scan data
-      await supabase
-        .from('profiles')
-        .update({
-          body_scan_status: 'uploading',
-          body_scan_progress: 0,
-          body_scan_message: '',
-          body_measurements: null,
-          body_scan_photos: [],
-          lora_url: null,
-        })
-        .eq('id', session.user.id);
-
-      // Read file as base64, then upload via Supabase client
+      // Read file as base64 and upload to storage BEFORE mutating profile fields
       const base64 = await FileSystem.readAsStringAsync(videoUri, {
         encoding: FileSystem.EncodingType.Base64,
       });
 
-      const { data, error } = await supabase.storage
+      const { error: uploadErr } = await supabase.storage
         .from('body-scans')
         .upload(fileName, decodeBase64(base64), {
           contentType: 'video/mp4',
           upsert: true,
         });
 
-      if (error) throw error;
+      if (uploadErr) throw uploadErr;
 
-      const { data: { publicUrl } } = supabase.storage
-        .from('body-scans')
-        .getPublicUrl(fileName);
+      const {
+        data: { publicUrl },
+      } = supabase.storage.from('body-scans').getPublicUrl(fileName);
 
       const { error: updateError } = await supabase
         .from('profiles')
@@ -157,13 +205,21 @@ export default function BodyScanScreen() {
 
       if (updateError) throw updateError;
 
+      // Best-effort cleanup of previous scan video only after the new upload & profile update succeed
+      if (oldScanVideoUrl && /\.mp4(\?.*)?$/i.test(oldScanVideoUrl)) {
+        const oldPath = oldScanVideoUrl.split('/').slice(-2).join('/').split('?')[0];
+        if (oldPath && oldPath !== fileName) {
+          await supabase.storage.from('body-scans').remove([oldPath]).catch(() => {});
+        }
+      }
+
       navigation.navigate('ScanProgress' as never);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Upload failed';
-      setError(msg);
+      const classified = classifyBodyPhotoError(err);
+      setError(classified.message);
       setPhase('camera');
       setIsUploading(false);
-      Alert.alert('Upload Error', msg);
+      Alert.alert(classified.title, classified.message);
     }
   }, [session, videoUri, navigation]);
 
@@ -178,9 +234,30 @@ export default function BodyScanScreen() {
           videoQuality="720p"
         >
           <View style={styles.cameraOverlay}>
+            <TouchableOpacity
+              style={styles.cameraBackButton}
+              onPress={() => {
+                if (hasEscapeHatch) {
+                  handleKeepExistingPhoto();
+                } else {
+                  setPhase('instructions');
+                }
+              }}
+            >
+              <Text style={styles.flipButtonText}>
+                {hasEscapeHatch ? 'Keep Existing' : '← Back'}
+              </Text>
+            </TouchableOpacity>
+
             <TouchableOpacity style={styles.flipButton} onPress={toggleFacing}>
               <Text style={styles.flipButtonText}>⟳ Flip</Text>
             </TouchableOpacity>
+
+            {error && (
+              <View style={styles.cameraErrorBanner}>
+                <Text style={styles.cameraErrorText}>{error}</Text>
+              </View>
+            )}
 
             {videoUri ? (
               <View style={styles.previewOverlay}>
@@ -211,9 +288,7 @@ export default function BodyScanScreen() {
                   </TouchableOpacity>
                 </View>
 
-                {isRecording && (
-                  <Text style={styles.recordingIndicator}>● REC</Text>
-                )}
+                {isRecording && <Text style={styles.recordingIndicator}>● REC</Text>}
               </>
             )}
           </View>
@@ -231,26 +306,57 @@ export default function BodyScanScreen() {
           style={styles.cancelUploadButton}
           onPress={() => {
             setPhase('camera');
-            setVideoUri(null);
             setIsUploading(false);
             setError(null);
           }}
         >
           <Text style={styles.cancelUploadText}>Cancel</Text>
         </TouchableOpacity>
+        {hasEscapeHatch && (
+          <TouchableOpacity
+            style={styles.secondaryEscapeButton}
+            onPress={handleKeepExistingPhoto}
+            testID="uploading-keep-existing-btn"
+          >
+            <Text style={styles.secondaryEscapeText}>Keep Existing Photo</Text>
+          </TouchableOpacity>
+        )}
       </View>
     );
   }
 
   return (
-    <View style={styles.container}>
+    <ScrollView contentContainerStyle={styles.container}>
       <Text style={styles.title}>Body Scan Setup</Text>
+
+      {checkingExisting ? (
+        <ActivityIndicator size="small" color="#007AFF" style={styles.checkingIndicator} />
+      ) : hasEscapeHatch ? (
+        <View style={styles.existingPhotoCard} testID="existing-body-photo-card">
+          <Text style={styles.existingPhotoTitle}>Body photo already on file</Text>
+          <Text style={styles.existingPhotoSubtitle}>
+            You already have a valid body photo saved. You can keep using it and skip re-capture, or record a new scan below.
+          </Text>
+          {existingPhoto.existingPhotoUrl && (
+            <Image
+              source={{ uri: existingPhoto.existingPhotoUrl }}
+              style={styles.existingPhotoPreview}
+              resizeMode="contain"
+            />
+          )}
+          <TouchableOpacity
+            style={styles.button}
+            onPress={handleKeepExistingPhoto}
+            testID="keep-existing-photo-btn"
+          >
+            <Text style={styles.buttonText}>Keep Existing Photo</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       <View style={styles.instructionsContainer}>
         <Text style={styles.instructionsTitle}>Instructions</Text>
-        <Text style={styles.instructions}>
-          Record a 360° video of yourself:
-        </Text>
+        <Text style={styles.instructions}>Record a 360° video of yourself:</Text>
         <Text style={styles.bullet}>• Wear form-fitting clothing</Text>
         <Text style={styles.bullet}>• Stand in good lighting</Text>
         <Text style={styles.bullet}>• Slowly turn 360° in front of the camera</Text>
@@ -261,25 +367,28 @@ export default function BodyScanScreen() {
       {error && (
         <View style={styles.errorContainer}>
           <Text style={styles.errorText}>{error}</Text>
-          <TouchableOpacity
-            style={styles.retryButton}
-            onPress={() => setError(null)}
-          >
+          <TouchableOpacity style={styles.retryButton} onPress={() => setError(null)}>
             <Text style={styles.retryButtonText}>Dismiss</Text>
           </TouchableOpacity>
         </View>
       )}
 
-      <TouchableOpacity style={styles.button} onPress={handleStartScan}>
-        <Text style={styles.buttonText}>Start Body Scan</Text>
+      <TouchableOpacity
+        style={hasEscapeHatch ? styles.secondaryButton : styles.button}
+        onPress={handleStartScan}
+        testID="start-body-scan-btn"
+      >
+        <Text style={hasEscapeHatch ? styles.secondaryButtonText : styles.buttonText}>
+          {hasEscapeHatch ? 'Replace with New Body Scan' : 'Start Body Scan'}
+        </Text>
       </TouchableOpacity>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
+    flexGrow: 1,
     backgroundColor: 'white',
     padding: 20,
     justifyContent: 'center',
@@ -288,13 +397,45 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: 'bold',
     textAlign: 'center',
-    marginBottom: 30,
+    marginBottom: 24,
+  },
+  checkingIndicator: {
+    marginBottom: 16,
+  },
+  existingPhotoCard: {
+    backgroundColor: '#F0F7FF',
+    borderWidth: 1,
+    borderColor: '#B8DAFF',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 20,
+    alignItems: 'center',
+  },
+  existingPhotoTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#0B4F9C',
+    marginBottom: 6,
+  },
+  existingPhotoSubtitle: {
+    fontSize: 14,
+    color: '#3A5A7C',
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 14,
+  },
+  existingPhotoPreview: {
+    width: 120,
+    height: 160,
+    borderRadius: 8,
+    backgroundColor: '#E5EDF5',
+    marginBottom: 14,
   },
   instructionsContainer: {
     backgroundColor: '#f8f9fa',
     borderRadius: 12,
     padding: 20,
-    marginBottom: 30,
+    marginBottom: 24,
   },
   instructionsTitle: {
     fontSize: 18,
@@ -324,11 +465,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: 30,
     borderRadius: 8,
     alignItems: 'center',
+    width: '100%',
   },
   buttonText: {
     color: 'white',
     fontSize: 16,
     fontWeight: 'bold',
+  },
+  secondaryButton: {
+    backgroundColor: '#f0f0f0',
+    paddingVertical: 14,
+    paddingHorizontal: 24,
+    borderRadius: 8,
+    alignItems: 'center',
+    width: '100%',
+  },
+  secondaryButtonText: {
+    color: '#333',
+    fontSize: 15,
+    fontWeight: '600',
   },
   errorContainer: {
     backgroundColor: '#ffebee',
@@ -367,6 +522,15 @@ const styles = StyleSheet.create({
     paddingBottom: 50,
     alignItems: 'center',
   },
+  cameraBackButton: {
+    position: 'absolute',
+    top: 60,
+    left: 20,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+  },
   flipButton: {
     position: 'absolute',
     top: 60,
@@ -380,6 +544,19 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 16,
     fontWeight: '600',
+  },
+  cameraErrorBanner: {
+    backgroundColor: 'rgba(198,40,40,0.9)',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 8,
+    marginHorizontal: 20,
+    marginBottom: 14,
+  },
+  cameraErrorText: {
+    color: 'white',
+    fontSize: 14,
+    textAlign: 'center',
   },
   cameraHint: {
     color: 'white',
@@ -477,6 +654,17 @@ const styles = StyleSheet.create({
   cancelUploadText: {
     color: '#666',
     fontSize: 14,
+    fontWeight: '600',
+  },
+  secondaryEscapeButton: {
+    marginTop: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    alignSelf: 'center',
+  },
+  secondaryEscapeText: {
+    color: '#007AFF',
+    fontSize: 15,
     fontWeight: '600',
   },
 });

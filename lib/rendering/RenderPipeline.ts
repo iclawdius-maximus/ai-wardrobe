@@ -1,11 +1,30 @@
 import { RenderService, RenderProgressCallback } from './RenderService';
 import { RenderRequest, RenderResult, RenderStatus } from './types';
 import { supabase } from '../supabase';
-import { RenderCache, Garment } from '../database.types';
-import { FashnService } from './FashnService';
+import { RenderCache } from '../database.types';
+import { ENGINE_BASE_URL } from './FashnService';
+import { resolveExistingBodyPhoto } from '../bodyPhoto';
 
 // One garment per category slot: bottom, top, dress, outerwear, shoes, accessory
 export const MAX_GARMENTS_PER_RENDER = 6;
+
+export const ENGINE_RENDER_NOT_WIRED_CODE = 'ENGINE_RENDER_NOT_WIRED' as const;
+
+export class EngineRenderNotWiredError extends Error {
+  public readonly code = ENGINE_RENDER_NOT_WIRED_CODE;
+  public readonly engineBaseUrl: string;
+  public readonly stagedPipelinePath = 'deprecated-ai-wardrobe/app/staged/services/stagedPipeline.ts';
+
+  constructor(engineBaseUrl: string = ENGINE_BASE_URL) {
+    super(
+      `${ENGINE_RENDER_NOT_WIRED_CODE}: Prototype RenderPipeline is not yet wired to the self-hosted engine (${engineBaseUrl}). ` +
+        'All try-on renders must run on open-source FASHN VTON v1.5 weights via the staged pipeline ' +
+        '(deprecated-ai-wardrobe/app/staged/services/stagedPipeline.ts).'
+    );
+    this.name = 'EngineRenderNotWiredError';
+    this.engineBaseUrl = engineBaseUrl;
+  }
+}
 
 export class RenderPipeline {
   private renderService: RenderService;
@@ -90,126 +109,20 @@ export class RenderPipeline {
     }
   }
 
-  private readonly LAYER_ORDER: Record<string, number> = {
-    bottom: 0,
-    top: 1,
-    dress: 2,
-    outerwear: 3,
-    shoes: 4,
-    accessory: 5,
-  };
-
   private async runInference(
-    request: RenderRequest,
-    onProgress?: RenderProgressCallback
+    _request: RenderRequest,
+    _onProgress?: RenderProgressCallback
   ): Promise<RenderResult> {
-    const apiKey = process.env.EXPO_PUBLIC_FASHN_API_KEY;
-    if (!apiKey) {
-      throw new Error('FASHN_API_KEY is not configured. Add EXPO_PUBLIC_FASHN_API_KEY to your .env.local file.');
-    }
-
-    const fashn = new FashnService(apiKey);
-
-    onProgress?.({ status: RenderStatus.PROCESSING, progress: 50, message: 'Loading garment data...' });
-
-    const garmentIds = request.garment_ids.slice(0, MAX_GARMENTS_PER_RENDER);
-    const garments: Garment[] = [];
-
-    for (const id of garmentIds) {
-      const { data, error } = await supabase
-        .from('garments')
-        .select('*')
-        .eq('id', id)
-        .single();
-      if (error || !data) {
-        const errMsg = error?.message ? (typeof error.message === 'string' ? error.message : JSON.stringify(error.message)) : 'Not found';
-        throw new Error(`Failed to load garment ${id}: ${errMsg}`);
-      }
-      const garment = data as Garment;
-      if (!garment.segmented_url && !garment.image_url) {
-        throw new Error(`Garment ${garment.nickname || id} has no image URL`);
-      }
-      garments.push(garment);
-    }
-
-    onProgress?.({ status: RenderStatus.PROCESSING, progress: 55, message: 'Loading model photo...' });
-
-    const modelImageUrl = await this.getModelPhotoUrl(request.user_id);
-    if (!modelImageUrl) {
-      throw new Error('No model photo found. Please upload a front-facing photo from the Profile tab before rendering outfits.');
-    }
-
-    const sortedGarments = [...garments].sort((a, b) =>
-      (this.LAYER_ORDER[a.type] ?? 99) - (this.LAYER_ORDER[b.type] ?? 99)
-    );
-
-    let currentModelImage = modelImageUrl;
-    const totalSteps = sortedGarments.length;
-
-    for (let i = 0; i < totalSteps; i++) {
-      const garment = sortedGarments[i];
-      const garmentImageUrl = garment.segmented_url || garment.image_url;
-      const stepNum = i + 1;
-      const baseProgress = 60 + Math.round((i / totalSteps) * 35);
-      const garmentLabel = garment.nickname || garment.type;
-
-      onProgress?.({
-        status: RenderStatus.PROCESSING,
-        progress: baseProgress,
-        message: `Rendering garment ${stepNum} of ${totalSteps}: ${garmentLabel}...`,
-      });
-
-      const stepProgress = (message: string) => {
-        onProgress?.({
-          status: RenderStatus.PROCESSING,
-          progress: baseProgress + 5,
-          message: `[${garmentLabel}] ${message}`,
-        });
-      };
-
-      if (this.requiresTryOnMax(garment.type)) {
-        // FASHN tryon-v1.6 only supports tops, bottoms, and one-pieces.
-        // Footwear and accessories require tryon-max with product_image.
-        currentModelImage = await fashn.runTryOnMax(
-          {
-            model_image: currentModelImage,
-            product_image: garmentImageUrl!,
-            resolution: '1k',
-            generation_mode: 'balanced',
-            num_images: 1,
-            output_format: 'png',
-          },
-          stepProgress
-        );
-      } else {
-        const category = this.mapGarmentTypeToCategory(garment.type);
-        currentModelImage = await fashn.runTryOn(
-          {
-            model_image: currentModelImage,
-            garment_image: garmentImageUrl!,
-            category,
-            mode: 'balanced',
-            garment_photo_type: 'auto',
-            num_samples: 1,
-            output_format: 'png',
-          },
-          stepProgress
-        );
-      }
-    }
-
-    const cacheKey = this.generateCacheKey(request);
-    return {
-      image_url: currentModelImage,
-      cache_key: cacheKey,
-      timestamp: Date.now(),
-    };
+    // Paid hosted try-on APIs are strictly forbidden. The prototype 3-tab flow does not
+    // yet register avatars (/v2/avatar) or digitize garments (/v2/garments/digitize)
+    // against the self-hosted engine, so fail fast until wired to the staged pipeline.
+    throw new EngineRenderNotWiredError(ENGINE_BASE_URL);
   }
 
-  private async getModelPhotoUrl(userId: string): Promise<string | null> {
+  public async getModelPhotoUrl(userId: string): Promise<string | null> {
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
-      .select('model_photo_url')
+      .select('model_photo_url, body_scan_photos')
       .eq('id', userId)
       .single();
 
@@ -218,29 +131,7 @@ export class RenderPipeline {
       console.warn('Failed to fetch profile for model image:', errMsg);
     }
 
-    if (profile?.model_photo_url) {
-      return profile.model_photo_url;
-    }
-
-    return null;
-  }
-
-  private requiresTryOnMax(type: string): boolean {
-    return type === 'shoes' || type === 'accessory';
-  }
-
-  private mapGarmentTypeToCategory(type: string): 'tops' | 'bottoms' | 'one-pieces' | 'auto' {
-    switch (type) {
-      case 'top':
-      case 'outerwear':
-        return 'tops';
-      case 'bottom':
-        return 'bottoms';
-      case 'dress':
-        return 'one-pieces';
-      default:
-        return 'auto';
-    }
+    return resolveExistingBodyPhoto(profile).existingPhotoUrl;
   }
 
   private generateCacheKey(request: RenderRequest): string {
