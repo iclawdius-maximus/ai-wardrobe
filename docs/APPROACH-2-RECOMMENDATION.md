@@ -177,7 +177,7 @@ Promote Backup to active production (or hybrid tier) if **any** of the following
    - Strictly **capture, local completeness validation, JPEG resize, upload, HTTPS job trigger/poll, and display**.
    - **Zero** vendor AI API keys in app binaries or `EXPO_PUBLIC_*` env vars.
 2. **Engine Server (Stateless HTTP Orchestrator — e.g., lightweight FastAPI service on Fly.io / Railway / existing VPS, backed by Supabase Postgres & Storage):**
-   - Owns all API secrets (`GEMINI_API_KEY`, `FASHN_API_KEY`, `FAL_KEY`).
+   - Owns all API secrets. Policy (2026-12-19): NO FASHN paid API key — the engine runs only open-source model weights (FASHN VTON v1.5, Qwen Image Edit, self-hosted); no `FASHN_API_KEY` is provisioned or permitted.
    - Executes all fast deterministic CPU logic (pixel-to-cm photogrammetry, Ramanujan + tape reconciliation, Analytical Fit Engine, proportion-drift checks, render cache lookups).
    - Exposes clean REST endpoints consumed by `lib/approach2/pipeline.ts`:
      - `POST /v2/measure` — runs Stage 2 Measurement Oracle
@@ -289,7 +289,7 @@ At completion of `A2-4`, assemble a **3-column visual comparison sheet** per sub
 
 ## 8. Recommended Next Steps (Upon J Sign-Off)
 
-1. **Approve Primary (`C + D + B-light + A`) + Backup (`CatVTON` metric-masked) selection** and provision API keys (`GEMINI_API_KEY`, `FASHN_API_KEY`, `FAL_KEY`) strictly on the Engine Server (never in Expo or on iMac).
+1. **Approve Primary (`C + D + B-light + A`) + Backup (`CatVTON` metric-masked) selection** and provision API keys (no FASHN key — open weights only per 2026-12-19 policy) strictly on the Engine Server (never in Expo or on iMac).
 2. **Stand up the minimal Engine Server** (4 stateless endpoints + Supabase Storage `approach2-artifacts` bucket + render cache table).
 3. **Wire `lib/approach2/pipeline.ts` + minor Lab UI extensions** (independent `measure` stage status, `G1–G6` test garment picker, preview image cards, and Fit Delta readout).
 4. **Run Gate `A2-1` first** on the 3 test subjects to verify `< 2.0 cm` calibrated MAE before spending time on downstream try-on tuning.
