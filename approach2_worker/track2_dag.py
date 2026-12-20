@@ -57,6 +57,7 @@ from .metric_fit_guide import (
     GeneratedPassMask,
     build_mask_for_pass,
     derive_keyed_fit_deltas,
+    filter_fit_deltas_for_layers,
     landmarks_from_keypoints,
 )
 from .perception import (
@@ -83,6 +84,25 @@ from .vram_manager import VRAMResidencyManager
 from .zindex_compiler import CompiledOutfitPlan, CompiledPass, compile_outfit_plan
 
 Track2BackendName = str  # 'fitdit' | 'catvton' | 'fashn15'
+
+ENGINE_FITDIT_UNSUPPORTED: str = "ENGINE_FITDIT_UNSUPPORTED"
+
+
+class EngineFitDiTUnsupportedError(RuntimeError):
+    """Structured error raised when FitDiT cannot load on the deployed `diffusers`
+    version (e.g. `StableDiffusion3TryOnPipeline` removed from diffusers).
+    """
+
+    error_code: str = ENGINE_FITDIT_UNSUPPORTED
+
+    def __init__(self, detail: str = "") -> None:
+        msg = (
+            f"{ENGINE_FITDIT_UNSUPPORTED}: {detail}"
+            if detail
+            else ENGINE_FITDIT_UNSUPPORTED
+        )
+        super().__init__(msg)
+        self.detail = detail
 
 DEFAULT_ENGINE_VERSION: str = "a2-v2.0"
 LAYER_ASSET_ENGINE: str = "track2_vton"
@@ -942,7 +962,7 @@ class SinglePassVTONAdapter:
         layer_dict.setdefault("size", str(ctx.get("size") or "M"))
         raw_styling = ctx.get("raw_styling") or {}
         px_per_cm = float(ctx.get("px_per_cm") or 4.8)
-        fit_deltas = ctx.get("fit_deltas")
+        fit_deltas = filter_fit_deltas_for_layers(ctx.get("fit_deltas"), [layer_dict])
 
         engine = self.track1_fallback
         if engine is None:
@@ -993,9 +1013,15 @@ class SinglePassVTONAdapter:
             # BoyuanJiang/FitDiT (SD3/DiT VTON w/ dilated-relaxed masks)
             from diffusers import DiffusionPipeline  # type: ignore
 
-            pipe = DiffusionPipeline.from_pretrained(
-                self.model_id, torch_dtype=dtype, trust_remote_code=True
-            )
+            try:
+                pipe = DiffusionPipeline.from_pretrained(
+                    self.model_id, torch_dtype=dtype, trust_remote_code=True
+                )
+            except AttributeError as exc:
+                raise EngineFitDiTUnsupportedError(
+                    f"BoyuanJiang/FitDiT ({self.model_id}) requires a diffusers pipeline class "
+                    f"missing from the deployed diffusers package ({exc}); use backend='fashn15' instead"
+                ) from exc
             if device == "cuda":
                 pipe.to("cuda")
             return pipe
@@ -1216,7 +1242,7 @@ class Track2OcclusionDAG:
         landmarks = landmarks_from_keypoints(ref_perc.keypoints, width, height, px_per_cm)
 
         # Derive keyed fit deltas identically to Track 1 so IP-5 targets are 1:1 comparable
-        effective_fit_deltas = list(fit_deltas) if fit_deltas else []
+        effective_fit_deltas = filter_fit_deltas_for_layers(fit_deltas, raw_layers)
         if not effective_fit_deltas and raw_layers:
             ref_fg_ys = (
                 np.where(ref_perc.foreground_matte > 0.5)[0]
@@ -2236,12 +2262,14 @@ class Track2OcclusionDAG:
                     ref_perc.body_height_px,
                 )
                 ip4 = evaluate_ip4_vertical_proportions(ref_perc, lck_perc, height)
+                rendered_pass_slots = {p.slot for p in executable_passes[: pass_pos + 1]}
                 ip5 = evaluate_ip5_garment_fit(
                     ref_perc,
                     lck_perc,
                     height,
                     fit_deltas=effective_fit_deltas,
                     clamped_garment_mask=lck_garm_clamped,
+                    active_slots=rendered_pass_slots,
                 )
                 print(
                     f"[track2] IP-4 VERTICAL QA (pass {cpass.pass_index} attempt {attempt}): "
@@ -2259,6 +2287,7 @@ class Track2OcclusionDAG:
                     f"chest_w={ip5.chest_w_px:.1f}/{ip5.max_chest_w_px:.1f}px "
                     f"waist_w={ip5.waist_w_px:.1f}/{ip5.max_waist_w_px:.1f}px(ok={ip5.width_ok}) "
                     f"pant_hem_y={ip5.pant_hem_y:.1f}(ankle={ip5.ankle_y:.1f},err={ip5.pant_hem_err_px:.1f}px,ok={ip5.pant_hem_ok}) "
+                    f"upper_checked={ip5.upper_checked} lower_checked={ip5.lower_checked} "
                     f"passed={ip5.passed}"
                 )
 
@@ -2461,12 +2490,14 @@ class Track2OcclusionDAG:
                     ref_perc.body_height_px,
                 )
                 fb_ip4 = evaluate_ip4_vertical_proportions(ref_perc, fb_lck_perc, height)
+                fb_rendered_slots = {p.slot for p in executable_passes[: pass_pos + 1]}
                 fb_ip5 = evaluate_ip5_garment_fit(
                     ref_perc,
                     fb_lck_perc,
                     height,
                     fit_deltas=effective_fit_deltas,
                     clamped_garment_mask=fb_lck_garm_clamped,
+                    active_slots=fb_rendered_slots,
                 )
                 fb_shoes_qa = evaluate_shoes_qa(fb_lck_perc, ref_perc, img_h=height)
                 print(

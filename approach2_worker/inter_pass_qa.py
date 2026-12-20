@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import numpy as np
 from scipy.ndimage import sobel
@@ -212,6 +212,8 @@ class IP5Result:
     pant_hem_ok: bool
     passed: bool
     reason: str = ""
+    upper_checked: bool = True
+    lower_checked: bool = True
 
 
 @dataclass(frozen=True)
@@ -294,6 +296,8 @@ class InterPassQAReport:
                     "ip5_pant_hem_err_px": round(self.ip5.pant_hem_err_px, 1),
                     "ip5_pant_hem_ok": self.ip5.pant_hem_ok,
                     "ip5_reason": self.ip5.reason,
+                    "ip5_upper_checked": self.ip5.upper_checked,
+                    "ip5_lower_checked": self.ip5.lower_checked,
                 }
             )
         if self.shoes_qa is not None:
@@ -610,6 +614,38 @@ def evaluate_ip4_vertical_proportions(
     )
 
 
+IP5_UPPER_BODY_SLOTS = frozenset({"inner_top", "mid_layer", "outerwear", "one_piece"})
+IP5_LOWER_BODY_SLOTS = frozenset({"bottom", "legwear"})
+
+
+def _resolve_ip5_present_slots(
+    *,
+    layers: Optional[List[Dict[str, Any]]] = None,
+    active_slots: Optional[Iterable[str]] = None,
+) -> Optional[Set[str]]:
+    """Extract normalized present outfit slot names for IP-5 applicability gating.
+
+    Returns ``None`` when neither ``layers`` nor ``active_slots`` is supplied so
+    legacy callers that omit outfit layer metadata preserve historical behavior.
+    """
+    if active_slots is not None:
+        return {str(s).strip().lower() for s in active_slots if str(s or "").strip()}
+    if layers is not None:
+        out: Set[str] = set()
+        for item in layers:
+            if isinstance(item, dict):
+                garment = item.get("garment")
+                garment_dict = garment if isinstance(garment, dict) else {}
+                raw_slot = item.get("slot") or garment_dict.get("slot") or ""
+            else:
+                raw_slot = getattr(item, "slot", "") or ""
+            norm = str(raw_slot).strip().lower()
+            if norm:
+                out.add(norm)
+        return out
+    return None
+
+
 def evaluate_ip5_garment_fit(
     ref_perc: Any,
     cand_perc: Any,
@@ -617,13 +653,20 @@ def evaluate_ip5_garment_fit(
     *,
     fit_deltas: Optional[List[Dict[str, Any]]] = None,
     clamped_garment_mask: Optional[np.ndarray] = None,
+    layers: Optional[List[Dict[str, Any]]] = None,
+    active_slots: Optional[Iterable[str]] = None,
 ) -> IP5Result:
     """Gate IP-5 (v33): Measurable geometric garment-fit QA on candidate garment mask vs ref landmarks:
-      (a) jacket/top hem y within 0.02*h of waist/hip-line target
-      (b) sleeve end y within 0.03*h of wrist y
-      (c) garment silhouette width at chest & waist <= body width * (1 + ease_cm/body_cm) + 8px
-      (d) pant hem within ankle band (0.035*h of ankle y)
+      (a) jacket/top hem y within 0.02*h of waist/hip-line target (only if upper-body layer present)
+      (b) sleeve end y within 0.03*h of wrist y (only if upper-body layer present)
+      (c) garment silhouette width at chest & waist <= body width * (1 + ease_cm/body_cm) + 8px (only if upper-body layer present)
+      (d) pant hem within ankle band (0.035*h of ankle y) (only if bottom/legwear layer present)
     """
+    # J render 2026-12-20 job 4078d605: shoes-only outfit burned retries on phantom jacket/sleeve fit checks
+    present_slots = _resolve_ip5_present_slots(layers=layers, active_slots=active_slots)
+    check_upper = True if present_slots is None else bool(present_slots & IP5_UPPER_BODY_SLOTS)
+    check_lower = True if present_slots is None else bool(present_slots & IP5_LOWER_BODY_SLOTS)
+
     ref_fg = getattr(ref_perc, "foreground_matte", None)
     ref_kps = getattr(ref_perc, "keypoints", None) or {}
     cand_parsing = getattr(cand_perc, "parsing_map", None)
@@ -672,41 +715,56 @@ def evaluate_ip5_garment_fit(
         lower_b = np.zeros((h, w), dtype=bool)
         lower_b[int(max(0, waist_y)) :, :] = garm_b[int(max(0, waist_y)) :, :]
 
-    # (a) Jacket/top hem y vs hip/waist target (hip midpoint minus outerwear allowance)
+    # (a) Jacket/top hem y vs hip/waist target (only when an upper-body layer exists)
     target_hem_y = hip_y - 0.015 * bh
     torso_x0, torso_x1 = max(0, int(round(sh_x0))), min(w, int(round(sh_x1)))
-    upper_torso_ys = np.where(upper_b[:, torso_x0:torso_x1])[0] if torso_x1 > torso_x0 else np.where(upper_b)[0]
-    if len(upper_torso_ys) > 20:
-        jacket_hem_y = float(np.percentile(upper_torso_ys, 97))
-    elif np.any(upper_b):
-        jacket_hem_y = float(np.percentile(np.where(upper_b)[0], 95))
+    hem_tol_px = 0.02 * float(h)
+    if check_upper:
+        upper_torso_ys = np.where(upper_b[:, torso_x0:torso_x1])[0] if torso_x1 > torso_x0 else np.where(upper_b)[0]
+        if len(upper_torso_ys) > 20:
+            jacket_hem_y = float(np.percentile(upper_torso_ys, 97))
+        elif np.any(upper_b):
+            jacket_hem_y = float(np.percentile(np.where(upper_b)[0], 95))
+        else:
+            jacket_hem_y = target_hem_y
+        hem_err_px = abs(jacket_hem_y - target_hem_y)
+        hem_ok = hem_err_px <= hem_tol_px
     else:
         jacket_hem_y = target_hem_y
-    hem_tol_px = 0.02 * float(h)
-    hem_err_px = abs(jacket_hem_y - target_hem_y)
-    hem_ok = hem_err_px <= hem_tol_px
+        hem_err_px = 0.0
+        hem_ok = True
 
-    # (b) Sleeve end y vs wrist y (measure outer arm columns of upper garment)
-    arm_mask = upper_b.copy()
-    if torso_x1 > torso_x0:
-        arm_mask[:, torso_x0:torso_x1] = False
-    arm_ys = np.where(arm_mask)[0]
-    if len(arm_ys) > 20:
-        sleeve_end_y = float(np.percentile(arm_ys, 97))
-    else:
-        sleeve_end_y = jacket_hem_y
+    # (b) Sleeve end y vs wrist y (only when an upper-body layer exists)
     sleeve_tol_px = 0.03 * float(h)
-    sleeve_err_px = abs(sleeve_end_y - wrist_y)
-    sleeve_ok = sleeve_err_px <= sleeve_tol_px
+    if check_upper:
+        arm_mask = upper_b.copy()
+        if torso_x1 > torso_x0:
+            arm_mask[:, torso_x0:torso_x1] = False
+        arm_ys = np.where(arm_mask)[0]
+        if len(arm_ys) > 20:
+            sleeve_end_y = float(np.percentile(arm_ys, 97))
+        else:
+            sleeve_end_y = jacket_hem_y
+        sleeve_err_px = abs(sleeve_end_y - wrist_y)
+        sleeve_ok = sleeve_err_px <= sleeve_tol_px
+    else:
+        sleeve_end_y = wrist_y
+        sleeve_err_px = 0.0
+        sleeve_ok = True
 
     # (c) Garment silhouette width at chest/waist <= body width * (1 + ease_cm/body_cm) + 8px
+    #     (only when an upper-body layer exists)
     ease_ratio = 0.12
-    for fd in fit_deltas or []:
-        if str(fd.get("slot")) in ("outerwear", "inner_top"):
-            pe = fd.get("primary_ease_cm")
-            bm = (fd.get("body_measurements_cm") or {}).get("chest_cm")
-            if isinstance(pe, (int, float)) and isinstance(bm, (int, float)) and bm > 20.0:
-                ease_ratio = max(0.05, min(0.22, float(pe) / float(bm)))
+    if check_upper:
+        for fd in fit_deltas or []:
+            fd_slot = str(fd.get("slot") or "").strip().lower()
+            if fd_slot in ("outerwear", "inner_top", "mid_layer", "one_piece") and (
+                present_slots is None or fd_slot in present_slots
+            ):
+                pe = fd.get("primary_ease_cm")
+                bm = (fd.get("body_measurements_cm") or {}).get("chest_cm")
+                if isinstance(pe, (int, float)) and isinstance(bm, (int, float)) and bm > 20.0:
+                    ease_ratio = max(0.05, min(0.22, float(pe) / float(bm)))
 
     def _band_width(mask_b: np.ndarray, y_center: float) -> float:
         yc = int(round(y_center))
@@ -725,32 +783,42 @@ def evaluate_ip5_garment_fit(
 
     max_chest_w = ref_chest_w * (1.0 + ease_ratio) + 8.0
     max_waist_w = ref_waist_w * (1.0 + ease_ratio) + 8.0
-    cand_chest_w = _band_width(upper_b if np.any(upper_b) else garm_b, chest_y)
-    cand_waist_w = _band_width(garm_b, waist_y)
-    width_ok = (cand_chest_w <= max_chest_w) and (cand_waist_w <= max_waist_w)
+    if check_upper:
+        cand_chest_w = _band_width(upper_b if np.any(upper_b) else garm_b, chest_y)
+        cand_waist_w = _band_width(garm_b, waist_y)
+        width_ok = (cand_chest_w <= max_chest_w) and (cand_waist_w <= max_waist_w)
+    else:
+        cand_chest_w = 0.0
+        cand_waist_w = 0.0
+        width_ok = True
 
-    # (d) Pant hem at ankle band
-    lower_ys = np.where(lower_b)[0]
-    if len(lower_ys) > 20:
-        pant_hem_y = float(np.percentile(lower_ys, 98))
-    elif np.any(garm_b):
-        pant_hem_y = float(np.percentile(np.where(garm_b)[0], 98))
+    # (d) Pant hem at ankle band (only when a bottom/legwear layer exists)
+    ankle_tol_px = 0.035 * float(h)
+    if check_lower:
+        lower_ys = np.where(lower_b)[0]
+        if len(lower_ys) > 20:
+            pant_hem_y = float(np.percentile(lower_ys, 98))
+        elif np.any(garm_b):
+            pant_hem_y = float(np.percentile(np.where(garm_b)[0], 98))
+        else:
+            pant_hem_y = ankle_y
+        pant_hem_err_px = abs(pant_hem_y - ankle_y)
+        pant_hem_ok = pant_hem_err_px <= ankle_tol_px
     else:
         pant_hem_y = ankle_y
-    ankle_tol_px = 0.035 * float(h)
-    pant_hem_err_px = abs(pant_hem_y - ankle_y)
-    pant_hem_ok = pant_hem_err_px <= ankle_tol_px
+        pant_hem_err_px = 0.0
+        pant_hem_ok = True
 
     reasons: List[str] = []
-    if not hem_ok:
+    if check_upper and not hem_ok:
         reasons.append(f"jacket hem y={jacket_hem_y:.0f} vs target {target_hem_y:.0f} (err {hem_err_px:.1f}px > {hem_tol_px:.1f}px)")
-    if not sleeve_ok:
+    if check_upper and not sleeve_ok:
         reasons.append(f"sleeve end y={sleeve_end_y:.0f} vs wrist {wrist_y:.0f} (err {sleeve_err_px:.1f}px > {sleeve_tol_px:.1f}px)")
-    if not width_ok:
+    if check_upper and not width_ok:
         reasons.append(
             f"width excess (chest {cand_chest_w:.0f}>{max_chest_w:.0f}px or waist {cand_waist_w:.0f}>{max_waist_w:.0f}px)"
         )
-    if not pant_hem_ok:
+    if check_lower and not pant_hem_ok:
         reasons.append(f"pant hem y={pant_hem_y:.0f} vs ankle {ankle_y:.0f} (err {pant_hem_err_px:.1f}px > {ankle_tol_px:.1f}px)")
 
     return IP5Result(
@@ -773,6 +841,8 @@ def evaluate_ip5_garment_fit(
         pant_hem_ok=pant_hem_ok,
         passed=len(reasons) == 0,
         reason="; ".join(reasons),
+        upper_checked=check_upper,
+        lower_checked=check_lower,
     )
 
 

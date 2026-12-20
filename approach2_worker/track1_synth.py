@@ -168,6 +168,7 @@ from .metric_fit_guide import (
     build_accessories_post_pass_prompt,
     build_spatial_drape_prompt,
     derive_keyed_fit_deltas,
+    filter_fit_deltas_for_layers,
     landmarks_from_keypoints,
     project_garment_metric_bounds,
 )
@@ -1059,7 +1060,7 @@ class _BaseTrack1Engine:
         # UN-PADDED source image coordinates when aspect_fix=True (isotropic scale
         # maps canvas keypoints back to source pixels and scales px_per_cm cleanly).
         _fit_mode = str(self.debug_flags.get("fit_mode") or "").strip().lower()
-        effective_fit_deltas = list(fit_deltas) if fit_deltas else []
+        effective_fit_deltas = filter_fit_deltas_for_layers(fit_deltas, raw_layers)
         _ref_fg_ys = (
             np.where(ref_perc.foreground_matte > 0.5)[0]
             if ref_perc.foreground_matte is not None and np.any(ref_perc.foreground_matte > 0.5)
@@ -1121,8 +1122,10 @@ class _BaseTrack1Engine:
             print(f"[track1A] FIT_MODE={_fit_mode or 'legacy'} fit_deltas_count={len(effective_fit_deltas)}")
 
         last_shoes_qa: Optional[ShoesQAResult] = None
+        rendered_layers_so_far: List[Dict[str, Any]] = []
         for stage in plan.track1_stages:
             stage_layers = [layer_by_id[gid] for gid in stage.garment_ids if gid in layer_by_id]
+            rendered_layers_so_far.extend(stage_layers)
             # H5 (v24): optional clean prompt override for A/B testing prompt
             # conditioning interference. Set via track1 debug_flags.
             _dbg = getattr(self, "debug_flags", None) or {}
@@ -1330,6 +1333,7 @@ class _BaseTrack1Engine:
                     render_height,
                     fit_deltas=effective_fit_deltas,
                     clamped_garment_mask=lck_garm_clamped,
+                    layers=rendered_layers_so_far,
                 )
                 print(
                     f"[track1A] IP-4 VERTICAL QA (attempt {attempt_num}): "
@@ -1347,6 +1351,7 @@ class _BaseTrack1Engine:
                     f"chest_w={a_ip5.chest_w_px:.1f}/{a_ip5.max_chest_w_px:.1f}px "
                     f"waist_w={a_ip5.waist_w_px:.1f}/{a_ip5.max_waist_w_px:.1f}px(ok={a_ip5.width_ok}) "
                     f"pant_hem_y={a_ip5.pant_hem_y:.1f}(ankle={a_ip5.ankle_y:.1f},err={a_ip5.pant_hem_err_px:.1f}px,ok={a_ip5.pant_hem_ok}) "
+                    f"upper_checked={a_ip5.upper_checked} lower_checked={a_ip5.lower_checked} "
                     f"passed={a_ip5.passed}"
                 )
                 a_shoes_qa: Optional[ShoesQAResult] = None

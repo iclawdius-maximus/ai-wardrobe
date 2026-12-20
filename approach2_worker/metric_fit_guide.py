@@ -790,12 +790,20 @@ def derive_keyed_fit_deltas(
 
     for layer in sorted_layers:
         gid = str(layer.get("garment_id", "garment"))
-        slot = str(layer.get("slot", "inner_top"))
+        garment_dict = layer.get("garment") if isinstance(layer.get("garment"), dict) else {}
+        slot = str(layer.get("slot") or garment_dict.get("slot") or "").strip().lower()
         size = str(layer.get("size", "M"))
-        explicit_specs = layer.get("specs_cm") or (layer.get("garment") or {}).get("specsCm") or {}
-        g_specs = _lookup_garment_specs_cm(slot, size, explicit_specs)
+        explicit_specs = layer.get("specs_cm") or garment_dict.get("specsCm") or {}
 
+        # J render 2026-12-20 job 4078d605: shoes-only outfit burned retries on phantom jacket/sleeve fit checks
+        # Guard slot dispatch strictly so non-upper slots (shoes/accessories/unknown) never fall
+        # through to upper-body shoulder/chest/jacket/sleeve verdicts.
         if slot == "shoes":
+            g_specs = (
+                _lookup_garment_specs_cm(slot, size, explicit_specs)
+                if explicit_specs
+                else {}
+            )
             category = _resolve_layer_category(layer)
             directive = (
                 f"footwear anchored firmly to the floor plane at ankle/feet (~{ankle_pct}%), "
@@ -816,6 +824,7 @@ def derive_keyed_fit_deltas(
                 shoe_delta["category"] = category
             results.append(shoe_delta)
         elif slot == "legwear":
+            g_specs = _lookup_garment_specs_cm("bottom", size, explicit_specs)
             directive = (
                 f"skin-tight legwear contour with smooth waist rise (~{waist_pct}%) down to ankle (~{ankle_pct}%), "
                 "hugging natural leg shape closely with zero fabric drape or loose folds"
@@ -834,6 +843,7 @@ def derive_keyed_fit_deltas(
                 }
             )
         elif slot == "base_layer":
+            g_specs = _lookup_garment_specs_cm("inner_top", size, explicit_specs)
             directive = (
                 f"close-fitting base layer shaping a smooth torso silhouette (~{shoulder_pct}% to ~{hip_pct}%) "
                 "with clean neckline and strap lines visible smoothly under sheer tops, zero added bulk"
@@ -853,6 +863,7 @@ def derive_keyed_fit_deltas(
             )
             cumulative_chest_loft += 0.3
         elif slot == "bottom":
+            g_specs = _lookup_garment_specs_cm(slot, size, explicit_specs)
             category = _resolve_layer_category(layer)
             g_waist = g_specs.get("waist_cm", 81.3)
             g_inseam = g_specs.get("inseam_cm", 76.2)
@@ -885,7 +896,8 @@ def derive_keyed_fit_deltas(
             if category:
                 delta_row["category"] = category
             results.append(delta_row)
-        else:
+        elif slot in ("inner_top", "mid_layer", "outerwear", "one_piece"):
+            g_specs = _lookup_garment_specs_cm(slot, size, explicit_specs)
             g_shoulder = g_specs.get("shoulder_cm", 46.0)
             g_chest = g_specs.get("chest_cm", 102.0)
             eff_shoulder = round(body_shoulder_cm + cumulative_shoulder_loft, 1)
@@ -924,8 +936,64 @@ def derive_keyed_fit_deltas(
             elif slot == "mid_layer":
                 cumulative_chest_loft += 3.0
                 cumulative_shoulder_loft += 1.2
+        else:
+            # Non-apparel / accessories / unrecognized slot: do not emit phantom torso verdicts.
+            continue
 
     return results
+
+
+def filter_fit_deltas_for_layers(
+    fit_deltas: Optional[List[Dict[str, Any]]],
+    layers: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Filter incoming/derived `fit_deltas` so only verdicts for slots/garments present in `layers` survive.
+
+    J render 2026-12-20 job 4078d605: shoes-only outfit burned retries on phantom jacket/sleeve fit checks.
+    Prevents stale or mismatched upper-body/lower-body fit verdicts from polluting prompts or IP-5 QA
+    when those garment slots do not exist in the outfit (or current single-layer pass).
+    """
+    if not fit_deltas:
+        return []
+    if layers is None:
+        return [dict(d) for d in fit_deltas if isinstance(d, dict)]
+    if not layers:
+        return []
+
+    present_slots = set()
+    present_gids = set()
+    slot_by_gid: Dict[str, str] = {}
+    for layer in layers:
+        if not isinstance(layer, dict):
+            continue
+        garment = layer.get("garment")
+        garment_dict = garment if isinstance(garment, dict) else {}
+        slot = str(layer.get("slot") or garment_dict.get("slot") or "").strip().lower()
+        gid = str(layer.get("garment_id") or garment_dict.get("id") or "").strip()
+        if slot:
+            present_slots.add(slot)
+        if gid:
+            present_gids.add(gid)
+            if slot:
+                slot_by_gid[gid] = slot
+
+    kept: List[Dict[str, Any]] = []
+    for fd in fit_deltas:
+        if not isinstance(fd, dict):
+            continue
+        fd_slot = str(fd.get("slot") or "").strip().lower()
+        fd_gid = str(fd.get("garment_id") or "").strip()
+
+        if fd_slot and present_slots and fd_slot not in present_slots:
+            continue
+        if fd_gid and present_gids and fd_gid not in present_gids:
+            continue
+        if fd_gid and fd_gid in slot_by_gid and fd_slot and fd_slot != slot_by_gid[fd_gid]:
+            continue
+        if not fd_slot and fd_gid not in slot_by_gid:
+            continue
+        kept.append(fd)
+    return kept
 
 
 def build_spatial_drape_prompt(
@@ -934,10 +1002,11 @@ def build_spatial_drape_prompt(
     fit_deltas: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     """Compile OutfitSpec + Fit Engine deltas into concise, concrete Track 1 spatial drape directives (V2 §3A + v33b TASK 3)."""
-    fit_by_id = {str(f.get("garment_id")): f for f in (fit_deltas or [])}
-    has_keyed_directives = any(bool(f.get("fit_directive")) for f in (fit_deltas or []))
+    scoped_deltas = filter_fit_deltas_for_layers(fit_deltas, layers)
+    fit_by_id = {str(f.get("garment_id")): f for f in scoped_deltas}
+    has_keyed_directives = any(bool(f.get("fit_directive")) for f in scoped_deltas)
     landmark_pcts: Optional[Dict[str, int]] = next(
-        (f.get("landmark_pcts") for f in (fit_deltas or []) if isinstance(f.get("landmark_pcts"), dict)),
+        (f.get("landmark_pcts") for f in scoped_deltas if isinstance(f.get("landmark_pcts"), dict)),
         None,
     )
     parts: List[str] = [
@@ -950,7 +1019,9 @@ def build_spatial_drape_prompt(
         slot = str(layer.get("slot", "inner_top"))
         size = str(layer.get("size", "M"))
         finfo = fit_by_id.get(gid, {})
-        verdict = finfo.get("verdict", "Tailored")
+        verdict = finfo.get("verdict") or "Tailored"
+        if str(verdict).strip().lower() == "unknown":
+            verdict = "Fitted" if slot in ("shoes", "legwear", "base_layer") else "Tailored"
         fit_dir = finfo.get("fit_directive")
         fit_clause = f" ({verdict}: {fit_dir})" if fit_dir else f" ({verdict})"
 

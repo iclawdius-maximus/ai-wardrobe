@@ -57,6 +57,7 @@ os.environ.setdefault("USE_HUB_KERNELS", "0")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "0")
 from .inter_pass_qa import cosine_similarity
+from .metric_fit_guide import filter_fit_deltas_for_layers
 from .perception import PerceptionSuite, pose_distinctness_diff
 from .poses import (
     NEUTRAL_POSE_ID,
@@ -81,7 +82,9 @@ from .track1_synth import (
     default_pose_quant_mode_for_gpu,
 )
 from .track2_dag import (
+    ENGINE_FITDIT_UNSUPPORTED,
     LAYER_ASSET_ENGINE,
+    EngineFitDiTUnsupportedError,
     Track2OcclusionDAG,
     compute_avatar_hash,
     compute_avatar_pose_cache_key,
@@ -246,6 +249,16 @@ def format_job_exception_patch(
             "error": POSE_REQUIRES_L40_ERROR,
             "result": {
                 "error_code": POSE_REQUIRES_L40_ERROR,
+                "progress_message": str(job_exc),
+            },
+        }
+    if isinstance(job_exc, EngineFitDiTUnsupportedError):
+        return {
+            "status": "failed",
+            "stage": "failed",
+            "error": ENGINE_FITDIT_UNSUPPORTED,
+            "result": {
+                "error_code": ENGINE_FITDIT_UNSUPPORTED,
                 "progress_message": str(job_exc),
             },
         }
@@ -496,6 +509,15 @@ class Approach2Worker:
             log(f"WARN fanout reconcile hook failed for job={job_id}: {exc}")
             return False
 
+    @staticmethod
+    def _diffusers_supports_fitdit() -> bool:
+        """Return True iff installed `diffusers` exposes `StableDiffusion3TryOnPipeline`."""
+        try:
+            import diffusers  # type: ignore
+        except Exception:
+            return False
+        return getattr(diffusers, "StableDiffusion3TryOnPipeline", None) is not None
+
     def _select_track2_backend(self, engine_name: str, vton_provider: Optional[str] = None) -> str:
         prov = str(vton_provider or "").strip().lower()
         if prov in ("fashn", "fashn15", "fashn-vton-1.5"):
@@ -508,6 +530,16 @@ class Approach2Worker:
             return "fashn15"
         if engine_name in ("track2_dag_catvton", "track2_vton_catvton"):
             return "catvton"
+        if engine_name == "track2_dag_fitdit":
+            return "fitdit"
+        # Default for bare "track2_dag" would be "fitdit", which requires
+        # diffusers.StableDiffusion3TryOnPipeline. Fall back to "fashn15" when unavailable.
+        if not self._diffusers_supports_fitdit():
+            log(
+                f"WARN _select_track2_backend: engine={engine_name!r} default 'fitdit' unsupported "
+                "(diffusers lacks StableDiffusion3TryOnPipeline); substituting 'fashn15'"
+            )
+            return "fashn15"
         return "fitdit"
 
     def process_job(self, job: Dict[str, Any]) -> Dict[str, Any]:
@@ -1507,7 +1539,7 @@ class Approach2Worker:
         accessories = payload.get("accessories") or []
         styling = payload.get("styling") or {}
         px_per_cm = float(payload.get("px_per_cm") or 4.8)
-        fit_deltas = payload.get("fit_deltas") or []
+        fit_deltas = filter_fit_deltas_for_layers(payload.get("fit_deltas") or [], layers)
         seed = int(payload.get("seed") or 42)
 
         def _flatten_rgba_on_white(arr: np.ndarray) -> np.ndarray:
