@@ -419,17 +419,18 @@ class PerceptionSuite:
         ) / 255.0
         return np.clip(matte, 0.0, 1.0)
 
-    def cutout_garment(
+    def garment_cutout_candidates(
         self,
         image_rgb: np.ndarray,
         slot: str = "inner_top",
-    ) -> tuple[np.ndarray, str]:
-        """Garment-class cutout via SegFormer-Clothes parsing.
+    ) -> tuple[list, str]:
+        """Build ordered garment-cutout candidates (v65).
 
         Retail model shots contain the model + garment; generic salient
         matting keeps the person too. This isolates ONLY the garment
-        classes relevant to `slot`, unions them with the salient matte,
-        and returns (rgba_uint8, classes_kept_note).
+        classes relevant to `slot` and returns multiple candidates in
+        preference order; the caller repairs + QA-tests each and takes
+        the first clean one.
 
         Class selection per slot:
           bottom     -> pants / skirt / dress
@@ -484,25 +485,57 @@ class PerceptionSuite:
             class_mask = cv2.dilate(class_mask, k)
         except Exception:
             pass
+        class_f = class_mask.astype(np.float32)
 
-        # Union with salient matte so genuine foreground fabric that the
-        # parser missed still survives; person-only regions get pruned by
-        # the class mask.
-        # v63 fix (flat-lay tearing incident 2026-12-21): soft-gate instead
-        # of hard AND. BiRefNet fades on low-contrast flat fabric (gray
-        # henley midsection), which previously multiplied confident
-        # clothing-class pixels down to alpha=0 and tore garments in half.
-        # Rescaled salience keeps classified fabric while strong true
-        # background (salient≈0) still suppresses.
+        # v65: garment cutout candidates in preference order. The worker's
+        # digitize handler repairs + QA-tests each and takes the first clean
+        # one. On model shots the pure class mask isolates the garment;
+        # salient gating only trims the dilation halo at a low threshold so
+        # a BiRefNet fade can never tear classified fabric (soft multiply
+        # caused the 2026-12-21 henley tearing + person-fallback incidents).
         salient = self.cutout_foreground(image_rgb)
-        salient_boosted = np.clip(salient / 0.45, 0.0, 1.0)
-        matte = np.clip(salient_boosted * (class_mask.astype(np.float32)), 0.0, 1.0)
 
-        rgba = np.dstack(
-            [image_rgb, np.clip(np.round(matte * 255), 0, 255).astype(np.uint8)]
+        matte_gate = np.clip(class_f * (salient > 0.06).astype(np.float32), 0.0, 1.0)
+        rgba_gate = np.dstack(
+            [image_rgb, np.clip(np.round(matte_gate * 255), 0, 255).astype(np.uint8)]
         )
+        rgba_pure = np.dstack(
+            [image_rgb, np.clip(np.round(class_f * 255), 0, 255).astype(np.uint8)]
+        )
+        rgba_person = np.dstack(
+            [image_rgb, np.clip(np.round(salient * 255), 0, 255).astype(np.uint8)]
+        )
+        candidates = [
+            ("class_salient_gate", rgba_gate),
+            ("class_pure", rgba_pure),
+            ("person_matte", rgba_person),
+        ]
         kept = sorted(int(c) for c in np.unique(parsing) if c in classes)
-        return rgba, f"segformer_classes={kept}"
+        return candidates, f"segformer_classes={kept}"
+
+    def cutout_garment(
+        self,
+        image_rgb: np.ndarray,
+        slot: str = "inner_top",
+    ) -> tuple[np.ndarray, str]:
+        """Back-compat wrapper: run all garment cutout candidates and return
+        the first that passes mask repair QA (falls back to the person matte)."""
+        from .alpha_repair import sanitize_garment_cutout
+
+        if self.synthetic_mode:
+            matte = self._synthetic_analyze(image_rgb).foreground_matte
+            rgba = np.dstack(
+                [image_rgb, np.clip(np.round(matte * 255), 0, 255).astype(np.uint8)]
+            )
+            return rgba, "synthetic"
+
+        candidates, note = self.garment_cutout_candidates(image_rgb, slot=slot)
+        for name, rgba in candidates:
+            repaired, meta = sanitize_garment_cutout(rgba, slot=slot)
+            if not meta.get("torn"):
+                return repaired, f"{note}|{name}"
+        repaired, _ = sanitize_garment_cutout(candidates[-1][1], slot=slot)
+        return repaired, f"{note}|person_matte_last_resort"
 
     def _segformer_parse(self, image_rgb: np.ndarray) -> np.ndarray:
         """Run SegFormer-Clothes -> [H, W] int class-id map."""
