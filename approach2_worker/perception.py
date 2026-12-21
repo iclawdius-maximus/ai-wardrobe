@@ -518,24 +518,71 @@ class PerceptionSuite:
         image_rgb: np.ndarray,
         slot: str = "inner_top",
     ) -> tuple[np.ndarray, str]:
-        """Back-compat wrapper: run all garment cutout candidates and return
-        the first that passes mask repair QA (falls back to the person matte)."""
-        from .alpha_repair import sanitize_garment_cutout
+        """Run garment-cutout candidates in preference order; repair + QA each;
+        return the first clean one.
+
+        v66: never ships the whole-person matte when a garment-class
+        candidate exists. If both class candidates are torn after repair,
+        the least-damaged class candidate is re-repaired with a larger
+        closing radius; the person matte is a labeled last resort only.
+        Per-candidate QA metrics are appended to the returned note for
+        engine-side telemetry (visible in approach2_jobs.result).
+        """
+        from .alpha_repair import disk_structure, sanitize_garment_cutout
+
+        import numpy as _np
+        from scipy.ndimage import binary_closing as _closing
 
         if self.synthetic_mode:
             matte = self._synthetic_analyze(image_rgb).foreground_matte
-            rgba = np.dstack(
-                [image_rgb, np.clip(np.round(matte * 255), 0, 255).astype(np.uint8)]
+            rgba = _np.dstack(
+                [image_rgb, _np.clip(_np.round(matte * 255), 0, 255).astype(_np.uint8)]
             )
             return rgba, "synthetic"
 
         candidates, note = self.garment_cutout_candidates(image_rgb, slot=slot)
+        metrics_parts = []
+        repaired_by_name = {}
         for name, rgba in candidates:
             repaired, meta = sanitize_garment_cutout(rgba, slot=slot)
+            repaired_by_name[name] = repaired
+            metrics_parts.append(
+                f"{name}:torn={int(bool(meta.get('torn')))}"
+                f",hf={meta.get('holes_frac')}"
+                f",fr={meta.get('fragments')}"
+                f",hp={meta.get('healed_px')}"
+            )
             if not meta.get("torn"):
-                return repaired, f"{note}|{name}"
-        repaired, _ = sanitize_garment_cutout(candidates[-1][1], slot=slot)
-        return repaired, f"{note}|person_matte_last_resort"
+                return repaired, f"{note}|{name}|{'|'.join(metrics_parts)}"
+
+        # Both class candidates torn: escalate on the best class candidate
+        # (lower damage score = fewer fragments, then fewer holes).
+        class_names = [n for n, _ in candidates if n != "person_matte"]
+        scored = []
+        for name in class_names:
+            _, meta = sanitize_garment_cutout(dict(candidates)[name], slot=slot)
+            scored.append((int(meta.get("fragments") or 0), float(meta.get("holes_frac") or 0), name))
+        scored.sort()
+        best_name = scored[0][2] if scored else class_names[0]
+        best_rgba = dict(candidates)[best_name]
+        # Force-repair with double closing radius, then island-filter hard.
+        alpha = best_rgba[:, :, 3] >= 128
+        closed = _closing(alpha, structure=disk_structure(20))
+        escalated = _np.dstack(
+            [best_rgba[:, :, :3], _np.where(closed, 255, 0).astype(_np.uint8)]
+        )
+        repaired, meta = sanitize_garment_cutout(escalated, slot=slot)
+        metrics_parts.append(
+            f"escalated:{best_name}:torn={int(bool(meta.get('torn')))}"
+            f",hf={meta.get('holes_frac')},fr={meta.get('fragments')}"
+        )
+        if not meta.get("torn"):
+            return repaired, f"{note}|escalated_{best_name}|{'|'.join(metrics_parts)}"
+
+        # True last resort: person matte, honestly labeled.
+        person = dict(candidates)["person_matte"]
+        repaired_person, _ = sanitize_garment_cutout(person, slot=slot)
+        return repaired_person, f"{note}|person_matte_last_resort|{'|'.join(metrics_parts)}"
 
     def _segformer_parse(self, image_rgb: np.ndarray) -> np.ndarray:
         """Run SegFormer-Clothes -> [H, W] int class-id map."""
