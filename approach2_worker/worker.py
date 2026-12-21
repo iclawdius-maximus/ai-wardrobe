@@ -756,6 +756,41 @@ class Approach2Worker:
                 else:
                     classes_note = f"{classes_note}|torn_unresolved"
 
+            # v68: generative de-occlusion for crossed-arms shots. When the
+            # repaired mask is an occluded split (2 large pieces separated by
+            # an arm band), run the Qwen edit pass that removes arms/hands and
+            # reconstructs the hidden fabric, then re-cutout + repair the
+            # generated image. Shipped ONLY if the result passes the same QA
+            # (single clean component); otherwise the v67 behavior stands.
+            if (
+                repair_meta.get("occluded_split")
+                and getattr(self, "track1_qwen", None) is not None
+            ):
+                try:
+                    log("v68 generative de-occlusion pass (occluded split detected)")
+                    deocc_rgb = self.track1_qwen.de_occlude_garment(rgb, slot)
+                    if deocc_rgb is not None:
+                        rgba_g, note_g = self.perception.cutout_garment(deocc_rgb, slot=slot)
+                        rgba_g, repair_g = sanitize_garment_cutout(rgba_g, slot=slot)
+                        if not repair_g.get("torn") and int(repair_g.get("fragments") or 0) <= 1:
+                            rgba = rgba_g
+                            classes_note = f"{classes_note}|gen_deocclude"
+                            repair_meta = {
+                                **repair_meta,
+                                **{k: repair_g.get(k) for k in (
+                                    "torn", "holes_frac", "fragments",
+                                    "healed_px", "bridged_px", "occluded_split",
+                                )},
+                            }
+                            log("v68 generative de-occlusion PASSED QA; using generated cutout")
+                        else:
+                            log(
+                                "v68 generative de-occlusion failed QA "
+                                f"(torn={repair_g.get('torn')}, fragments={repair_g.get('fragments')}); keeping v67 cutout"
+                            )
+                except Exception as deocc_exc:
+                    log(f"WARN generative de-occlusion pass failed: {deocc_exc}")
+
             cutout_uri = self._save_and_upload_png(rgba, job_id, "garment_cutout.png")
             edges_clean = is_cutout_edges_clean(rgba)
             stage_history.append({"stage": "cutout", "seconds": round(time.monotonic() - t_cutout, 2)})

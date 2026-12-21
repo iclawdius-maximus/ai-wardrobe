@@ -772,6 +772,23 @@ class _BaseTrack1Engine:
             out = np.array(_resize_pil(out, src_w, src_h), dtype=np.uint8)
         return out
 
+    def de_occlude_garment(
+        self,
+        garment_rgb: np.ndarray,
+        slot: str,
+        *,
+        seed: int = 42,
+    ) -> Optional[np.ndarray]:
+        """v68: generative de-occlusion for crossed-arms / obstructed shots.
+
+        Removes the wearer's arms/hands/watch, reconstructs the garment fabric
+        they hid, and returns the garment ALONE as RGBA on pure white.
+        Fabric-structure preservation (placket, buttons, seams, collar, hem,
+        weave) is required in the prompt; the caller QA-gates the result, so a
+        bad generation never ships silently. Synthetic mode returns None.
+        """
+        return None
+
     def normalize_garment_flatlay(
         self,
         garment_rgb: np.ndarray,
@@ -788,6 +805,32 @@ class _BaseTrack1Engine:
             "preserving exact color, fabric weave, logos, stripes, seams, and buttons."
         )
         return self._run_multiref_edit([_resize_pil(garment_rgb, w, h)], prompt, seed=seed, width=w, height=h)
+
+    def de_occlude_garment(
+        self,
+        garment_rgb: np.ndarray,
+        slot: str,
+        *,
+        seed: int = 42,
+    ) -> Optional[np.ndarray]:
+        """v68 (Qwen): remove wearer arms/hands/watch from an on-model garment
+        shot and reconstruct the fabric they hide; garment alone on white."""
+        h, w = 1024, 1024
+        if self.synthetic_mode:
+            return None
+        prompt = (
+            f"Remove the person's arms, hands, wrists, watch, and jewelry from this photograph entirely. "
+            f"Output ONLY the {slot} garment itself, laid flat, on a pure white background. "
+            "Reconstruct the garment fabric wherever the arms or hands covered it, matching the surrounding "
+            "color and fabric weave exactly and continuously. "
+            "PRESERVE every garment detail exactly as photographed: necklines, collars, hems, cuffs, seams, "
+            "pleats, button plackets, buttons, zippers, prints, logos, and graphics must remain in their "
+            "exact positions, sizes, and colors. Do not add, remove, or restyle any garment feature."
+        )
+        out = self._run_multiref_edit(
+            [_resize_pil(garment_rgb, w, h)], prompt, seed=seed, width=w, height=h
+        )
+        return out
 
     def apply_accessories_post_pass(
         self,
