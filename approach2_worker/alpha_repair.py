@@ -169,9 +169,16 @@ def sanitize_garment_cutout(
     lbl, n_lbl = label(final_mask)
     sizes = np.bincount(lbl.ravel())
     fragments_after = int(np.count_nonzero(sizes[1:] >= 64)) if n_lbl > 0 else 0
+    # v64 fix: the caller's torn decision must use the POST-repair mask.
+    # Previously the PRE-repair verdict leaked into `torn`, which made the
+    # worker discard a perfectly repaired garment-only cutout and fall back
+    # to the salient person matte (incident: 2026-12-21 henley acceptance).
+    post = analyze_cutout_tears(final_mask, max_fragments=max_fragments)
     metrics = {
-        **tears,
-        "fragments_removed": max(0, int(tears.get("fragments", 0)) - fragments_after),
+        **post,
+        "pre_torn": bool(tears.get("torn")),
+        "pre_holes_frac": tears.get("holes_frac"),
+        "pre_fragments": tears.get("fragments"),
         "healed_px": int(healed.sum()),
         "adaptive_close_radius": adaptive_radius,
         "repaired": True,
