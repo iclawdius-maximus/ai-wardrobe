@@ -17,6 +17,7 @@ import {
   GARMENT_MATTE_SVG_URI,
 } from './CameraOverlaySvg';
 import { JobProgressBar } from './JobProgressBar';
+import { StageChecklist } from './StageChecklist';
 import { ICON_ALERT_DANGER, ICON_RETAKE_ON_LIME } from './StudioIcons';
 import { TelemetryChip } from './TelemetryChip';
 
@@ -330,7 +331,15 @@ export function ProcessingStage({
               </View>
             ) : null}
 
-            <View style={styles.tickerBox}>
+            {liveStage && stageOrder && hasPolled ? (
+              <StageChecklist
+                stageOrder={stageOrder}
+                stageEstimates={stageEstimates}
+                stageHistory={stageHistory}
+                liveStage={liveStage}
+              />
+            ) : (
+              <View style={styles.tickerBox}>
               {tickerSteps.map((step, i) => {
                 const done = i < tickIndex;
                 const active = i === tickIndex;
@@ -361,7 +370,8 @@ export function ProcessingStage({
                   </View>
                 );
               })}
-            </View>
+              </View>
+            )}
 
             {showTimeoutReassurance && etaSubLabel ? (
               <Text style={styles.reassurance}>
