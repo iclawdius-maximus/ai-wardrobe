@@ -89,11 +89,21 @@ left[40:70, 20:50] = True
 right = np.zeros((128, 128), dtype=bool)
 right[40:70, 78:108] = True
 pair = left | right
-check("pair flagged torn for non-shoes", analyze_cutout_tears(pair)["torn"])
+check("equal-large pair = occluded split (not torn)", not analyze_cutout_tears(pair)["torn"])
 check("pair NOT torn with max_fragments=2", not analyze_cutout_tears(pair, max_fragments=2)["torn"])
+check("occluded_split metadata set", analyze_cutout_tears(pair).get("occluded_split") is True)
 rep_p, _ = sanitize_garment_cutout(rgba_from(pair), slot="shoes")
 both = (rep_p[40:70, 20:50, 3] >= 128).sum() > 0 and (rep_p[40:70, 78:108, 3] >= 128).sum() > 0
 check("both shoe pieces kept for slot=shoes", both)
+
+print("== chip fragment beside garment = auto-filtered (v67 rule) ==")
+chip = base.copy()
+chip[5:14, 235:250] = True  # tiny disconnected chip (~135 px vs ~18k garment)
+t = analyze_cutout_tears(chip)
+check("chip island-filtered pre-analysis (not torn, 1 fragment)", not t["torn"] and t["fragments"] == 1)
+rep_c, _ = sanitize_garment_cutout(rgba_from(chip))
+check("chip dropped in repair", (rep_c[5:14, 235:250, 3] >= 128).sum() == 0)
+check("garment survives chip removal", not analyze_cutout_tears(rep_c[:, :, 3] >= 128)["torn"])
 
 print()
 if FAILURES:

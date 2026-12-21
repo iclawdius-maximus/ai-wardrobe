@@ -93,10 +93,31 @@ def analyze_cutout_tears(
 
     lbl, n = label(filled)
     sizes = np.bincount(lbl.ravel())
-    fragments = int(np.count_nonzero(sizes[1:] >= 64))
+    comp_sizes = sorted((int(s) for s in sizes[1:] if s >= 64), reverse=True)
+    fragments = len(comp_sizes)
 
-    torn = bool(hole_frac > 0.04 or fragments > max_fragments)
-    return {"holes_frac": round(hole_frac, 4), "fragments": fragments, "torn": torn}
+    # v66 acceptance finding (henley with crossed arms): a garment-class mask
+    # legitimately splits into 2 large pieces when the wearer's arms occlude
+    # the midsection — that is OCCLUSION, not tearing. Tearing loses fabric
+    # (interior holes) or chips off debris (a tiny fragment beside the main
+    # piece). Rule: torn if interior holes > 4%, or >2 pieces, or exactly 2
+    # pieces where the smaller one is a chip (< 25% of the largest).
+    torn = bool(
+        hole_frac > 0.04
+        or fragments > max(2, max_fragments)
+        or (
+            fragments == 2
+            and max_fragments == 1
+            and comp_sizes
+            and comp_sizes[-1] < 0.25 * comp_sizes[0]
+        )
+    )
+    return {
+        "holes_frac": round(hole_frac, 4),
+        "fragments": fragments,
+        "torn": torn,
+        "occluded_split": bool(fragments == 2 and not torn),
+    }
 
 
 def sanitize_garment_cutout(
