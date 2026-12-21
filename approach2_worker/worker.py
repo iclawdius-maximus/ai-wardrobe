@@ -58,6 +58,7 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "0")
 from .inter_pass_qa import cosine_similarity
 from .metric_fit_guide import filter_fit_deltas_for_layers
+from .alpha_repair import sanitize_garment_cutout
 from .perception import PerceptionSuite, pose_distinctness_diff
 from .poses import (
     NEUTRAL_POSE_ID,
@@ -735,6 +736,26 @@ class Approach2Worker:
                     [rgb, np.clip(np.round(matte * 255), 0, 255).astype(np.uint8)]
                 )
                 classes_note = "salient_fallback"
+
+            # v63: deterministic mask repair — seal tears/holes, drop floating
+            # islands, inpaint healed pixels (flat-lay tearing incident fix).
+            rgba, repair_meta = sanitize_garment_cutout(rgba, slot=slot)
+            if repair_meta.get("torn"):
+                # QA escalation: retry with salient-only matte; keep whichever
+                # repair result is not torn (salient matte survives even when
+                # the clothes parser misclassifies fold/shadow bands).
+                matte = self.perception.cutout_foreground(rgb)
+                rgba_fb = np.dstack(
+                    [rgb, np.clip(np.round(matte * 255), 0, 255).astype(np.uint8)]
+                )
+                rgba_fb, repair_meta_fb = sanitize_garment_cutout(rgba_fb, slot=slot)
+                if not repair_meta_fb.get("torn"):
+                    rgba = rgba_fb
+                    classes_note = f"{classes_note}|salient_qa_retry"
+                    repair_meta = repair_meta_fb
+                else:
+                    classes_note = f"{classes_note}|torn_unresolved"
+
             cutout_uri = self._save_and_upload_png(rgba, job_id, "garment_cutout.png")
             edges_clean = is_cutout_edges_clean(rgba)
             stage_history.append({"stage": "cutout", "seconds": round(time.monotonic() - t_cutout, 2)})
@@ -743,6 +764,13 @@ class Approach2Worker:
                     "cutout_uri": cutout_uri,
                     "cutout_method": classes_note,
                     "edges_clean": edges_clean,
+                    "cutout_repair": {
+                        "torn": bool(repair_meta.get("torn")),
+                        "holes_frac": repair_meta.get("holes_frac"),
+                        "fragments": repair_meta.get("fragments"),
+                        "healed_px": repair_meta.get("healed_px"),
+                        "close_radius": repair_meta.get("adaptive_close_radius"),
+                    },
                     "stage_history": list(stage_history),
                 }
             )

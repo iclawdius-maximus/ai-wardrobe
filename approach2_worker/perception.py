@@ -487,9 +487,16 @@ class PerceptionSuite:
 
         # Union with salient matte so genuine foreground fabric that the
         # parser missed still survives; person-only regions get pruned by
-        # the class mask (matte AND dilated-class-mask).
+        # the class mask.
+        # v63 fix (flat-lay tearing incident 2026-12-21): soft-gate instead
+        # of hard AND. BiRefNet fades on low-contrast flat fabric (gray
+        # henley midsection), which previously multiplied confident
+        # clothing-class pixels down to alpha=0 and tore garments in half.
+        # Rescaled salience keeps classified fabric while strong true
+        # background (salient≈0) still suppresses.
         salient = self.cutout_foreground(image_rgb)
-        matte = np.clip(salient * (class_mask.astype(np.float32)), 0.0, 1.0)
+        salient_boosted = np.clip(salient / 0.45, 0.0, 1.0)
+        matte = np.clip(salient_boosted * (class_mask.astype(np.float32)), 0.0, 1.0)
 
         rgba = np.dstack(
             [image_rgb, np.clip(np.round(matte * 255), 0, 255).astype(np.uint8)]
