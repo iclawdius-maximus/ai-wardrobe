@@ -18,6 +18,12 @@ jest.mock('../../../lib/supabase', () => ({
   },
 }));
 
+jest.mock('../../../lib/avatar/AvatarService', () => ({
+  processAvatarTwin: jest.fn().mockResolvedValue({
+    preview_uri: 'https://cdn.example.com/processed/twin.png',
+  }),
+}));
+
 const mockSession = { user: { id: 'user-1' } };
 
 jest.mock('../../../lib/authContext', () => ({
@@ -117,9 +123,12 @@ describe('ProfileScreen', () => {
 
     expect(FileSystem.readAsStringAsync).toHaveBeenCalled();
     expect(updateMock).toHaveBeenCalledWith({
-      model_photo_url: expect.stringMatching(
+      model_photo_url: 'https://cdn.example.com/processed/twin.png',
+      body_scan_photos: [expect.stringMatching(
         /^https:\/\/cdn\.example\.com\/user-1\/model-photo\.jpg\?v=\d+$/
-      ),
+      )],
+      body_scan_status: 'complete',
+      body_scan_updated_at: expect.any(String),
     });
 
     await act(async () => {

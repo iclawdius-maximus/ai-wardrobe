@@ -9,7 +9,6 @@ import {
   TextInput,
   ScrollView,
   ActivityIndicator,
-  Platform,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
@@ -17,8 +16,11 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../lib/authContext';
 import { useNavigation } from '@react-navigation/native';
-import { SegmentationService } from '../../lib/segmentation/SegmentationService';
-
+import {
+  digitizeGarment,
+  EngineJobStageUpdate,
+} from '../../lib/avatar/AvatarService';
+import StageProgressChecklist from '../components/StageProgressChecklist';
 
 export default function GarmentUploadScreen({ navigation }: { navigation: any }) {
   const [image, setImage] = useState<string | null>(null);
@@ -28,6 +30,8 @@ export default function GarmentUploadScreen({ navigation }: { navigation: any })
   const [color, setColor] = useState('');
   const [fabric, setFabric] = useState('');
   const [loading, setLoading] = useState(false);
+  const [stages, setStages] = useState<EngineJobStageUpdate | null>(null);
+  const [processingFailed, setProcessingFailed] = useState(false);
   const { session } = useAuth();
   const nav = useNavigation();
 
@@ -90,6 +94,8 @@ export default function GarmentUploadScreen({ navigation }: { navigation: any })
     }
 
     setLoading(true);
+    setStages(null);
+    setProcessingFailed(false);
 
     try {
       // Upload image to Supabase Storage using expo-file-system
@@ -122,7 +128,7 @@ export default function GarmentUploadScreen({ navigation }: { navigation: any })
           type: type,
           color: color || null,
           fabric: fabric || null,
-          segmentation_status: 'not_started',
+          segmentation_status: 'processing',
         },
       ]).select();
 
@@ -132,18 +138,52 @@ export default function GarmentUploadScreen({ navigation }: { navigation: any })
         throw new Error(`Database insert failed: ${insertError.message || 'Unknown error'}`);
       }
 
-      // Trigger segmentation pipeline
-      if (garmentData && garmentData.length > 0) {
-        const garmentId = garmentData[0].id;
-        try {
-          // Queue garment for segmentation (batching)
-          const segmentationService = SegmentationService.getInstance();
-          await segmentationService.queueSegmentation(garmentId);
-        } catch (segmentationError) {
-          console.error('Failed to queue segmentation pipeline:', segmentationError);
-          // Note: We don't throw here because the garment upload was successful
-          Alert.alert('Warning', 'Garment uploaded but segmentation failed. You can try again later.');
-        }
+      const garmentId = garmentData?.[0]?.id;
+      const garmentImageUrl = urlData.publicUrl;
+
+      // Engine digitization: background removal (cutout) + measurements + normalization.
+      // Full per-stage progress is rendered live in the checklist below.
+      setProcessingFailed(false);
+      try {
+        const stageHandler = (update: EngineJobStageUpdate) => {
+          setStages(update);
+        };
+
+        const result = await digitizeGarment(
+          {
+            garmentId,
+            subjectId: session.user.id,
+            name: nickname || brand || `${type} garment`,
+            imageUrl: garmentImageUrl,
+            slot: type,
+            color,
+          },
+          stageHandler
+        );
+
+        // Persist garment cutout (background removed) as the primary display asset
+        const { error: patchError } = await supabase
+          .from('garments')
+          .update({
+            segmented_url: result.cutout_uri,
+            segmentation_status: 'complete',
+          })
+          .eq('id', garmentId);
+        if (patchError) console.warn('Failed to persist segmentation result:', patchError);
+      } catch (digitizeError) {
+        // Upload itself succeeded — mark digitization as failed but keep the garment
+        console.error('Garment digitization failed:', digitizeError);
+        setProcessingFailed(true);
+        await supabase
+          .from('garments')
+          .update({ segmentation_status: 'failed' })
+          .eq('id', garmentId);
+        Alert.alert(
+          'Saved',
+          'Garment uploaded, but background removal failed. You can retry from the garment detail screen later.'
+        );
+        navigation.navigate('MainTabs', { screen: 'Wardrobe' });
+        return;
       }
 
       // Success
@@ -184,6 +224,26 @@ export default function GarmentUploadScreen({ navigation }: { navigation: any })
       {image && (
         <View style={styles.imagePreviewContainer}>
           <Image source={{ uri: image }} style={styles.imagePreview} resizeMode="contain" />
+        </View>
+      )}
+
+      {/* Progress checklist: full engine pipeline, every completed stage stays ✅ */}
+      {loading && (
+        <View style={styles.progressCard}>
+          <Text style={styles.progressTitle}>Processing garment</Text>
+          {stages ? (
+            <StageProgressChecklist
+              stageEstimates={stages.stageEstimates}
+              stageHistory={stages.stageHistory}
+              currentStage={stages.stage}
+              failed={processingFailed}
+            />
+          ) : (
+            <View style={styles.progressFallback}>
+              <ActivityIndicator size="small" color="#007AFF" />
+              <Text style={styles.progressFallbackText}>Uploading to processing queue…</Text>
+            </View>
+          )}
         </View>
       )}
 
@@ -354,5 +414,32 @@ const styles = StyleSheet.create({
     color: 'white',
     fontWeight: 'bold',
     fontSize: 16,
+  },
+  progressCard: {
+    marginHorizontal: 20,
+    marginBottom: 4,
+    backgroundColor: 'white',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    shadowColor: '#000',
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  progressTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  progressFallback: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  progressFallbackText: {
+    marginLeft: 10,
+    fontSize: 14,
+    color: '#555',
   },
 });

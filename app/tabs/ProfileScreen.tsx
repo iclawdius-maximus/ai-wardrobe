@@ -23,6 +23,11 @@ import {
   validateBodyPhoto,
   withCacheBuster,
 } from '../../lib/bodyPhoto';
+import {
+  processAvatarTwin,
+  EngineJobStageUpdate,
+} from '../../lib/avatar/AvatarService';
+import StageProgressChecklist from '../components/StageProgressChecklist';
 
 interface PendingPhotoAsset {
   uri: string;
@@ -38,6 +43,8 @@ export default function ProfileScreen() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadError, setUploadError] = useState<ClassifiedBodyPhotoError | null>(null);
   const [pendingAsset, setPendingAsset] = useState<PendingPhotoAsset | null>(null);
+  const [processingStages, setProcessingStages] = useState<EngineJobStageUpdate | null>(null);
+  const [processingFailed, setProcessingFailed] = useState(false);
 
   const fetchProfile = useCallback(async () => {
     if (!session?.user?.id) {
@@ -98,21 +105,59 @@ export default function ProfileScreen() {
         const {
           data: { publicUrl },
         } = supabase.storage.from('body-scans').getPublicUrl(fileName);
-        const versionedUrl = withCacheBuster(publicUrl);
+        const rawVersionedUrl = withCacheBuster(publicUrl);
 
-        // Update profile only after storage upload succeeds (preserves prior valid photo on failure)
-        const { error: updateError } = await supabase
-          .from('profiles')
-          .update({ model_photo_url: versionedUrl })
-          .eq('id', session.user.id);
+        // Engine processing: person-only studio twin (clean background) replaces the
+        // raw photo as the model-photo used by every downstream try-on render.
+        setProcessingFailed(false);
+        try {
+          const twin = await processAvatarTwin(
+            session.user.id,
+            rawVersionedUrl,
+            (update) => setProcessingStages(update)
+          );
 
-        if (updateError) throw updateError;
+          const { error: updateError } = await supabase
+            .from('profiles')
+            .update({
+              model_photo_url: twin.preview_uri,
+              body_scan_photos: [rawVersionedUrl],
+              body_scan_status: 'complete',
+              body_scan_updated_at: new Date().toISOString(),
+            })
+            .eq('id', session.user.id);
 
-        setModelPhotoUrl(versionedUrl);
-        setPhotoSource('model_photo_url');
-        setPendingAsset(null);
-        setUploadError(null);
-        Alert.alert('Success', 'Model photo updated! You can now render outfits.');
+          if (updateError) throw updateError;
+
+          setModelPhotoUrl(twin.preview_uri);
+          setPhotoSource('model_photo_url');
+          setPendingAsset(null);
+          setUploadError(null);
+          setProcessingStages(null);
+          Alert.alert('Success', 'Model photo processed! You can now render outfits.');
+        } catch (processErr) {
+          // Engine processing failed: keep the raw photo as fallback so the user
+          // is never dead-ended, and record the failure state.
+          setProcessingFailed(true);
+          const { error: updateError } = await supabase
+            .from('profiles')
+            .update({
+              model_photo_url: rawVersionedUrl,
+              body_scan_photos: [rawVersionedUrl],
+              body_scan_status: 'uploaded',
+              body_scan_updated_at: new Date().toISOString(),
+            })
+            .eq('id', session.user.id);
+          if (updateError) throw updateError;
+
+          setModelPhotoUrl(rawVersionedUrl);
+          setPhotoSource('model_photo_url');
+          setPendingAsset(null);
+          Alert.alert(
+            'Saved',
+            'Photo saved, but background removal did not finish. The raw photo will be used until processing is retried.'
+          );
+        }
       } catch (err) {
         const classified = classifyBodyPhotoError(err);
         setUploadError(classified);
@@ -208,6 +253,14 @@ export default function ProfileScreen() {
           A front-facing full-body photo used for virtual try-on rendering.
         </Text>
 
+        {uploadingPhoto && processingStages && (
+          <StageProgressChecklist
+            stageEstimates={processingStages.stageEstimates}
+            stageHistory={processingStages.stageHistory}
+            currentStage={processingStages.stage}
+            failed={processingFailed}
+          />
+        )}
         {modelPhotoUrl ? (
           <View style={styles.modelPhotoContainer}>
             <Image
