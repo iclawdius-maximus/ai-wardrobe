@@ -764,6 +764,7 @@ class _BaseTrack1Engine:
         seed: int = 42,
         extra_refs: Optional[List[np.ndarray]] = None,
         ref_roles: str = "",
+        prompt_override: Optional[str] = None,
     ) -> Optional[np.ndarray]:
         """v79 (Qwen): portrait reconstruction polish - aspect-preserving.
 
@@ -814,7 +815,10 @@ class _BaseTrack1Engine:
             prepped_extra.append(_resize_pil(er, erw, erh))
             print(f"[polish L2] stage-dims: extra_ref[{idx}] {ew}x{eh} -> {erw}x{erh} (no distortion)", flush=True)
         imgs.extend(prepped_extra)
-        prompt_text = PROMPT_POLISH_RECONSTRUCTION
+        # v80 (J directive): verbatim spec passthrough - ZERO translation.
+        prompt_text = str(prompt_override) if prompt_override else PROMPT_POLISH_RECONSTRUCTION
+        if prompt_override:
+            print(f"[polish L2] USING VERBATIM override prompt ({len(prompt_text)} chars) - not the built-in translation", flush=True)
         if ref_roles:
             prompt_text = ref_roles + " " + prompt_text
             print(f"[polish L2] ref-roles prefix applied ({len(ref_roles)} chars)", flush=True)

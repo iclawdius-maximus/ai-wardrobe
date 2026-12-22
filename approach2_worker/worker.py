@@ -683,6 +683,14 @@ class Approach2Worker:
             # polish variants - exp_a2 (face-crop primary ref), exp_b (dual-ref
             # with styled target). Controlled: only when payload sets
             # polish_experiment; production path untouched.
+            # v80 (J directive): verbatim prompt/negative passthrough.
+            prompt_override = payload.get("polish_prompt_override")
+            negative_override = payload.get("polish_negative_override")
+            if negative_override:
+                os.environ["APPROACH2_NEGATIVE_PROMPT"] = str(negative_override)
+                log("polish: negative prompt overridden from payload (%d chars)" % len(str(negative_override)))
+            if prompt_override:
+                log("polish: VERBATIM prompt override active (%d chars) - no translation" % len(str(prompt_override)))
             polish_backend = None
             if os.environ.get("OPENAI_API_KEY"):
                 from .openai_edit_backend import OpenAIPolishBackend
@@ -726,7 +734,8 @@ class Approach2Worker:
                 try:
                     t_pol = time.monotonic()
                     _backend = polish_backend or self.track1_qwen
-                    l2_rgb = _backend.polish_subject_light(rgb_l1, extra_refs=extra_refs or None, ref_roles=ref_roles)
+                    _po = str(prompt_override) if prompt_override else None
+                    l2_rgb = _backend.polish_subject_light(rgb_l1, extra_refs=extra_refs or None, ref_roles=ref_roles, prompt_override=_po)
                     if l2_rgb is not None:
                         arcface = self.perception._get_models().get("arcface")
                         fg_ref = self.perception.cutout_foreground(rgb_l1) > 0.5

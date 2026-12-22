@@ -39,6 +39,7 @@ class OpenAIPolishBackend:
         seed: int = 42,  # OpenAI endpoint does not accept a seed; kept for interface parity
         extra_refs: Optional[list] = None,
         ref_roles: str = "",
+        prompt_override: Optional[str] = None,
     ) -> Optional[np.ndarray]:
         """Edit `front_rgb` per the reconstruction prompt. Returns RGB or None."""
         import requests  # type: ignore
@@ -50,7 +51,10 @@ class OpenAIPolishBackend:
 
         from approach2_worker.track1_synth import PROMPT_POLISH_RECONSTRUCTION
 
-        prompt = PROMPT_POLISH_RECONSTRUCTION
+        # v80: verbatim spec passthrough - the full text goes to the API as-is.
+        prompt = str(prompt_override) if prompt_override else PROMPT_POLISH_RECONSTRUCTION
+        if prompt_override:
+            print(f"[openai-polish] VERBATIM override prompt ({len(prompt)} chars)", flush=True)
         if ref_roles:
             prompt = ref_roles + " " + prompt
 

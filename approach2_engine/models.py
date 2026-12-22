@@ -81,6 +81,10 @@ class AvatarRequest(BaseModel):
     # v79 (J-approved experiments): polish variant directives.
     polish_experiment: Optional[str] = None  # None | "a2" | "b"
     ref_b_image_url: Optional[str] = None    # styled-target reference for exp B
+    # v80 (J directive): verbatim prompt passthrough — the FULL unedited spec
+    # text hits the model with zero translation/condensation.
+    polish_prompt_override: Optional[str] = None
+    polish_negative_override: Optional[str] = None
 
 
 class PrewarmRequest(BaseModel):
