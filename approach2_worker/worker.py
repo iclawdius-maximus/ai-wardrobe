@@ -710,7 +710,7 @@ class Approach2Worker:
                                 **face_meta,
                                 **skin_meta,
                             }
-                            log(f"polish L2 accepted (arcface={cos:.3f}, face_preserve={face_meta.get('face_preserve')}, skin={json.dumps(skin_meta['qa'])})")
+                            log(f"polish L2 accepted (arcface={cos:.3f}, face_preserve={face_meta.get('face_preserve')}, skin_qa={skin_meta['qa']})")
                         else:
                             polish_meta["l2"] = {
                                 "applied": False,
