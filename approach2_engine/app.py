@@ -294,6 +294,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "front_image_url": req.front_image_url,
                 "mode": req.mode,
                 "stage_estimates": stage_estimates,
+                "enhance_photo": req.enhance_photo,
             },
             result={
                 "stage_estimates": stage_estimates,

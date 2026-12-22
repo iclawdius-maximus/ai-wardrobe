@@ -73,6 +73,7 @@ from .poses import (
     pose_layer_storage_path,
 )
 from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
+from .photo_polish import polish_photo_l1, identity_cosine
 from .track1_synth import (
     POSE_REQUIRES_L40_ERROR,
     POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER,
@@ -652,6 +653,44 @@ class Approach2Worker:
             )
             t_cut = time.monotonic()
             rgb = _load_image_rgb(front_url, self.supa)
+
+            # v69 photo polish: Level 1 (deterministic, always on) + Level 2
+            # (generative, QA-gated by ArcFace identity, opt-out via
+            # enhance_photo=false in the payload). "Never worse" semantics:
+            # any gate failure ships the ORIGINAL upload.
+            enhance = payload.get("enhance_photo")
+            enhance_enabled = True if enhance is None else bool(enhance)
+            polish_meta: Dict[str, Any] = {"l1": None, "l2": None}
+            rgb_l1, l1_meta = polish_photo_l1(rgb)
+            polish_meta["l1"] = l1_meta
+            work_rgb = rgb_l1
+            if enhance_enabled and mode != "mode3b" and not getattr(self.perception, "synthetic_mode", False):
+                try:
+                    t_pol = time.monotonic()
+                    l2_rgb = self.track1_qwen.polish_subject_light(rgb_l1)
+                    if l2_rgb is not None:
+                        arcface = self.perception._get_models().get("arcface")
+                        cos = identity_cosine(arcface, rgb_l1, l2_rgb)
+                        min_cos = 0.72
+                        if cos is not None and cos >= min_cos:
+                            work_rgb = l2_rgb
+                            polish_meta["l2"] = {
+                                "applied": True,
+                                "arcface_cosine": round(cos, 4),
+                                "seconds": round(time.monotonic() - t_pol, 2),
+                            }
+                            log(f"polish L2 accepted (arcface={cos:.3f})")
+                        else:
+                            polish_meta["l2"] = {
+                                "applied": False,
+                                "reason": "identity_gate" if cos is not None else "no_face",
+                                "arcface_cosine": round(cos, 4) if cos is not None else None,
+                            }
+                            log(f"polish L2 rejected ({polish_meta['l2']['reason']}, cos={cos})")
+                except Exception as pol_exc:
+                    log(f"WARN polish L2 failed (shipping L1/original): {pol_exc}")
+                    polish_meta["l2"] = {"applied": False, "reason": "error"}
+            rgb = work_rgb
             if mode == "mode3b":
                 norm_rgb = self.track1_qwen.normalize_avatar_mode3b(rgb)
                 stage_history.append({"stage": "normalize", "seconds": round(time.monotonic() - t_cut, 2)})
@@ -689,6 +728,7 @@ class Approach2Worker:
                     "avatar_id": payload.get("avatar_id"),
                     "preview_uri": preview_uri,
                     "method": method,
+                    "polish": polish_meta,
                     "body_height_px": perc.body_height_px,
                     "stage_estimates": stage_estimates,
                     "stage_history": stage_history,

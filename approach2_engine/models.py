@@ -74,6 +74,10 @@ class AvatarRequest(BaseModel):
     subject_id: str
     front_image_url: Optional[str] = None
     mode: Literal["mode3a", "mode3b"] = "mode3a"
+    # v69: photo polish toggle. Default True — L1 deterministic polish always
+    # runs, plus the QA-gated generative polish (ArcFace identity gate) on the
+    # mode3a path. App can send enhance_photo=false to ship the raw upload.
+    enhance_photo: bool = True
 
 
 class PrewarmRequest(BaseModel):

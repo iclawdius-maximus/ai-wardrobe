@@ -686,6 +686,17 @@ class _BaseTrack1Engine:
             base[y0:y1, x0:x1] = base[y0:y1, x0:x1] * 0.72 + mean_col * 0.28
         return np.clip(np.round(base), 0, 255).astype(np.uint8)
 
+    def polish_subject_light(
+        self,
+        front_rgb: np.ndarray,
+        *,
+        seed: int = 42,
+    ) -> Optional[np.ndarray]:
+        """v69 Level 2: light generative polish for body uploads. Returns None
+        in synthetic mode (caller ships the original). Identity is QA-gated
+        by the caller via ArcFace — a failed gate ships the original."""
+        return None
+
     def normalize_avatar_mode3b(
         self,
         front_rgb: np.ndarray,
@@ -702,6 +713,44 @@ class _BaseTrack1Engine:
             "preserving exact face, hair, body proportions, silhouette width, and standing pose verbatim."
         )
         return self._run_multiref_edit([_resize_pil(front_rgb, w, h)], prompt, seed=seed, width=w, height=h)
+
+    def polish_subject_light(
+        self,
+        front_rgb: np.ndarray,
+        *,
+        seed: int = 42,
+    ) -> Optional[np.ndarray]:
+        """v69 (Qwen): SUBTLE beautify of a body upload — identity-preserving.
+
+        The prompt is intentionally narrow: lighting/backdrop cleanup and
+        gentle photo polish ONLY. No face reshaping, no skin-texture smoothing
+        beyond noise, no body/pose/clothing changes. Output passes the caller's
+        ArcFace identity gate before it ever ships.
+        """
+        if self.synthetic_mode:
+            return None
+        h, w = DEFAULT_RENDER_HEIGHT, DEFAULT_RENDER_WIDTH
+        prompt = (
+            "Subtly improve this full-body photograph of the same person without changing them in any noticeable way: "
+            "equalize lighting, gently clean the backdrop, and apply mild professional photo polish. "
+            "PRESERVE EXACTLY: the person's identity, face, facial features, expression, hair, skin tone and skin "
+            "texture, body shape and proportions, standing pose, and all clothing worn. "
+            "Do NOT retouch, smooth, slim, reshape, or beautify the face or body. Do NOT alter any clothing. "
+            "Only lighting, backdrop, and overall image quality may improve, subtly."
+        )
+        import cv2  # type: ignore
+
+        ih, iw = front_rgb.shape[:2]
+        scale = min(w / iw, h / ih, 1.6)
+        up = cv2.resize(front_rgb, (int(iw * scale), int(ih * scale)), interpolation=cv2.INTER_LANCZOS4) if scale > 1.0 else front_rgb
+        out = self._run_multiref_edit(
+            [_resize_pil(up, w, h)], prompt, seed=seed, width=w, height=h
+        )
+        # Resize back to the input's proportions so downstream geometry
+        # (pose estimation, body height px) sees familiar scale.
+        oh, ow = out.shape[:2]
+        back = cv2.resize(out, (iw, ih), interpolation=cv2.INTER_AREA) if (ow, oh) != (iw, ih) else out
+        return back
 
     def generate_avatar_pose(
         self,
