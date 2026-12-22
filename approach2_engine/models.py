@@ -78,6 +78,9 @@ class AvatarRequest(BaseModel):
     # runs, plus the QA-gated generative polish (ArcFace identity gate) on the
     # mode3a path. App can send enhance_photo=false to ship the raw upload.
     enhance_photo: bool = True
+    # v79 (J-approved experiments): polish variant directives.
+    polish_experiment: Optional[str] = None  # None | "a2" | "b"
+    ref_b_image_url: Optional[str] = None    # styled-target reference for exp B
 
 
 class PrewarmRequest(BaseModel):
