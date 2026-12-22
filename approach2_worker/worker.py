@@ -20,6 +20,7 @@ Dry-run plumbing check (zero GPU weights):
 from __future__ import annotations
 
 import argparse
+import json
 from concurrent.futures import ThreadPoolExecutor
 import errno
 import io
