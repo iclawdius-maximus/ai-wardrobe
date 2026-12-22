@@ -73,7 +73,13 @@ from .poses import (
     pose_layer_storage_path,
 )
 from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
-from .photo_polish import polish_photo_l1, identity_cosine, composite_face_preserve
+from .photo_polish import (
+    polish_photo_l1,
+    identity_cosine,
+    composite_face_preserve,
+    skin_texture_check,
+    composite_skin_preserve,
+)
 from .track1_synth import (
     POSE_REQUIRES_L40_ERROR,
     POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER,
@@ -678,6 +684,21 @@ class Approach2Worker:
                         # the ArcFace gate still verifies the composite.
                         comp = composite_face_preserve(rgb_l1, l2_rgb, arcface)
                         cand_rgb, face_meta = (comp if comp else (l2_rgb, {"face_preserve": False}))
+                        # v72: skin-texture QA. Generative passes can mottle body
+                        # skin (2026-12-21 garage acceptance). If the generated
+                        # skin is blotchier than the original, restore ORIGINAL
+                        # skin pixels over the generated ones (pixel-aligned,
+                        # feathered) — keeping the generated backdrop/lighting.
+                        skin_qa = skin_texture_check(rgb_l1, cand_rgb)
+                        if skin_qa.get("fail"):
+                            sp = composite_skin_preserve(rgb_l1, cand_rgb)
+                            if sp is not None:
+                                cand_rgb, skin_meta = sp
+                                skin_meta["qa"] = skin_qa
+                            else:
+                                skin_meta = {"skin_preserve": False, "qa": skin_qa}
+                        else:
+                            skin_meta = {"skin_preserve": False, "qa": skin_qa}
                         cos = identity_cosine(arcface, rgb_l1, cand_rgb)
                         min_cos = 0.72
                         if cos is not None and cos >= min_cos:
@@ -687,8 +708,9 @@ class Approach2Worker:
                                 "arcface_cosine": round(cos, 4),
                                 "seconds": round(time.monotonic() - t_pol, 2),
                                 **face_meta,
+                                **skin_meta,
                             }
-                            log(f"polish L2 accepted (arcface={cos:.3f}, face_preserve={face_meta.get('face_preserve')})")
+                            log(f"polish L2 accepted (arcface={cos:.3f}, face_preserve={face_meta.get('face_preserve')}, skin={json.dumps(skin_meta['qa'])})")
                         else:
                             polish_meta["l2"] = {
                                 "applied": False,

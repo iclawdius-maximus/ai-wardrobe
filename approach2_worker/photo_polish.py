@@ -247,3 +247,114 @@ def composite_face_preserve(
         "patch_xywh": [int(px0), int(py0), int(px1 - px0), int(py1 - py0)],
     }
     return np.clip(out, 0, 255).astype(np.uint8), meta
+
+
+# --- v72: skin-texture QA + region preservation ------------------------------
+
+
+def skin_mask(rgb: np.ndarray) -> np.ndarray:
+    """Coarse skin-tone mask (YCrCb band + cleanup). Good enough for QA and
+    transfer; heavy feathering hides the residual imprecision."""
+    if cv2 is None:
+        return np.zeros(rgb.shape[:2], bool)
+    ycrcb = cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb)
+    cr, cb = ycrcb[:, :, 1], ycrcb[:, :, 2]
+    m = ((cr >= 133) & (cr <= 178) & (cb >= 72) & (cb <= 130)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    m = m.astype(bool)
+    if not m.any():
+        return m
+    # Keep only the largest component (the subject), drop stray warm pixels.
+    from scipy.ndimage import label as _label
+
+    lbl, n = _label(m)
+    if n <= 1:
+        return m
+    sizes = np.bincount(lbl.ravel())
+    sizes[0] = 0
+    return lbl == int(sizes.argmax())
+
+
+def skin_blotch_score(rgb: np.ndarray, mask: np.ndarray) -> float:
+    """Mean local high-frequency energy (std of 15px-tile detrended luminance)
+    inside the skin mask; higher = more mottled."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    blurred = cv2.GaussianBlur(gray, (0, 0), 9.0)
+    hf = np.abs(gray - blurred)
+    sel = mask & (hf > 0)
+    if not sel.any():
+        return 0.0
+    return float(hf[sel].mean())
+
+
+def skin_texture_check(
+    ref_rgb: np.ndarray, gen_rgb: np.ndarray, *, ratio_fail: float = 1.22, abs_fail: float = 2.6
+) -> Dict[str, Any]:
+    """Compare skin mottling between original and generated. Returns dict with
+    `fail` (True = generated skin is blotchier), plus both scores. Masks are
+    computed per image (same dims assumed — polish resizes back)."""
+    m_ref = skin_mask(ref_rgb)
+    m_gen = skin_mask(gen_rgb)
+    r = skin_blotch_score(ref_rgb, m_ref)
+    g = skin_blotch_score(gen_rgb, m_gen)
+    fail = bool((g > abs_fail) and (m_ref.any() and m_gen.any() and g > ratio_fail * r))
+    return {"fail": fail, "ref_score": round(r, 3), "gen_score": round(g, 3)}
+
+
+def composite_skin_preserve(
+    ref_rgb: np.ndarray,
+    gen_rgb: np.ndarray,
+    *,
+    feather_sigma: float = 9.0,
+    erode_px: int = 5,
+) -> Optional[Tuple[np.ndarray, Dict[str, Any]]]:
+    """v72 partial L2: transfer ORIGINAL skin pixels onto the polished image
+    (feathered, color-matched), keeping the generated backdrop/lighting while
+    restoring true skin texture. Pixel-aligned transfer — the polish prompt
+    preserves pose, so masks overlap; feathering hides residual offset.
+
+    Returns (composited_rgb, meta) or None when either side has no skin."""
+    if cv2 is None:
+        return None
+    m_ref = skin_mask(ref_rgb)
+    m_gen = skin_mask(gen_rgb)
+    if not m_ref.any() or not m_gen.any():
+        return None
+
+    # Intersect: transfer only where BOTH agree the region is skin (pose is
+    # preserved, so this stays aligned); erode to avoid halo edges, then feather.
+    core = (m_ref & m_gen).astype(np.uint8)
+    if core.sum() < 500:
+        return None
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_px * 2 + 1, erode_px * 2 + 1))
+    core = cv2.erode(core, k)
+    alpha = cv2.GaussianBlur(core.astype(np.float32), (0, 0), feather_sigma)
+    if alpha.max() < 0.05:
+        return None
+
+    skin_ref = (ref_rgb.astype(np.float32) * m_ref[:, :, None])
+    src = np.where(m_ref[:, :, None], ref_rgb.astype(np.float32), gen_rgb.astype(np.float32))
+
+    # Color-match the transferred skin to the generated neighborhood.
+    ring = gen_rgb.astype(np.float32)
+    m_src = core.astype(bool)
+    m_t = ~core.astype(bool) & m_gen
+    if m_t.sum() > 50:
+        m_t = m_t & skin_mask(gen_rgb)
+    if m_t.sum() > 50:
+        mu_t = ring[m_t].mean(0)
+        sd_t = ring[m_t].std(0) + 1e-3
+        mu_s = src[m_src].mean(0) if m_src.any() else ring.reshape(-1, 3).mean(0)
+        sd_s = src[m_src].std(0) + 1e-3 if m_src.any() else ring.reshape(-1, 3).std(0) + 1e-3
+        gain = np.clip(sd_t / sd_s, 0.75, 1.35)
+        src = np.clip((src - mu_s) * gain + mu_t, 0, 255)
+
+    a = alpha[:, :, None]
+    out = gen_rgb.astype(np.float32) * (1 - a) + src * a
+    meta = {
+        "skin_preserve": True,
+        "skin_mask_px": int(m_gen.sum()),
+        "transferred_px": int((core > 0).sum()),
+    }
+    return np.clip(out, 0, 255).astype(np.uint8), meta
