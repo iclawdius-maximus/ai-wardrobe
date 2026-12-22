@@ -129,3 +129,121 @@ def identity_cosine(arcface: Any, ref_rgb: np.ndarray, cand_rgb: np.ndarray) -> 
     if e1 is None or e2 is None:
         return None
     return float(np.clip(np.dot(e1, e2), -1.0, 1.0))
+
+
+# --- v71: face-region preservation composite --------------------------------
+
+
+def _face_record(arcface: Any, rgb: np.ndarray):
+    """(bbox, embedding) of the largest detected face, or None."""
+    if arcface is None:
+        return None
+    try:
+        faces = arcface.get(np.ascontiguousarray(rgb[:, :, ::-1]))
+    except Exception:
+        return None
+    if not faces:
+        return None
+    faces = sorted(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]), reverse=True)
+    f0 = faces[0]
+    return np.asarray(f0.bbox, dtype=np.float32), np.asarray(f0.normed_embedding, dtype=np.float32)
+
+
+def composite_face_preserve(
+    ref_rgb: np.ndarray,
+    gen_rgb: np.ndarray,
+    arcface: Any,
+    *,
+    pad_x: float = 0.55,
+    pad_up: float = 0.75,
+    pad_down: float = 0.45,
+) -> Optional[Tuple[np.ndarray, Dict[str, Any]]]:
+    """v71: paste the ORIGINAL face/head region from `ref_rgb` onto the
+    polished `gen_rgb` so generative polish can never alter identity.
+
+    Detection-driven: ArcFace bboxes define the transfer (scale + position).
+    The pasted patch is color-matched to the generated neighborhood (mean/std
+    transfer) and blended with a wide gaussian feather so the seam reads as
+    one image. Returns (composited_rgb, meta) or None when either image has
+    no detectable face (caller ships the un-preservable candidate or falls
+    back per its own policy).
+    """
+    if cv2 is None:
+        return None
+    rec_ref = _face_record(arcface, ref_rgb)
+    rec_gen = _face_record(arcface, gen_rgb)
+    if rec_ref is None or rec_gen is None:
+        return None
+    (bx1, by1, bx2, by2), _ = rec_ref
+    (gx1, gy1, gx2, gy2), _ = rec_gen
+
+    h, w = gen_rgb.shape[:2]
+    fw_ref, fh_ref = bx2 - bx1, by2 - by1
+    fw_gen, fh_gen = gx2 - gx1, gy1 - by2 * 0.0  # widths are what we scale by
+    fw_gen = gx2 - gx1
+    if fw_ref <= 4 or fw_gen <= 4:
+        return None
+
+    # Expanded head region in ref coordinates (portrait aspect).
+    cx, cy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+    rw = fw_ref * (1 + 2 * pad_x)
+    top = cy - fh_ref * (0.5 + pad_up)
+    bot = cy + fh_ref * (0.5 + pad_down)
+    left, right = cx - rw / 2, cx + rw / 2
+    l_i, t_i = int(max(left, 0)), int(max(top, 0))
+    r_i, b_i = int(min(right, ref_rgb.shape[1])), int(min(bot, ref_rgb.shape[0]))
+    if r_i - l_i < 16 or b_i - t_i < 16:
+        return None
+    patch = ref_rgb[t_i:b_i, l_i:r_i].astype(np.float32)
+
+    # Scale patch so its face width matches the generated face width.
+    scale = fw_gen / fw_ref
+    ph, pw = max(8, int(patch.shape[0] * scale)), max(8, int(patch.shape[1] * scale))
+    patch = cv2.resize(patch, (pw, ph), interpolation=cv2.INTER_LANCZOS4)
+
+    # Placement: generated face bbox center maps to the patch's face center
+    # (bbox center within the cropped patch, scaled).
+    pcx_ref = (cx - left) * scale
+    pcy_ref = (cy - top) * scale
+    gcx, gcy = (gx1 + gx2) / 2.0, (gy1 + gy2) / 2.0
+    px = int(round(gcx - pcx_ref))
+    py = int(round(gcy - pcy_ref))
+    px0, py0 = max(px, 0), max(py, 0)
+    px1, py1 = min(px + pw, w), min(py + ph, h)
+    if px1 - px0 < 16 or py1 - py0 < 16:
+        return None
+    sub = patch[py0 - py : py1 - py, px0 - px : px1 - px]
+
+    # Color match to the generated neighborhood (mean/std transfer).
+    ring = 24
+    rx0, ry0 = max(px0 - ring, 0), max(py0 - ring, 0)
+    rx1, ry1 = min(px1 + ring, w), min(py1 + ring, h)
+    ref_stats = gen_rgb[ry0:ry1, rx0:rx1].astype(np.float32)
+    if ref_stats.size:
+        m_t, s_t = ref_stats.reshape(-1, 3).mean(0), ref_stats.reshape(-1, 3).std(0) + 1e-3
+        m_s, s_s = sub.reshape(-1, 3).mean(0), sub.reshape(-1, 3).std(0) + 1e-3
+        gain = np.clip(s_t / s_s, 0.6, 1.6)
+        shifted = (sub - m_s) * gain + m_t
+        sub = np.clip(shifted, 0, 255)
+
+    # Feathered elliptical mask (wide gaussian), opaque in the face core.
+    mask = np.zeros((py1 - py0, px1 - px0), np.float32)
+    fh_px, fw_px = mask.shape
+    cv2.ellipse(
+        mask,
+        (fw_px // 2, fh_px // 2),
+        (int(fw_px * 0.46), int(fh_px * 0.46)),
+        0, 0, 360, 1.0, -1,
+    )
+    mask = cv2.GaussianBlur(mask, (0, 0), min(fh_px, fw_px) * 0.16)
+
+    out = gen_rgb.astype(np.float32).copy()
+    region = out[py0:py1, px0:px1]
+    m3 = mask[:, :, None]
+    out[py0:py1, px0:px1] = region * (1 - m3) + sub * m3
+    meta = {
+        "face_preserve": True,
+        "scale": round(float(scale), 3),
+        "patch_xywh": [int(px0), int(py0), int(px1 - px0), int(py1 - py0)],
+    }
+    return np.clip(out, 0, 255).astype(np.uint8), meta

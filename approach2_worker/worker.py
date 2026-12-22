@@ -73,7 +73,7 @@ from .poses import (
     pose_layer_storage_path,
 )
 from .supabase_client import Approach2SupabaseClient, subject_id_from_avatar_id
-from .photo_polish import polish_photo_l1, identity_cosine
+from .photo_polish import polish_photo_l1, identity_cosine, composite_face_preserve
 from .track1_synth import (
     POSE_REQUIRES_L40_ERROR,
     POSE_TRACK1_DEFAULT_LIGHTNING_SCHEDULER,
@@ -670,21 +670,31 @@ class Approach2Worker:
                     l2_rgb = self.track1_qwen.polish_subject_light(rgb_l1)
                     if l2_rgb is not None:
                         arcface = self.perception._get_models().get("arcface")
-                        cos = identity_cosine(arcface, rgb_l1, l2_rgb)
+                        # v71: face-region preservation. Generative polish keeps
+                        # re-imagining the face (0.27..0.40 cosine at 8/40
+                        # steps), so paste the ORIGINAL head back onto the
+                        # polished body, color-matched + feathered. Identity
+                        # is then carried by the original pixels themselves;
+                        # the ArcFace gate still verifies the composite.
+                        comp = composite_face_preserve(rgb_l1, l2_rgb, arcface)
+                        cand_rgb, face_meta = (comp if comp else (l2_rgb, {"face_preserve": False}))
+                        cos = identity_cosine(arcface, rgb_l1, cand_rgb)
                         min_cos = 0.72
                         if cos is not None and cos >= min_cos:
-                            work_rgb = l2_rgb
+                            work_rgb = cand_rgb
                             polish_meta["l2"] = {
                                 "applied": True,
                                 "arcface_cosine": round(cos, 4),
                                 "seconds": round(time.monotonic() - t_pol, 2),
+                                **face_meta,
                             }
-                            log(f"polish L2 accepted (arcface={cos:.3f})")
+                            log(f"polish L2 accepted (arcface={cos:.3f}, face_preserve={face_meta.get('face_preserve')})")
                         else:
                             polish_meta["l2"] = {
                                 "applied": False,
                                 "reason": "identity_gate" if cos is not None else "no_face",
                                 "arcface_cosine": round(cos, 4) if cos is not None else None,
+                                **face_meta,
                             }
                             log(f"polish L2 rejected ({polish_meta['l2']['reason']}, cos={cos})")
                 except Exception as pol_exc:
