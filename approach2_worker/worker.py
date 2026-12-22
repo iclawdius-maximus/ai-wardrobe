@@ -671,7 +671,7 @@ class Approach2Worker:
             rgb_l1, l1_meta = polish_photo_l1(rgb)
             polish_meta["l1"] = l1_meta
             work_rgb = rgb_l1
-            if enhance_enabled and mode != "mode3b" and not getattr(self.perception, "synthetic_mode", False):
+            if False and enhance_enabled and mode != "mode3b" and not getattr(self.perception, "synthetic_mode", False):  # v75: L2 disabled pending person-preserve rebuild
                 try:
                     t_pol = time.monotonic()
                     l2_rgb = self.track1_qwen.polish_subject_light(rgb_l1)
