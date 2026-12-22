@@ -679,11 +679,54 @@ class Approach2Worker:
             # body because the gate never measured the body; v76 adds the
             # body-drift gate (silhouette IoU / area / height) alongside the
             # ArcFace face gate and skin-texture QA. Any failure ships L1.
+            # v79 Phase 2/3 (J-approved experiments): payload may direct
+            # polish variants - exp_a2 (face-crop primary ref), exp_b (dual-ref
+            # with styled target). Controlled: only when payload sets
+            # polish_experiment; production path untouched.
+            polish_backend = None
+            if os.environ.get("OPENAI_API_KEY"):
+                from .openai_edit_backend import OpenAIPolishBackend
+
+                polish_backend = OpenAIPolishBackend(api_key=os.environ["OPENAI_API_KEY"])
+            polish_exp = payload.get("polish_experiment")
+            extra_refs = []
+            ref_roles = ""
+            if polish_exp == "a2":
+                try:
+                    fh, fw = rgb.shape[:2]
+                    crop = rgb[0 : int(fh * 0.42), int(fw * 0.25) : int(fw * 0.75)]
+                    extra_refs = [crop]
+                    ref_roles = (
+                        "REFERENCE IMAGE B (highest weight for facial identity): a high-resolution "
+                        "crop of the subject's face and upper torso from the same session. Match this "
+                        "face exactly."
+                    )
+                    log("polish experiment a2: face-crop reference attached")
+                except Exception as e2x:
+                    log(f"WARN a2 crop failed: {e2x}")
+            elif polish_exp == "b":
+                refb_url = payload.get("ref_b_image_url")
+                if refb_url:
+                    try:
+                        refb = _load_image_rgb(refb_url, self.supa)
+                        extra_refs = [refb]
+                        ref_roles = (
+                            "REFERENCE IMAGE B (style/lighting/environment reference ONLY, not identity): "
+                            "a professionally photographed version of the same scene showing the target "
+                            "lighting arrangement, cinematic grade, and clean industrial environment. "
+                            "Transfer its lighting, color treatment, environment cleanliness and "
+                            "photographic quality. The SUBJECT must come from Picture 1 (the original "
+                            "photograph) - do NOT take the face or body from Reference B."
+                        )
+                        log("polish experiment b: styled-target reference attached")
+                    except Exception as eb:
+                        log(f"WARN ref B load failed: {eb}")
             if enhance_enabled and mode != "mode3b" and not getattr(self.perception, "synthetic_mode", False):
                 l2_meta = {"applied": False, "reason": "generator_returned_none"}
                 try:
                     t_pol = time.monotonic()
-                    l2_rgb = self.track1_qwen.polish_subject_light(rgb_l1)
+                    _backend = polish_backend or self.track1_qwen
+                    l2_rgb = _backend.polish_subject_light(rgb_l1, extra_refs=extra_refs or None, ref_roles=ref_roles)
                     if l2_rgb is not None:
                         arcface = self.perception._get_models().get("arcface")
                         fg_ref = self.perception.cutout_foreground(rgb_l1) > 0.5
@@ -719,6 +762,7 @@ class Approach2Worker:
                             work_rgb = cand_rgb
                             l2_meta = {
                                 "applied": True,
+                                "backend": "openai" if polish_backend else "qwen",
                                 "arcface_cosine": round(float(cand_cos), 4),
                                 "body_drift": bd,
                                 "seconds": round(time.monotonic() - t_pol, 2),

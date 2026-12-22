@@ -637,6 +637,49 @@ def _letterbox_reference(
     return canvas
 
 
+# v79: module-level prompt constant for the polish reconstruction pass
+# (translated from J's v78 reconstruction spec; installed verbatim intent).
+PROMPT_POLISH_RECONSTRUCTION = (
+    "HIGH-END PHOTOREALISTIC PORTRAIT RECONSTRUCTION of the man in this reference photograph. "
+    "This is a complete photographic reconstruction guided by the original image, not a simple retouch. "
+    "IDENTITY (highest priority): the same recognizable individual - identical facial identity, "
+    "facial structure and proportions, eye shape and spacing, nose, mouth, jawline, naturally curly "
+    "dark hair, full beard and natural facial hair pattern, apparent age. Broad substantial build, "
+    "thick arms, wide shoulders. Do NOT replace him with a different, generic, idealized male model; "
+    "keep realistic facial asymmetry and natural anatomy. "
+    "SUBTLE ENHANCEMENTS: cleaner even skin tone with authentic pores and fine lines preserved; "
+    "slightly refined jawline; groomed, well-maintained beard with natural curls enhanced; clear eyes; "
+    "serious confident composed expression; subtly improved chest, shoulder, deltoid, arm and natural "
+    "abdominal definition; slightly better waist and torso definition while preserving realistic body "
+    "fat; upright relaxed confident posture. Moderately more fit and photogenic - never exaggerated "
+    "bodybuilding anatomy, artificial six-pack, or extreme fat loss. "
+    "WARDROBE (unchanged in character): shirtless upper body, dark indigo denim jeans with natural "
+    "creases and fading, visible stitching and authentic fabric texture, dark brown leather belt with "
+    "realistic buckle, rugged tan leather work boots with laces and leather grain. "
+    "ENVIRONMENT: reconstruct his unfinished basement into an elegant clean minimalist industrial "
+    "portrait setting - exposed natural wood ceiling joists, light-gray painted masonry walls, smooth "
+    "polished concrete floor with realistic contact shadows, natural perspective; remove all clutter, "
+    "cords, boxes, tool cabinets and screens; upscale industrial atmosphere, NOT a generic studio. "
+    "LIGHTING: professional editorial arrangement - large diffused softbox key from 45 degrees "
+    "camera-left, soft frontal fill preserving facial detail, subtle warm rim light on hair shoulders "
+    "and contours, warm architectural ambient on the background; natural dimensional facial "
+    "illumination, soft shadow gradients, warm lifelike skin tones, slightly cooler neutral-gray "
+    "background, balanced exposure, no harsh overhead glare, no flat flash, no glowing outlines. "
+    "CAMERA: full-frame 50-70mm look, eye-level, moderate depth of field, face and body sharp, "
+    "background softly diffused but recognizable, excellent dynamic range, no distorted proportions. "
+    "COLOR: restrained premium editorial grade - warm natural skin tones, muted cooler grays in the "
+    "environment, rich wood tones, deep but detailed shadows, controlled highlights, realistic denim "
+    "and leather textures, natural subsurface skin scattering, no HDR, no oversaturation, no waxy or "
+    "airbrushed skin. "
+    "TEXTURES: visible natural skin pores, individual beard hairs, realistic curly hair strands, "
+    "natural chest and arm hair, accurate hands and fingers, believable floor contact shadows, "
+    "consistent perspective - must withstand close inspection without visible AI artifacts. "
+    "Vertical 3:5 full-body portrait, subject centered, facing camera, feet shoulder-width, arms "
+    "relaxed at sides, direct eye contact, entire head to footwear visible with balanced negative "
+    "space. The result must read as the same man professionally photographed under ideal lighting in "
+    "a beautifully prepared version of his original environment."
+)
+
 class _BaseTrack1Engine:
     group_name: str = "track1_qwen"
     model_id: str = MODEL_IDS["track1_qwen"]
@@ -719,80 +762,77 @@ class _BaseTrack1Engine:
         front_rgb: np.ndarray,
         *,
         seed: int = 42,
+        extra_refs: Optional[List[np.ndarray]] = None,
+        ref_roles: str = "",
     ) -> Optional[np.ndarray]:
-        """v69 (Qwen): SUBTLE beautify of a body upload — identity-preserving.
+        """v79 (Qwen): portrait reconstruction polish - aspect-preserving.
 
-        The prompt is intentionally narrow: lighting/backdrop cleanup and
-        gentle photo polish ONLY. No face reshaping, no skin-texture smoothing
-        beyond noise, no body/pose/clothing changes. Output passes the caller's
-        ArcFace identity gate before it ever ships.
+        Phase 1 (J 2026-12-22): NO forced 1024x1024 stretch. Generation runs
+        on a native landscape/portrait canvas matched to the input's aspect
+        (1024x1536 for portrait, 1536x1024 for landscape, capped at 1.5MP
+        classes the pipeline handles well). Dimensions logged at every stage.
+        Control-mode 40 steps, real negative prompt (J's list).
         """
         if self.synthetic_mode:
             return None
-        h, w = DEFAULT_RENDER_HEIGHT, DEFAULT_RENDER_WIDTH
-        prompt = (
-            "HIGH-END PHOTOREALISTIC PORTRAIT RECONSTRUCTION of the man in this reference photograph. "
-            "This is a complete photographic reconstruction guided by the original image, not a simple retouch. "
-            "IDENTITY (highest priority): the same recognizable individual - identical facial identity, "
-            "facial structure and proportions, eye shape and spacing, nose, mouth, jawline, naturally curly "
-            "dark hair, full beard and natural facial hair pattern, apparent age. Broad substantial build, "
-            "thick arms, wide shoulders. Do NOT replace him with a different, generic, idealized male model; "
-            "keep realistic facial asymmetry and natural anatomy. "
-            "SUBTLE ENHANCEMENTS: cleaner even skin tone with authentic pores and fine lines preserved; "
-            "slightly refined jawline; groomed, well-maintained beard with natural curls enhanced; clear eyes; "
-            "serious confident composed expression; subtly improved chest, shoulder, deltoid, arm and natural "
-            "abdominal definition; slightly better waist and torso definition while preserving realistic body "
-            "fat; upright relaxed confident posture. Moderately more fit and photogenic - never exaggerated "
-            "bodybuilding anatomy, artificial six-pack, or extreme fat loss. "
-            "WARDROBE (unchanged in character): shirtless upper body, dark indigo denim jeans with natural "
-            "creases and fading, visible stitching and authentic fabric texture, dark brown leather belt with "
-            "realistic buckle, rugged tan leather work boots with laces and leather grain. "
-            "ENVIRONMENT: reconstruct his unfinished basement into an elegant clean minimalist industrial "
-            "portrait setting - exposed natural wood ceiling joists, light-gray painted masonry walls, smooth "
-            "polished concrete floor with realistic contact shadows, natural perspective; remove all clutter, "
-            "cords, boxes, tool cabinets and screens; upscale industrial atmosphere, NOT a generic studio. "
-            "LIGHTING: professional editorial arrangement - large diffused softbox key from 45 degrees "
-            "camera-left, soft frontal fill preserving facial detail, subtle warm rim light on hair shoulders "
-            "and contours, warm architectural ambient on the background; natural dimensional facial "
-            "illumination, soft shadow gradients, warm lifelike skin tones, slightly cooler neutral-gray "
-            "background, balanced exposure, no harsh overhead glare, no flat flash, no glowing outlines. "
-            "CAMERA: full-frame 50-70mm look, eye-level, moderate depth of field, face and body sharp, "
-            "background softly diffused but recognizable, excellent dynamic range, no distorted proportions. "
-            "COLOR: restrained premium editorial grade - warm natural skin tones, muted cooler grays in the "
-            "environment, rich wood tones, deep but detailed shadows, controlled highlights, realistic denim "
-            "and leather textures, natural subsurface skin scattering, no HDR, no oversaturation, no waxy or "
-            "airbrushed skin. "
-            "TEXTURES: visible natural skin pores, individual beard hairs, realistic curly hair strands, "
-            "natural chest and arm hair, accurate hands and fingers, believable floor contact shadows, "
-            "consistent perspective - must withstand close inspection without visible AI artifacts. "
-            "Vertical 3:5 full-body portrait, subject centered, facing camera, feet shoulder-width, arms "
-            "relaxed at sides, direct eye contact, entire head to footwear visible with balanced negative "
-            "space. The result must read as the same man professionally photographed under ideal lighting in "
-            "a beautifully prepared version of his original environment."
-        )
         import cv2  # type: ignore
 
         ih, iw = front_rgb.shape[:2]
-        scale = min(w / iw, h / ih, 1.6)
-        up = cv2.resize(front_rgb, (int(iw * scale), int(ih * scale)), interpolation=cv2.INTER_LANCZOS4) if scale > 1.0 else front_rgb
+        aspect = ih / max(iw, 1)
+        # Native canvas classes (multiples of 16 for VAE):
+        if aspect >= 1.15:
+            W, H = 1024, 1536
+        elif aspect <= 0.87:
+            W, H = 1536, 1024
+        else:
+            W, H = 1328, 1328  # near-square class
+        # Fit INSIDE the canvas, preserving aspect (letterbox math, no stretch):
+        scale = min(W / iw, H / ih)
+        rw, rh = max(64, int(round(iw * scale / 16)) * 16), max(64, int(round(ih * scale / 16)) * 16)
+        rw, rh = min(rw, W), min(rh, H)
+        resized = cv2.resize(front_rgb, (rw, rh), interpolation=cv2.INTER_LANCZOS4)
+        print(f"[polish L2] stage-dims: input={iw}x{ih} aspect={aspect:.3f} canvas={W}x{H} conditioned_at={rw}x{rh}", flush=True)
+        print(f"[polish L2] stage-dims: NO geometric distortion (pure resize {iw}x{ih} -> {rw}x{rh})", flush=True)
 
-        # v70: L2 runs in HIGH-FIDELITY control mode (40 steps, Lightning LoRA
-        # off, true_cfg 4.0). The 8-step Lightning output drifted faces too far
-        # to pass the ArcFace identity gate (0.27 << 0.72 on the 2026-12-21
-        # acceptance). Control mode trades ~2-3 min GPU for fidelity.
+        # Phase 2/3 (J 2026-12-22): optional extra reference images.
+        # extra_refs[0] = face crop (experiment A3) or ChatGPT-styled target
+        # (experiment B, ref_roles declares which).
+        imgs = [_resize_pil(resized, rw, rh)]
+        prepped_extra = []
+        for idx, ex in enumerate(extra_refs or []):
+            eh, ew = ex.shape[:2]
+            e_aspect = eh / max(ew, 1)
+            if e_aspect >= 1.15:
+                eW, eH = 1024, 1536
+            elif e_aspect <= 0.87:
+                eW, eH = 1536, 1024
+            else:
+                eW, eH = 1328, 1328
+            esc = min(eW / ew, eH / eh)
+            erw, erh = min(max(64, int(round(ew * esc / 16)) * 16), eW), min(max(64, int(round(eh * esc / 16)) * 16), eH)
+            er = cv2.resize(ex, (erw, erh), interpolation=cv2.INTER_LANCZOS4)
+            prepped_extra.append(_resize_pil(er, erw, erh))
+            print(f"[polish L2] stage-dims: extra_ref[{idx}] {ew}x{eh} -> {erw}x{erh} (no distortion)", flush=True)
+        imgs.extend(prepped_extra)
+        prompt_text = PROMPT_POLISH_RECONSTRUCTION
+        if ref_roles:
+            prompt_text = ref_roles + " " + prompt_text
+            print(f"[polish L2] ref-roles prefix applied ({len(ref_roles)} chars)", flush=True)
+        print(f"[polish L2] conditioning images: {len(imgs)} (main={rw}x{rh})", flush=True)
         saved_flags = dict(getattr(self, "debug_flags", None) or {})
         self.debug_flags = {**saved_flags, "lora_off_40step": True}
         try:
             out = self._run_multiref_edit(
-                [_resize_pil(up, w, h)], prompt, seed=seed, width=w, height=h
+                imgs, prompt_text, seed=seed, width=rw, height=rh
             )
         finally:
             self.debug_flags = saved_flags
-        # Resize back to the input's proportions so downstream geometry
-        # (pose estimation, body height px) sees familiar scale.
         oh, ow = out.shape[:2]
+        print(f"[polish L2] stage-dims: generated={ow}x{oh} -> resize-back target={iw}x{ih}", flush=True)
         back = cv2.resize(out, (iw, ih), interpolation=cv2.INTER_AREA) if (ow, oh) != (iw, ih) else out
+        print(f"[polish L2] stage-dims: final_output={back.shape[1]}x{back.shape[0]} (matches input aspect: {abs((back.shape[0]/back.shape[1]) - aspect) < 0.02})", flush=True)
         return back
+
 
     def generate_avatar_pose(
         self,
@@ -1977,6 +2017,22 @@ class Track1QwenEngine(_BaseTrack1Engine):
         _steps = 40 if _is_control else 8
         _cfg = 4.0 if _is_control else float(os.environ.get("APPROACH2_QWEN_CFG", "1.0"))
         _need_neg_prompt = _is_control or (_cfg > 1.0)
+        # v79 (J Phase 1.8): pass a REAL negative prompt in control mode instead
+        # of the empty-string placeholder. Content from env or the reconstruction
+        # default (J's spec negative list).
+        _neg_content = os.environ.get("APPROACH2_NEGATIVE_PROMPT", "").strip()
+        if not _neg_content and _need_neg_prompt:
+            _neg_content = (
+                "cartoon, illustration, 3D render, CGI, game character, plastic skin, waxy complexion, "
+                "airbrushed skin, generic handsome male face, different person, identity drift, altered "
+                "facial bone structure, exaggerated facial symmetry, unnatural eyes, distorted pupils, "
+                "excessively muscular body, extreme six-pack abs, unrealistic weight loss, distorted limbs, "
+                "oversized hands, extra fingers, missing fingers, deformed anatomy, unnatural posture, "
+                "artificial lighting, oversaturated colors, harsh HDR, excessive sharpening, uncanny valley, "
+                "unrealistic clothing, blurry face, fake background, incorrect perspective, floating feet, "
+                "inconsistent shadows, visible AI artifacts, low-resolution details, cluttered environment"
+            )
+        os.environ["APPROACH2_NEGATIVE_PROMPT"] = _neg_content
         # Per-job LoRA toggle (works even when pipeline is cached across jobs)
         if _is_control:
             if hasattr(pipe, "disable_lora"):
@@ -2058,7 +2114,7 @@ class Track1QwenEngine(_BaseTrack1Engine):
                 if _need_neg_prompt:
                     neg_embeds, neg_embeds_mask = pipe.encode_prompt(
                         image=cond_imgs,
-                        prompt=" ",
+                        prompt=_neg_content,
                         device=exec_dev,
                         num_images_per_prompt=1,
                         max_sequence_length=512,
@@ -2115,7 +2171,7 @@ class Track1QwenEngine(_BaseTrack1Engine):
                     # negative_prompt=" " is MANDATORY whenever true_cfg_scale > 1.0 (or H3
                     # control) — passing None makes QwenImageEditPlusPipeline silently
                     # disable true_cfg_scale.
-                    negative_prompt=(" " if _need_neg_prompt else None),
+                    negative_prompt=(_neg_content if _need_neg_prompt else None),
                     width=width,
                     height=height,
                     generator=gen,
