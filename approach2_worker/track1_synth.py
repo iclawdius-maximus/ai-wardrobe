@@ -743,9 +743,19 @@ class _BaseTrack1Engine:
         ih, iw = front_rgb.shape[:2]
         scale = min(w / iw, h / ih, 1.6)
         up = cv2.resize(front_rgb, (int(iw * scale), int(ih * scale)), interpolation=cv2.INTER_LANCZOS4) if scale > 1.0 else front_rgb
-        out = self._run_multiref_edit(
-            [_resize_pil(up, w, h)], prompt, seed=seed, width=w, height=h
-        )
+
+        # v70: L2 runs in HIGH-FIDELITY control mode (40 steps, Lightning LoRA
+        # off, true_cfg 4.0). The 8-step Lightning output drifted faces too far
+        # to pass the ArcFace identity gate (0.27 << 0.72 on the 2026-12-21
+        # acceptance). Control mode trades ~2-3 min GPU for fidelity.
+        saved_flags = dict(getattr(self, "debug_flags", None) or {})
+        self.debug_flags = {**saved_flags, "lora_off_40step": True}
+        try:
+            out = self._run_multiref_edit(
+                [_resize_pil(up, w, h)], prompt, seed=seed, width=w, height=h
+            )
+        finally:
+            self.debug_flags = saved_flags
         # Resize back to the input's proportions so downstream geometry
         # (pose estimation, body height px) sees familiar scale.
         oh, ow = out.shape[:2]
