@@ -2106,13 +2106,20 @@ class Track1QwenEngine(_BaseTrack1Engine):
             exec_dev = getattr(pipe, "_execution_device", None) or (
                 torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
             )
+            # v80: long verbatim prompts must NOT be truncated. 512 tokens would
+            # cut a ~12KB J-spec to ~1/6. Qwen2.5-VL's text encoder supports far
+            # longer contexts; scale with prompt length.
+            _max_seq = 512
+            if len(prompt or "") > 1500:
+                _max_seq = 4096
+                print(f"[track1A] long-prompt mode: max_sequence_length={_max_seq} (prompt {len(prompt or '')} chars)", flush=True)
             with torch.no_grad():
                 prompt_embeds, prompt_embeds_mask = pipe.encode_prompt(
                     image=cond_imgs,
                     prompt=prompt,
                     device=exec_dev,
                     num_images_per_prompt=1,
-                    max_sequence_length=512,
+                    max_sequence_length=_max_seq,
                 )
                 neg_embeds, neg_embeds_mask = None, None
                 if _need_neg_prompt:

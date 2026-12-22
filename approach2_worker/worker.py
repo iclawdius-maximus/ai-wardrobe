@@ -404,9 +404,19 @@ def _load_image_rgb(
 ) -> np.ndarray:
     if not uri:
         return _placeholder_rgb(color=fallback_color)
+    # v81 (J Part 3.1): EXIF orientation normalization. Phone photos carry
+    # orientation tags; PIL applies them only via ImageOps.exif_transpose.
+    from PIL import ImageOps  # type: ignore
+
+    def _exif_fix(im: Image.Image) -> Image.Image:
+        try:
+            return ImageOps.exif_transpose(im)
+        except Exception:
+            return im
+
     if uri.startswith(("http://", "https://")) and supa is not None:
         raw = supa.download_bytes(uri)
-        img = Image.open(io.BytesIO(raw))
+        img = _exif_fix(Image.open(io.BytesIO(raw)))
         # PRESERVE RGBA: garment cutouts carry alpha that _flatten_rgba_on_white
         # composites onto white. Converting to RGB here silently discards the
         # mask and the compositing becomes a no-op (the mosaic root cause).
@@ -415,7 +425,7 @@ def _load_image_rgb(
         return np.array(img.convert("RGB"), dtype=np.uint8)
     p = Path(uri)
     if p.exists():
-        img = Image.open(p)
+        img = _exif_fix(Image.open(p))
         if img.mode == "RGBA":
             return np.array(img, dtype=np.uint8)
         return np.array(img.convert("RGB"), dtype=np.uint8)
@@ -691,11 +701,8 @@ class Approach2Worker:
                 log("polish: negative prompt overridden from payload (%d chars)" % len(str(negative_override)))
             if prompt_override:
                 log("polish: VERBATIM prompt override active (%d chars) - no translation" % len(str(prompt_override)))
+            # v81 (J constraint): open-source only. Proprietary-API backend removed.
             polish_backend = None
-            if os.environ.get("OPENAI_API_KEY"):
-                from .openai_edit_backend import OpenAIPolishBackend
-
-                polish_backend = OpenAIPolishBackend(api_key=os.environ["OPENAI_API_KEY"])
             polish_exp = payload.get("polish_experiment")
             extra_refs = []
             ref_roles = ""
@@ -771,7 +778,7 @@ class Approach2Worker:
                             work_rgb = cand_rgb
                             l2_meta = {
                                 "applied": True,
-                                "backend": "openai" if polish_backend else "qwen",
+                                "backend": "qwen",
                                 "arcface_cosine": round(float(cand_cos), 4),
                                 "body_drift": bd,
                                 "seconds": round(time.monotonic() - t_pol, 2),
