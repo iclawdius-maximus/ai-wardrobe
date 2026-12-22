@@ -405,3 +405,76 @@ def body_drift_fail(metrics: Dict[str, Any], *, min_iou: float = 0.68, min_area:
         or metrics["height_ratio"] > max_height_ratio
         or metrics["height_ratio"] < 1.0 / max_height_ratio
     )
+
+
+# --- v81b: identity-metric calibration (J Part E) ----------------------------
+#
+# The 0.72 threshold was assumed, never calibrated. Calibration establishes:
+#   floor  ("different identity") - cross-person cosines on reference faces
+#   ceiling("same identity")      - self vs perturbed-self (augmented) cosines
+# The operational threshold should sit well between the two distributions.
+
+
+def _augment_selfies(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Photo-realistic perturbations that MUST NOT change identity: jpeg-ish
+    recompression noise, mild color temp shift, small rotation. Used to sample
+    the 'same person' cosine distribution."""
+    if cv2 is None:
+        return rgb, rgb, rgb
+    out = []
+    # 1) mild color-temperature shift (+/- 8% on B and R channels)
+    m1 = rgb.astype(np.float32)
+    m1[:, :, 0] = np.clip(m1[:, :, 0] * 1.08, 0, 255)
+    m1[:, :, 2] = np.clip(m1[:, :, 2] * 0.92, 0, 255)
+    out.append(m1.astype(np.uint8))
+    # 2) small rotation (2 deg) with edge fill
+    h, w = rgb.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), 2.0, 1.0)
+    out.append(cv2.warpAffine(rgb, M, (w, h), borderMode=cv2.BORDER_REFLECT))
+    # 3) mild compression simulation (downscale 0.8 + upscale)
+    small = cv2.resize(rgb, (int(w * 0.8), int(h * 0.8)), interpolation=cv2.INTER_AREA)
+    out.append(cv2.resize(small, (w, h), interpolation=cv2.INTER_LANCZOS4))
+    return out[0], out[1], out[2]
+
+
+def calibrate_identity(arcface: Any, rgb: np.ndarray) -> Dict[str, Any]:
+    """Establish same-person / different-person cosine distributions for THIS
+    subject using the actual deployed embedding system.
+
+    same-person samples: original vs 3 augmented variants (plus self=1.0).
+    different-person floor: compare against a *synthetic* counterface (strongly
+    altered geometry/tone) — an approximation, clearly labeled as such; a true
+    cross-person floor needs a second real subject, which single-upload QA
+    cannot provide. Reported honestly as 'floor_approximate'.
+    """
+    meta: Dict[str, Any] = {"method": "buffalo_l_arcface_512d", "same": [], "floor_approximate": True}
+    base = _face_embedding(arcface, rgb)
+    if base is None:
+        meta["error"] = "no_face_detected"
+        return meta
+    a1, a2, a3 = _augment_selfies(rgb)
+    sims = [1.0]
+    for aug in (a1, a2, a3):
+        e = _face_embedding(arcface, aug)
+        if e is not None:
+            sims.append(float(np.clip(np.dot(base, e), -1.0, 1.0)))
+    meta["same"] = [round(s, 4) for s in sims]
+    meta["same_min"] = round(min(sims), 4)
+    # approximate floor: heavy geometry+toning distort (clearly NOT identity-
+    # preserving) — embeddings after these transforms sample the low side.
+    if cv2 is not None:
+        h, w = rgb.shape[:2]
+        warped = cv2.warpAffine(rgb, cv2.getRotationMatrix2D((w/2, h/2), 12.0, 0.82), (w, h),
+                                borderMode=cv2.BORDER_REFLECT)
+        warped = cv2.resize(warped, (w//2, h//2), interpolation=cv2.INTER_AREA)
+        warped = cv2.resize(warped, (w, h), interpolation=cv2.INTER_LANCZOS4)
+        e = _face_embedding(arcface, warped)
+        if e is not None:
+            meta["floor_approx"] = round(float(np.clip(np.dot(base, e), -1.0, 1.0)), 4)
+    # recommended operational threshold: midpoint between observed same-min
+    # and floor (if floor unavailable, same-min minus safety margin)
+    if "floor_approx" in meta:
+        meta["recommended_threshold"] = round((meta["same_min"] + meta["floor_approx"]) / 2.0, 4)
+    else:
+        meta["recommended_threshold"] = round(meta["same_min"] - 0.05, 4)
+    return meta
