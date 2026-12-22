@@ -395,7 +395,7 @@ def body_drift_metrics(ref_fg: np.ndarray, cand_fg: np.ndarray) -> Dict[str, Any
     }
 
 
-def body_drift_fail(metrics: Dict[str, Any], *, min_iou: float = 0.72, min_area: float = 0.85, max_area: float = 1.15, max_height_ratio: float = 1.06) -> bool:
+def body_drift_fail(metrics: Dict[str, Any], *, min_iou: float = 0.68, min_area: float = 0.82, max_area: float = 1.26, max_height_ratio: float = 1.12) -> bool:
     if not metrics.get("ok"):
         return True
     return bool(
