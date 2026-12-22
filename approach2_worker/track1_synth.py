@@ -731,12 +731,15 @@ class _BaseTrack1Engine:
             return None
         h, w = DEFAULT_RENDER_HEIGHT, DEFAULT_RENDER_WIDTH
         prompt = (
-            "Subtly improve this full-body photograph of the same person without changing them in any noticeable way: "
-            "equalize lighting, gently clean the backdrop, and apply mild professional photo polish. "
-            "PRESERVE EXACTLY: the person's identity, face, facial features, expression, hair, skin tone and skin "
-            "texture, body shape and proportions, standing pose, and all clothing worn. "
-            "Do NOT retouch, smooth, slim, reshape, or beautify the face or body. Do NOT alter any clothing. "
-            "Only lighting, backdrop, and overall image quality may improve, subtly."
+            "Reproduce this exact photograph of the same person as a professionally retouched version: "
+            "IDENTICAL person - same face, same facial features and expression, same hair and beard, "
+            "same skin tone, skin texture and body hair, same body shape, weight, proportions and muscle "
+            "definition, same pose, same clothing, same camera angle and framing. "
+            "Do NOT slim, fatten, resculpt, smooth, or beautify the body. Do NOT alter clothing or pose. "
+            "The body silhouette and every contour must match the input photo. "
+            "ONLY improve: replace the cluttered background with a clean neutral studio backdrop, "
+            "equalize the lighting, correct white balance, and apply a slight overall clarity/sharpness boost. "
+            "The output must read as the exact same photo re-shot in a studio - photorealistic, no artistic reinterpretation."
         )
         import cv2  # type: ignore
 

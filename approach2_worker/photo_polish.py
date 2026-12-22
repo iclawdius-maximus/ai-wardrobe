@@ -358,3 +358,50 @@ def composite_skin_preserve(
         "transferred_px": int((core > 0).sum()),
     }
     return np.clip(out, 0, 255).astype(np.uint8), meta
+
+
+# --- v76: body-drift QA (closes the gate hole that let v74 ship) --------------
+
+
+def body_drift_metrics(ref_fg: np.ndarray, cand_fg: np.ndarray) -> Dict[str, Any]:
+    """Compare person silhouettes between input and generated image.
+
+    Returns iou, area_ratio, centroid_dy (fraction of ref person height),
+    height_ratio. All ~1.0/0 when faithful. Low iou / area_ratio<~0.92 /
+    height_ratio drift = the model re-imagined the body.
+    """
+    r = ref_fg.astype(bool)
+    c = cand_fg.astype(bool)
+    if not r.any() or not c.any():
+        return {"ok": False, "reason": "no_person", "iou": 0.0}
+    inter = float((r & c).sum())
+    union = float((r | c).sum())
+    iou = inter / union if union else 0.0
+    area_ratio = float(c.sum()) / max(float(r.sum()), 1.0)
+    ys_r = np.where(r.any(axis=1))[0]
+    ys_c = np.where(c.any(axis=1))[0]
+    h_r = float(ys_r.max() - ys_r.min() + 1)
+    h_c = float(ys_c.max() - ys_c.min() + 1)
+    height_ratio = h_c / h_r if h_r else 0.0
+    cx_r = float(np.where(r)[1].mean())
+    cx_c = float(np.where(c)[1].mean())
+    centroid_dx = abs(cx_c - cx_r) / max(h_r, 1.0)
+    return {
+        "ok": True,
+        "iou": round(iou, 4),
+        "area_ratio": round(area_ratio, 4),
+        "height_ratio": round(height_ratio, 4),
+        "centroid_dx_frac": round(centroid_dx, 4),
+    }
+
+
+def body_drift_fail(metrics: Dict[str, Any], *, min_iou: float = 0.88, min_area: float = 0.90, max_area: float = 1.10, max_height_ratio: float = 1.04) -> bool:
+    if not metrics.get("ok"):
+        return True
+    return bool(
+        metrics["iou"] < min_iou
+        or metrics["area_ratio"] < min_area
+        or metrics["area_ratio"] > max_area
+        or metrics["height_ratio"] > max_height_ratio
+        or metrics["height_ratio"] < 1.0 / max_height_ratio
+    )

@@ -80,6 +80,8 @@ from .photo_polish import (
     composite_face_preserve,
     skin_texture_check,
     composite_skin_preserve,
+    body_drift_metrics,
+    body_drift_fail,
 )
 from .track1_synth import (
     POSE_REQUIRES_L40_ERROR,
@@ -671,58 +673,73 @@ class Approach2Worker:
             rgb_l1, l1_meta = polish_photo_l1(rgb)
             polish_meta["l1"] = l1_meta
             work_rgb = rgb_l1
-            if False and enhance_enabled and mode != "mode3b" and not getattr(self.perception, "synthetic_mode", False):  # v75: L2 disabled pending person-preserve rebuild
+            # v76: generative polish RESTORED per J (2026-12-22): the person MAY
+            # go through the model - the bar is photorealistic output with subtle
+            # aesthetic polish (ChatGPT-editor grade). v74 shipped a re-imagined
+            # body because the gate never measured the body; v76 adds the
+            # body-drift gate (silhouette IoU / area / height) alongside the
+            # ArcFace face gate and skin-texture QA. Any failure ships L1.
+            if enhance_enabled and mode != "mode3b" and not getattr(self.perception, "synthetic_mode", False):
+                l2_meta = {"applied": False, "reason": "generator_returned_none"}
                 try:
                     t_pol = time.monotonic()
                     l2_rgb = self.track1_qwen.polish_subject_light(rgb_l1)
                     if l2_rgb is not None:
                         arcface = self.perception._get_models().get("arcface")
-                        # v71: face-region preservation. Generative polish keeps
-                        # re-imagining the face (0.27..0.40 cosine at 8/40
-                        # steps), so paste the ORIGINAL head back onto the
-                        # polished body, color-matched + feathered. Identity
-                        # is then carried by the original pixels themselves;
-                        # the ArcFace gate still verifies the composite.
-                        comp = composite_face_preserve(rgb_l1, l2_rgb, arcface)
-                        cand_rgb, face_meta = (comp if comp else (l2_rgb, {"face_preserve": False}))
-                        # v72: skin-texture QA. Generative passes can mottle body
-                        # skin (2026-12-21 garage acceptance). If the generated
-                        # skin is blotchier than the original, restore ORIGINAL
-                        # skin pixels over the generated ones (pixel-aligned,
-                        # feathered) — keeping the generated backdrop/lighting.
-                        skin_qa = skin_texture_check(rgb_l1, cand_rgb)
-                        if skin_qa.get("fail"):
-                            sp = composite_skin_preserve(rgb_l1, cand_rgb)
-                            if sp is not None:
-                                cand_rgb, skin_meta = sp
-                                skin_meta["qa"] = skin_qa
+                        fg_ref = self.perception.cutout_foreground(rgb_l1) > 0.5
+                        fg_cand = self.perception.cutout_foreground(l2_rgb) > 0.5
+                        bd = body_drift_metrics(fg_ref, fg_cand)
+                        cos = identity_cosine(arcface, rgb_l1, l2_rgb)
+                        skin_qa = skin_texture_check(rgb_l1, l2_rgb)
+                        cos_ok = cos is not None and cos >= 0.72
+                        bd_ok = not body_drift_fail(bd)
+                        cand_rgb, cand_meta = l2_rgb, {"face_preserve": False}
+                        cand_cos = cos
+                        if cos_ok and bd_ok and not skin_qa.get("fail"):
+                            pass  # clean pass: generated image ships as-is
+                        else:
+                            # Rescue ladder on the same generation: face paste
+                            # (face-only drift) then skin restore (mottling).
+                            # A drifted BODY is unrescuable -> hard reject.
+                            comp = composite_face_preserve(rgb_l1, l2_rgb, arcface) if bd_ok else None
+                            if comp is not None:
+                                cand_rgb = comp[0]
+                                cand_meta = dict(comp[1])
+                                skin_qa = skin_texture_check(rgb_l1, cand_rgb)
+                                if skin_qa.get("fail"):
+                                    sp = composite_skin_preserve(rgb_l1, cand_rgb)
+                                    if sp is not None:
+                                        cand_rgb = sp[0]
+                                        cand_meta.update(sp[1])
+                                cand_cos = identity_cosine(arcface, rgb_l1, cand_rgb)
+                                cos_ok = cand_cos is not None and cand_cos >= 0.72
                             else:
-                                skin_meta = {"skin_preserve": False, "qa": skin_qa}
-                        else:
-                            skin_meta = {"skin_preserve": False, "qa": skin_qa}
-                        cos = identity_cosine(arcface, rgb_l1, cand_rgb)
-                        min_cos = 0.72
-                        if cos is not None and cos >= min_cos:
+                                cand_rgb = None
+                        if cand_rgb is not None and cos_ok and bd_ok:
                             work_rgb = cand_rgb
-                            polish_meta["l2"] = {
+                            l2_meta = {
                                 "applied": True,
-                                "arcface_cosine": round(cos, 4),
+                                "arcface_cosine": round(float(cand_cos), 4),
+                                "body_drift": bd,
                                 "seconds": round(time.monotonic() - t_pol, 2),
-                                **face_meta,
-                                **skin_meta,
+                                **cand_meta,
                             }
-                            log(f"polish L2 accepted (arcface={cos:.3f}, face_preserve={face_meta.get('face_preserve')}, skin_qa={skin_meta['qa']})")
+                            log("polish L2 accepted (arcface={:.3f}, iou={}, area={})".format(
+                                float(cand_cos), bd.get("iou"), bd.get("area_ratio")))
                         else:
-                            polish_meta["l2"] = {
+                            reason = "body_drift" if not bd_ok else ("identity_gate" if not cos_ok else "skin_qa")
+                            l2_meta = {
                                 "applied": False,
-                                "reason": "identity_gate" if cos is not None else "no_face",
-                                "arcface_cosine": round(cos, 4) if cos is not None else None,
-                                **face_meta,
+                                "reason": reason,
+                                "body_drift": bd,
+                                "arcface_cosine": round(float(cos), 4) if cos is not None else None,
+                                "skin_qa": skin_qa,
                             }
-                            log(f"polish L2 rejected ({polish_meta['l2']['reason']}, cos={cos})")
+                            log("polish L2 rejected ({})".format(reason))
                 except Exception as pol_exc:
-                    log(f"WARN polish L2 failed (shipping L1/original): {pol_exc}")
-                    polish_meta["l2"] = {"applied": False, "reason": "error"}
+                    log("WARN polish L2 failed (shipping L1/original): {}".format(pol_exc))
+                    l2_meta = {"applied": False, "reason": "error", "error": str(pol_exc)[:120]}
+                polish_meta["l2"] = l2_meta
             rgb = work_rgb
             if mode == "mode3b":
                 norm_rgb = self.track1_qwen.normalize_avatar_mode3b(rgb)
