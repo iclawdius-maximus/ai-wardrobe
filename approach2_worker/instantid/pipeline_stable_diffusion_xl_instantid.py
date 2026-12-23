@@ -36,7 +36,7 @@ from diffusers.utils.torch_utils import is_compiled_module, is_torch_version
 from diffusers.pipelines.stable_diffusion_xl import StableDiffusionXLPipelineOutput
 
 from diffusers import StableDiffusionXLControlNetPipeline
-from diffusers.pipelines.controlnet.multicontrolnet import MultiControlNetModel
+from diffusers.models.controlnets import MultiControlNetModel
 from diffusers.utils.import_utils import is_xformers_available
 
 from ip_adapter.resampler import Resampler
