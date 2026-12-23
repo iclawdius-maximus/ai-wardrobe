@@ -478,3 +478,80 @@ def calibrate_identity(arcface: Any, rgb: np.ndarray) -> Dict[str, Any]:
     else:
         meta["recommended_threshold"] = round(meta["same_min"] - 0.05, 4)
     return meta
+
+
+# --- v81c: Stage F - localized facial refinement (supported 2-pass workflow) --
+#
+# J Part F: "Do not simply paste the original face onto the output without
+# correcting lighting, color, scale, and local context." The blind composite
+# (composite_face_preserve) is the fallback; the preferred path is a SECOND
+# Qwen edit pass conditioned on [generated_image, original_face_crop] with an
+# explicit face-restore instruction — native multi-image conditioning doing
+# region-aware work — then mask-guided compositing of ONLY the face region
+# (feathered, color-matched), followed by identity revalidation.
+
+
+FACE_REFINE_PROMPT = (
+    "Image 1 is the main photograph. Image 2 is a high-detail reference of the SAME man's face "
+    "taken from the original photo session. Task: refine ONLY the face in Image 1 so it matches "
+    "the facial identity, bone structure, beard pattern, skin texture and complexion of the man "
+    "in Image 2 — as if the same photograph were retouched by a professional. Keep Image 1's "
+    "lighting direction, color grade, pose, body, clothing, background and framing EXACTLY as "
+    "they are. Change nothing outside the face and immediate hairline. The result must read as "
+    "one coherent photograph with natural, realistic skin texture - not a composited face."
+)
+
+
+def detect_face_box(arcface: Any, rgb: np.ndarray, pad: float = 0.35) -> Optional[Tuple[int, int, int, int]]:
+    """Face bbox (x0,y0,x1,y1) with generous padding, clamped to frame."""
+    rec = _face_record(arcface, rgb) if "_face_record" in globals() else None
+    if rec is None:
+        # _face_record may not be loaded yet (defined below); inline fallback
+        try:
+            faces = arcface.get(np.ascontiguousarray(rgb[:, :, ::-1]))
+        except Exception:
+            return None
+        if not faces:
+            return None
+        faces = sorted(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]), reverse=True)
+        bx1, by1, bx2, by2 = [float(v) for v in faces[0].bbox]
+    else:
+        (bx1, by1, bx2, by2), _ = rec
+    h, w = rgb.shape[:2]
+    fw, fh = bx2 - bx1, by2 - by1
+    x0 = max(0, int(bx1 - fw * pad))
+    y0 = max(0, int(by1 - fh * pad))
+    x1 = min(w, int(bx2 + fw * pad))
+    y1 = min(h, int(by2 + fh * pad * 1.3))
+    if x1 - x0 < 24 or y1 - y0 < 24:
+        return None
+    return (x0, y0, x1, y1)
+
+
+def composite_face_region(
+    gen_rgb: np.ndarray,
+    refined_rgb: np.ndarray,
+    box: Tuple[int, int, int, int],
+    feather_frac: float = 0.22,
+) -> np.ndarray:
+    """Paste the face region of `refined` back into `gen` with a feathered,
+    color-matched blend. Localized: everything outside the box is untouched."""
+    if cv2 is None:
+        return gen_rgb
+    x0, y0, x1, y1 = box
+    region_gen = gen_rgb[y0:y1, x0:x1].astype(np.float32)
+    region_ref = refined_rgb[y0:y1, x0:x1].astype(np.float32)
+    # color-match refined region stats to gen region (tone continuity)
+    mu_g, sd_g = region_gen.reshape(-1, 3).mean(0), region_gen.reshape(-1, 3).std(0) + 1e-3
+    mu_r, sd_r = region_ref.reshape(-1, 3).mean(0), region_ref.reshape(-1, 3).std(0) + 1e-3
+    gain = np.clip(sd_g / sd_r, 0.7, 1.4)
+    matched = np.clip((region_ref - mu_r) * gain + mu_g, 0, 255)
+    mask = np.zeros((y1 - y0, x1 - x0), np.float32)
+    cv2.ellipse(mask, ((x1 - x0) // 2, (y1 - y0) // 2),
+                (int((x1 - x0) * 0.48), int((y1 - y0) * 0.48)), 0, 0, 360, 1.0, -1)
+    sigma = max(3.0, float(min(x1 - x0, y1 - y0)) * feather_frac)
+    mask = cv2.GaussianBlur(mask, (0, 0), sigma)[:, :, None]
+    out = gen_rgb.astype(np.float32).copy()
+    blended = region_gen * (1 - mask) + matched * mask
+    out[y0:y1, x0:x1] = blended
+    return np.clip(out, 0, 255).astype(np.uint8)

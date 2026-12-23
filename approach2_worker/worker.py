@@ -681,6 +681,9 @@ class Approach2Worker:
             enhance = payload.get("enhance_photo")
             enhance_enabled = True if enhance is None else bool(enhance)
             polish_meta: Dict[str, Any] = {"l1": None, "l2": None}
+            rgb_l1, l1_meta = polish_photo_l1(rgb)
+            polish_meta["l1"] = l1_meta
+            work_rgb = rgb_l1
             # v81b (J Part E): identity-metric calibration on every avatar
             # ingest — cheap (4 embeddings), builds the same-person/floor
             # distributions the 0.72 threshold was missing.
@@ -694,9 +697,7 @@ class Approach2Worker:
             except Exception as cal_e:
                 polish_meta["calibration"] = {"error": str(cal_e)[:120]}
                 log("WARN calibration failed: {}".format(cal_e))
-            rgb_l1, l1_meta = polish_photo_l1(rgb)
-            polish_meta["l1"] = l1_meta
-            work_rgb = rgb_l1
+
             # v76: generative polish RESTORED per J (2026-12-22): the person MAY
             # go through the model - the bar is photorealistic output with subtle
             # aesthetic polish (ChatGPT-editor grade). v74 shipped a re-imagined
