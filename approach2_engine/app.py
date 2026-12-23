@@ -299,6 +299,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "ref_b_image_url": req.ref_b_image_url,
                 "polish_prompt_override": req.polish_prompt_override,
                 "polish_negative_override": req.polish_negative_override,
+                "quant_mode": req.quant_mode,
             },
             result={
                 "stage_estimates": stage_estimates,

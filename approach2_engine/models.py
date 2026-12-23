@@ -85,6 +85,8 @@ class AvatarRequest(BaseModel):
     # text hits the model with zero translation/condensation.
     polish_prompt_override: Optional[str] = None
     polish_negative_override: Optional[str] = None
+    # v81d (J Part 10): precision override for quantization-quality experiments.
+    quant_mode: Optional[str] = None  # None | "nf4" | "int8" | "bf16"
 
 
 class PrewarmRequest(BaseModel):
