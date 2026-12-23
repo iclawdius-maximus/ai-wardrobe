@@ -92,7 +92,7 @@ if [ -n "${BUNDLE_URL:-}" ]; then
 else
   BUNDLE_URL_SOURCE="default"
 fi
-BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v97.zip}"
+BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v98.zip}"
 export BUNDLE_URL
 if [[ "$BUNDLE_URL" =~ a2_worker_bundle_(v[0-9a-z]+)\.zip ]]; then
   BUNDLE_VERSION="${BASH_REMATCH[1]}"
@@ -277,17 +277,34 @@ if [ ! -f "$CKPT/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx" ]; the
   (cd "$CKPT" && unzip -o -q rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.zip || true)
 fi
 ls -la "$CKPT" | grep -E "onnx" || echo "[bootstrap] WARN checkpoints not found after prefetch"
-# Pre-fetch insightface buffalo_l so PerceptionSuite never stalls fresh pods
-# (attempt 25 killed by watchdog: github.com download at 100KB/s mid-render).
-if [ ! -f /root/.insightface/models/buffalo_l.zip ]; then
-  mkdir -p /root/.insightface/models
-  aria2c -q -x 8 -s 8 -c -d /root/.insightface/models -o buffalo_l.zip \
+# Pre-fetch insightface buffalo_l so PerceptionSuite & InstantIDEngine never stall fresh pods
+# (attempt 25 killed by watchdog: github.com download at 100KB/s mid-render; v98 bug #15:
+# InstantID uses the same buffalo_l pack). insightface 2.2 defaults to root=~/.insightface
+# (/root/.insightface/models/buffalo_l/*.onnx); buffalo_l.zip unpacks flat with det_10g.onnx,
+# w600k_r50.onnx, 2d106det.onnx, 1k3d68.onnx, genderage.onnx.
+BUFFALO_MODELS_DIR="/root/.insightface/models"
+BUFFALO_ZIP="${BUFFALO_MODELS_DIR}/buffalo_l.zip"
+BUFFALO_DIR="${BUFFALO_MODELS_DIR}/buffalo_l"
+mkdir -p "$BUFFALO_MODELS_DIR"
+if [ ! -f "$BUFFALO_ZIP" ] || ! unzip -tq "$BUFFALO_ZIP" >/dev/null 2>&1; then
+  rm -f "$BUFFALO_ZIP"
+  aria2c -q -x 8 -s 8 -c -d "$BUFFALO_MODELS_DIR" -o buffalo_l.zip \
     "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip" || \
-    echo "[bootstrap] WARN buffalo_l prefetch failed (perception will download lazily)"
+    curl -fsSL --retry 3 -o "$BUFFALO_ZIP" \
+      "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip" || \
+    echo "[bootstrap] WARN buffalo_l prefetch failed (worker will download lazily)"
 fi
-if [ -f /root/.insightface/models/buffalo_l.zip ] && [ ! -d /root/.insightface/models/buffalo_l ]; then
-  unzip -o -q /root/.insightface/models/buffalo_l.zip -d /root/.insightface/models/buffalo_l || true
+if [ -f "$BUFFALO_ZIP" ] && { [ ! -f "${BUFFALO_DIR}/det_10g.onnx" ] || [ ! -f "${BUFFALO_DIR}/w600k_r50.onnx" ]; }; then
+  mkdir -p "$BUFFALO_DIR"
+  unzip -o -q "$BUFFALO_ZIP" -d "$BUFFALO_DIR" || true
+  # Guard against nested subdir layout (models/buffalo_l/buffalo_l/*.onnx -> models/buffalo_l/*.onnx)
+  if [ -d "${BUFFALO_DIR}/buffalo_l" ] && [ ! -f "${BUFFALO_DIR}/det_10g.onnx" ]; then
+    mv -f "${BUFFALO_DIR}/buffalo_l"/*.onnx "${BUFFALO_DIR}/" 2>/dev/null || true
+    rmdir "${BUFFALO_DIR}/buffalo_l" 2>/dev/null || true
+  fi
 fi
+echo "[bootstrap] insightface buffalo_l unpacked dir (${BUFFALO_DIR}):"
+ls -lh "$BUFFALO_DIR" 2>/dev/null || echo "[bootstrap] WARN ${BUFFALO_DIR} missing after prefetch"
 echo "[bootstrap] checkpoint pre-fetch done"
 
 prefetch_file_with_watchdog() {

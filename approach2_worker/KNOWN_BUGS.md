@@ -118,3 +118,30 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
      `controlnet_conditioning_scale` (so `0` in `no_identity` ablation never trips diffusers' float type check).
   3. Fixed `instantid_engine.py` (`np.array`, full-body landmarks preserved, `pipe.cuda()` before
      `load_ip_adapter_instantid`, aspect-preserving canvas, fail-loud on face detection).
+
+# 2026-12-23 — bug #15 (insightface antelopev2 nested-zip layout -> FaceAnalysis __init__ AssertionError)
+- v97 run job `b90047dc` (pod log `runpod-logs/20261223_223146.log`): SDXL base (7/7),
+  ControlNetModel subfolder, and `ip-adapter.bin` loaded cleanly; `antelopev2.zip` downloaded
+  100% (352,210 KB), then `FaceAnalysis(name="antelopev2", providers=["CPUExecutionProvider"])`
+  crashed at `insightface/app/face_analysis.py:160` with bare `AssertionError` on
+  `assert "detection" in self.models`.
+- Root cause (verified zero-GPU via remote ZIP central-directory inspection):
+  - `antelopev2.zip` (360,662,982 B) wraps its 5 ONNX files inside a nested `antelopev2/`
+    folder (`antelopev2/scrfd_10g_bnkps.onnx`, `antelopev2/glintr100.onnx`, etc.). When
+    `insightface 2.2` extracts it into `/root/.insightface/models/antelopev2/`, files land
+    one directory too deep (`/root/.insightface/models/antelopev2/antelopev2/*.onnx`), so
+    non-recursive `*.onnx` discovery finds 0 models and `self.models` has no `"detection"`.
+  - Meanwhile `buffalo_l.zip` (288,621,354 B) is **flat at the zip root** (`det_10g.onnx`,
+    `w600k_r50.onnx`, `2d106det.onnx`, `1k3d68.onnx`, `genderage.onnx`) and already ran
+    successfully in `PerceptionSuite` during the exact same v97 job (and is prefetched by
+    `runpod/bootstrap.sh` into `/root/.insightface/models/buffalo_l/`).
+- v98 fix:
+  1. `approach2_worker/instantid_engine.py`: switched `MODEL_IDS_INSTANTID["face_analysis"]`
+     to `"buffalo_l"` (keeping `providers=["CPUExecutionProvider"]`, `ctx_id=0`,
+     `det_size=(640, 640)`), added explicit `"detection"`/`"recognition"` check + synthetic
+     `self._face_app.get(np.zeros((640, 640, 3), np.uint8))` self-test in `_load_pipeline`
+     (raising detailed `RuntimeError` on failure; logging `[instantid] face-app self-test OK: buffalo_l loaded`).
+  2. `runpod/bootstrap.sh`: hardened the `buffalo_l` prefetch block (zip integrity check,
+     curl fallback, required-file unpack guard for `det_10g.onnx` + `w600k_r50.onnx`, nested-dir
+     flatten safeguard, and boot directory listing of `/root/.insightface/models/buffalo_l`).
+  3. Synced all 4 bundle pointers to `v98`.

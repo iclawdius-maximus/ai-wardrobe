@@ -4,7 +4,7 @@ Implements directives/2026-12-23-rebuild-directive.md (sections 4-8, 12-13):
   - Base generative model: stabilityai/stable-diffusion-xl-base-1.0
   - IdentityNet ControlNet: InstantX/InstantID (subfolder="ControlNetModel")
   - Identity IP-Adapter: InstantX/InstantID (file="ip-adapter.bin")
-  - Face encoder: insightface FaceAnalysis (antelopev2, CPUExecutionProvider)
+  - Face encoder: insightface FaceAnalysis (buffalo_l, CPUExecutionProvider)
   - Facial landmark guidance: draw_kps mapped to the full-body source composition
 
 Interface-compatible with the other polish backends:
@@ -15,7 +15,7 @@ Interface-compatible with the other polish backends:
   ) -> Optional[np.ndarray]
 
 Research-license note: InstantID adapter checkpoints (InstantX/InstantID) and
-antelopev2 weights are restricted to research use. Commercial deployment
+buffalo_l weights are restricted to research use. Commercial deployment
 requires licensing or replacing restricted components (directive section 2).
 """
 from __future__ import annotations
@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 RESEARCH_LICENSE_NOTE = (
-    "InstantID adapter weights (InstantX/InstantID) and antelopev2 face-recognition "
+    "InstantID adapter weights (InstantX/InstantID) and buffalo_l face-recognition "
     "weights are restricted to research use. Commercial deployment requires a "
     "commercial license or replacing restricted components."
 )
@@ -39,7 +39,7 @@ MODEL_IDS_INSTANTID: Dict[str, str] = {
     # NOT a repo id — HF /api/models/InstantX/InstantID/ControlNetModel 404s.
     "instantid_controlnet_subfolder": "ControlNetModel",
     "instantid_ip_adapter_file": "ip-adapter.bin",
-    "face_analysis": "antelopev2",
+    "face_analysis": "buffalo_l",
 }
 
 # Directive section 5 starting configuration (overridable via job payload keys)
@@ -195,14 +195,41 @@ class InstantIDEngine:
         if hasattr(pipe, "enable_vae_slicing"):
             pipe.enable_vae_slicing()
 
-        # v93 (bug #12): explicit CPUExecutionProvider — pod onnxruntime image
-        # lacks CUDA EP and otherwise dies with an empty-message exception.
-        app = FaceAnalysis(
-            name=MODEL_IDS_INSTANTID["face_analysis"],
-            providers=["CPUExecutionProvider"],
+        # v93 (bug #12) + v98 (bug #15): explicit CPUExecutionProvider and the
+        # buffalo_l pack already prefetched/proven in this pod image (flat zip
+        # layout providing det_10g.onnx + w600k_r50.onnx).
+        face_pack = MODEL_IDS_INSTANTID["face_analysis"]
+        try:
+            app = FaceAnalysis(
+                name=face_pack,
+                providers=["CPUExecutionProvider"],
+            )
+            app.prepare(ctx_id=0, det_size=(640, 640))
+            loaded_models = getattr(app, "models", None) or {}
+            missing_models = [k for k in ("detection", "recognition") if k not in loaded_models]
+            if missing_models:
+                raise RuntimeError(
+                    f"FaceAnalysis({face_pack!r}) missing required models {missing_models}; "
+                    f"loaded={sorted(loaded_models.keys())}"
+                )
+            self._face_app = app
+            # v98 defensive self-test: execute detector on a tiny synthetic frame
+            # so any broken ONNX/pack layout fails loudly with full detail.
+            self._face_app.get(np.zeros((640, 640, 3), np.uint8))
+        except Exception as exc:
+            self._face_app = None
+            exc_type = type(exc).__name__
+            exc_msg = str(exc) or "(empty message)"
+            raise RuntimeError(
+                f"InstantID face-app init/self-test failed for pack={face_pack!r}: "
+                f"{exc_type}: {exc_msg}"
+            ) from exc
+        print(
+            "[instantid] face-app self-test OK: buffalo_l loaded"
+            if face_pack == "buffalo_l"
+            else f"[instantid] face-app self-test OK: {face_pack} loaded",
+            flush=True,
         )
-        app.prepare(ctx_id=0, det_size=(640, 640))
-        self._face_app = app
         self._draw_kps = draw_kps
         return pipe
 
