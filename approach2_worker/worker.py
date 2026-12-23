@@ -684,6 +684,13 @@ class Approach2Worker:
             rgb_l1, l1_meta = polish_photo_l1(rgb)
             polish_meta["l1"] = l1_meta
             work_rgb = rgb_l1
+            # v88 (J 2026-12-23): test-batch gate bypass. When skip_l2_gates
+            # is set in the payload, the L2 generative output ships AS-IS —
+            # ArcFace identity, body-drift, and skin-texture gates are
+            # skipped (metrics still computed for telemetry, nothing is
+            # enforced, no rescue composite). UNFILTERED OUTPUT FOR
+            # MEASUREMENT ONLY — never use in production.
+            skip_l2_gates = bool(payload.get("skip_l2_gates"))
             # v81b (J Part E): identity-metric calibration on every avatar
             # ingest — cheap (4 embeddings), builds the same-person/floor
             # distributions the 0.72 threshold was missing.
@@ -777,58 +784,78 @@ class Approach2Worker:
                     _po = str(prompt_override) if prompt_override else None
                     l2_rgb = _backend.polish_subject_light(rgb_l1, extra_refs=extra_refs or None, ref_roles=ref_roles, prompt_override=_po)
                     if l2_rgb is not None:
-                        arcface = self.perception._get_models().get("arcface")
-                        fg_ref = self.perception.cutout_foreground(rgb_l1) > 0.5
-                        fg_cand = self.perception.cutout_foreground(l2_rgb) > 0.5
-                        bd = body_drift_metrics(fg_ref, fg_cand)
-                        cos = identity_cosine(arcface, rgb_l1, l2_rgb)
-                        skin_qa = skin_texture_check(rgb_l1, l2_rgb)
-                        cos_ok = cos is not None and cos >= 0.72
-                        bd_ok = not body_drift_fail(bd)
-                        cand_rgb, cand_meta = l2_rgb, {"face_preserve": False}
-                        cand_cos = cos
-                        if cos_ok and bd_ok and not skin_qa.get("fail"):
-                            pass  # clean pass: generated image ships as-is
-                        else:
-                            # Rescue ladder on the same generation: face paste
-                            # (face-only drift) then skin restore (mottling).
-                            # A drifted BODY is unrescuable -> hard reject.
-                            comp = composite_face_preserve(rgb_l1, l2_rgb, arcface) if bd_ok else None
-                            if comp is not None:
-                                cand_rgb = comp[0]
-                                cand_meta = dict(comp[1])
-                                skin_qa = skin_texture_check(rgb_l1, cand_rgb)
-                                if skin_qa.get("fail"):
-                                    sp = composite_skin_preserve(rgb_l1, cand_rgb)
-                                    if sp is not None:
-                                        cand_rgb = sp[0]
-                                        cand_meta.update(sp[1])
-                                cand_cos = identity_cosine(arcface, rgb_l1, cand_rgb)
-                                cos_ok = cand_cos is not None and cand_cos >= 0.72
-                            else:
-                                cand_rgb = None
-                        if cand_rgb is not None and cos_ok and bd_ok:
-                            work_rgb = cand_rgb
+                        if skip_l2_gates:
+                            # v88: gates disabled for this test batch — ship the
+                            # raw generation unconditionally, telemetry only.
+                            arcface = self.perception._get_models().get("arcface")
+                            fg_ref = self.perception.cutout_foreground(rgb_l1) > 0.5
+                            fg_cand = self.perception.cutout_foreground(l2_rgb) > 0.5
+                            bd_raw = body_drift_metrics(fg_ref, fg_cand)
+                            cos_raw = identity_cosine(arcface, rgb_l1, l2_rgb)
+                            work_rgb = l2_rgb
                             l2_meta = {
                                 "applied": True,
-                                "backend": "flux" if isinstance(getattr(polish_backend, "group_name", ""), str) and "flux" in str(getattr(polish_backend, "group_name", "")) else ("instantid" if polish_backend is not None and "InstantID" in type(polish_backend).__name__ else "qwen"),
-                                "arcface_cosine": round(float(cand_cos), 4),
-                                "body_drift": bd,
+                                "gates": "skipped",
+                                "backend": "instantid" if polish_backend is not None and "InstantID" in type(polish_backend).__name__ else ("flux" if isinstance(getattr(polish_backend, "group_name", ""), str) and "flux" in str(getattr(polish_backend, "group_name", "")) else "qwen"),
+                                "arcface_cosine": round(float(cos_raw), 4) if cos_raw is not None else None,
+                                "body_drift": bd_raw,
                                 "seconds": round(time.monotonic() - t_pol, 2),
-                                **cand_meta,
+                                "face_preserve": False,
                             }
-                            log("polish L2 accepted (arcface={:.3f}, iou={}, area={})".format(
-                                float(cand_cos), bd.get("iou"), bd.get("area_ratio")))
+                            log("polish L2 shipped GATES-SKIPPED (arcface={})".format(l2_meta["arcface_cosine"]))
                         else:
-                            reason = "body_drift" if not bd_ok else ("identity_gate" if not cos_ok else "skin_qa")
-                            l2_meta = {
-                                "applied": False,
-                                "reason": reason,
-                                "body_drift": bd,
-                                "arcface_cosine": round(float(cos), 4) if cos is not None else None,
-                                "skin_qa": skin_qa,
-                            }
-                            log("polish L2 rejected ({})".format(reason))
+                            arcface = self.perception._get_models().get("arcface")
+                            fg_ref = self.perception.cutout_foreground(rgb_l1) > 0.5
+                            fg_cand = self.perception.cutout_foreground(l2_rgb) > 0.5
+                            bd = body_drift_metrics(fg_ref, fg_cand)
+                            cos = identity_cosine(arcface, rgb_l1, l2_rgb)
+                            skin_qa = skin_texture_check(rgb_l1, l2_rgb)
+                            cos_ok = cos is not None and cos >= 0.72
+                            bd_ok = not body_drift_fail(bd)
+                            cand_rgb, cand_meta = l2_rgb, {"face_preserve": False}
+                            cand_cos = cos
+                            if cos_ok and bd_ok and not skin_qa.get("fail"):
+                                pass  # clean pass: generated image ships as-is
+                            else:
+                                # Rescue ladder on the same generation: face paste
+                                # (face-only drift) then skin restore (mottling).
+                                # A drifted BODY is unrescuable -> hard reject.
+                                comp = composite_face_preserve(rgb_l1, l2_rgb, arcface) if bd_ok else None
+                                if comp is not None:
+                                    cand_rgb = comp[0]
+                                    cand_meta = dict(comp[1])
+                                    skin_qa = skin_texture_check(rgb_l1, cand_rgb)
+                                    if skin_qa.get("fail"):
+                                        sp = composite_skin_preserve(rgb_l1, cand_rgb)
+                                        if sp is not None:
+                                            cand_rgb = sp[0]
+                                            cand_meta.update(sp[1])
+                                    cand_cos = identity_cosine(arcface, rgb_l1, cand_rgb)
+                                    cos_ok = cand_cos is not None and cand_cos >= 0.72
+                                else:
+                                    cand_rgb = None
+                            if cand_rgb is not None and cos_ok and bd_ok:
+                                work_rgb = cand_rgb
+                                l2_meta = {
+                                    "applied": True,
+                                    "backend": "flux" if isinstance(getattr(polish_backend, "group_name", ""), str) and "flux" in str(getattr(polish_backend, "group_name", "")) else ("instantid" if polish_backend is not None and "InstantID" in type(polish_backend).__name__ else "qwen"),
+                                    "arcface_cosine": round(float(cand_cos), 4),
+                                    "body_drift": bd,
+                                    "seconds": round(time.monotonic() - t_pol, 2),
+                                    **cand_meta,
+                                }
+                                log("polish L2 accepted (arcface={:.3f}, iou={}, area={})".format(
+                                    float(cand_cos), bd.get("iou"), bd.get("area_ratio")))
+                            else:
+                                reason = "body_drift" if not bd_ok else ("identity_gate" if not cos_ok else "skin_qa")
+                                l2_meta = {
+                                    "applied": False,
+                                    "reason": reason,
+                                    "body_drift": bd,
+                                    "arcface_cosine": round(float(cos), 4) if cos is not None else None,
+                                    "skin_qa": skin_qa,
+                                }
+                                log("polish L2 rejected ({})".format(reason))
                 except Exception as pol_exc:
                     log("WARN polish L2 failed (shipping L1/original): {}".format(pol_exc))
                     l2_meta = {"applied": False, "reason": "error", "error": str(pol_exc)[:120]}

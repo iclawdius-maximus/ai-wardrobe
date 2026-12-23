@@ -88,7 +88,10 @@ class AvatarRequest(BaseModel):
     # v81d (J Part 10): precision override for quantization-quality experiments.
     quant_mode: Optional[str] = None  # None | "nf4" | "int8" | "bf16"
     # v82 (J): generator selection for the L2 polish test.
-    polish_backend: Optional[str] = None  # None(qwen) | "flux"
+    polish_backend: Optional[str] = None  # None(qwen) | "flux" | "instantid"
+    # v88 (J 2026-12-23): test-batch QA bypass — ship the raw L2 generative
+    # output unconditionally (measurement only, NEVER production).
+    skip_l2_gates: Optional[bool] = None
 
 
 class PrewarmRequest(BaseModel):
