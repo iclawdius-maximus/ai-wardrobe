@@ -189,7 +189,11 @@ class InstantIDEngine:
         )
         pipe.load_ip_adapter_instantid(ip_bin)
         pipe.set_ip_adapter_scale(DEFAULT_PARAMS["ip_adapter_scale"])
-        pipe.enable_vae_slicing()
+        # v96 (bug #14): the vendored InstantID img2img pipeline does not expose
+        # enable_vae_slicing on this diffusers version (pod log 2026-12-23
+        # 22:06 UTC) — call it only if the method exists.
+        if hasattr(pipe, "enable_vae_slicing"):
+            pipe.enable_vae_slicing()
 
         # v93 (bug #12): explicit CPUExecutionProvider — pod onnxruntime image
         # lacks CUDA EP and otherwise dies with an empty-message exception.
