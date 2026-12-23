@@ -68,14 +68,15 @@ class InstantIDEngine:
         import sys as _sys
         import cv2  # type: ignore
         import numpy as _np
-        from diffusers import StableDiffusionXLControlNetPipeline, ControlNetModel  # type: ignore
+        from diffusers import ControlNetModel  # type: ignore
         from diffusers.utils import load_image  # type: ignore
         from insightface.app import FaceAnalysis  # type: ignore
 
-        if str(_sys.path[-1]).endswith("/instantid") is False:
-            inst_dir = os.path.join(os.path.dirname(__file__), "instantid")
-            if inst_dir not in _sys.path:
-                _sys.path.append(inst_dir)
+        inst_dir = os.path.join(os.path.dirname(__file__), "instantid")
+        if inst_dir not in _sys.path:
+            _sys.path.append(inst_dir)
+        # OFFICIAL InstantID pipeline class — it subclasses SDXL ControlNet
+        # pipeline and adds native `image_embeds` identity conditioning.
         from pipeline_stable_diffusion_xl_instantid import (  # type: ignore
             PipelineStableDiffusionXLInstantID, draw_kps,
         )
@@ -84,16 +85,16 @@ class InstantIDEngine:
         controlnet = ControlNetModel.from_pretrained(
             MODEL_IDS_INSTANTID["instantid_controlnet"], torch_dtype=torch.float16
         )
-        pipe = StableDiffusionXLControlNetPipeline.from_pretrained(
+        pipe = PipelineStableDiffusionXLInstantID.from_pretrained(
             base, controlnet=controlnet, torch_dtype=torch.float16
         )
+        pipe.set_ip_adapter_scale(DEFAULT_PARAMS["ip_adapter_scale"])
         pipe.to("cuda")
-        # IdentityNet + IP-Adapter weights from the reference impl
+        # IdentityNet + IP-Adapter weights per reference impl
         pipe.load_ip_adapter(
             MODEL_IDS_INSTANTID["instantid_adapter"],
             subfolder="", weight_name="ip-adapter.bin",
         )
-        pipe.set_ip_adapter_scale(DEFAULT_PARAMS["ip_adapter_scale"])
         # Face analysis (antelopev2 per reference impl providers list)
         app = FaceAnalysis(name=MODEL_IDS_INSTANTID["face_analysis"])
         app.prepare(ctx_id=0, det_size=(640, 640))
