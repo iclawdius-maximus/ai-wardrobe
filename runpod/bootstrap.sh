@@ -412,7 +412,7 @@ du -sh /workspace/* /workspace/a2-cache/* 2>/dev/null || true
 echo "[bootstrap] fetching bundle: $BUNDLE_URL"
 curl -fsSL -o /workspace/bundle.zip "$BUNDLE_URL"
 python3 - <<'PY'
-import zipfile
+import os, zipfile
 z = zipfile.ZipFile('/workspace/bundle.zip')
 synth = z.read('approach2_worker/track1_synth.py').decode()
 wrkr = z.read('approach2_worker/worker.py').decode()
