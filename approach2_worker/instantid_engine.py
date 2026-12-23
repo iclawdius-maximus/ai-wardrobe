@@ -85,26 +85,30 @@ class InstantIDEngine:
             _sys.path.remove(inst_real)
         _sys.path.insert(0, inst_dir)
         print(f"[instantid] pipeline import path pinned: {inst_dir}", flush=True)
-        # OFFICIAL InstantID pipeline class — it subclasses SDXL ControlNet
-        # pipeline and adds native `image_embeds` identity conditioning.
-        from pipeline_stable_diffusion_xl_instantid import (  # type: ignore
-            PipelineStableDiffusionXLInstantID, draw_kps,
+        # OFFICIAL InstantID pipeline class — v89: correct class name from the
+        # vendored img2img module (the txt2img-named import was bug #7:
+        # "cannot import name 'PipelineStableDiffusionXLInstantID'").
+        from pipeline_stable_diffusion_xl_instantid_img2img import (  # type: ignore
+            StableDiffusionXLInstantIDImg2ImgPipeline,
+            draw_kps,
         )
 
         base = MODEL_IDS_INSTANTID["sdxl_base"]
         controlnet = ControlNetModel.from_pretrained(
             MODEL_IDS_INSTANTID["instantid_controlnet"], torch_dtype=torch.float16
         )
-        pipe = PipelineStableDiffusionXLInstantID.from_pretrained(
+        pipe = StableDiffusionXLInstantIDImg2ImgPipeline.from_pretrained(
             base, controlnet=controlnet, torch_dtype=torch.float16
         )
-        pipe.set_ip_adapter_scale(DEFAULT_PARAMS["ip_adapter_scale"])
-        pipe.to("cuda")
-        # IdentityNet + IP-Adapter weights per reference impl
-        pipe.load_ip_adapter(
-            MODEL_IDS_INSTANTID["instantid_adapter"],
-            subfolder="", weight_name="ip-adapter.bin",
+        # v89: vendored pipeline exposes load_ip_adapter_instantid (not the
+        # diffusers-native load_ip_adapter) — fetch ip-adapter.bin from the hub.
+        from huggingface_hub import hf_hub_download  # type: ignore
+        ip_bin = hf_hub_download(
+            MODEL_IDS_INSTANTID["instantid_adapter"], "ip-adapter.bin"
         )
+        pipe.load_ip_adapter_instantid(ip_bin)
+        pipe.set_ip_adapter_scale(DEFAULT_PARAMS["ip_adapter_scale"])
+        pipe.cuda(dtype=torch.float16)  # moves UNet + image_proj_model
         # Face analysis (antelopev2 per reference impl providers list)
         app = FaceAnalysis(name=MODEL_IDS_INSTANTID["face_analysis"])
         app.prepare(ctx_id=0, det_size=(640, 640))
@@ -194,10 +198,10 @@ class InstantIDEngine:
         result = pipe(
             prompt=prompt,
             negative_prompt=NEGATIVE_PROMPT_INSTANTID,
-            image=kps_rs,  # IdentityNet control condition (facial landmarks)
-            image_embeds=self._current_embed,  # identity embedding (set below)
+            image=src_rs,  # v89: img2img SOURCE (the L1-polished photo)
+            control_image=kps_rs,  # IdentityNet control condition (facial landmarks)
+            image_embeds=self._current_embed,  # identity embedding
             controlnet_conditioning_scale=p["controlnet_conditioning_scale"],
-            ip_adapter_scale=p["ip_adapter_scale"],
             strength=p["strength"],
             num_inference_steps=p["num_inference_steps"],
             guidance_scale=p["guidance_scale"],
