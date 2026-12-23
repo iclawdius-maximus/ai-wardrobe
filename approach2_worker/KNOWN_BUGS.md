@@ -1,0 +1,72 @@
+# KNOWN BUGS — RunPod Waste Log (Worker Bundle)
+
+**Purpose:** every packaging/infra defect in the v62→v90 line that burned GPU hours
+without producing a deliverable, so none of it ever repeats. J funded this work with
+$25 on 2026-12-22 and it was ~$1 by 2026-12-23. This file ships **inside the bundle**.
+
+**Cost context:** experiment pods run $0.89–$2.09/hr. One failed L2 attempt costs a
+full cold-load cycle (~4 min bootstrap + 10–15 min model load + generation) even when
+it dies 3 seconds into the polish stage. Eight of those ≈ $4–6 each on 4090/A100.
+
+---
+
+## A. Worker/Pipeline packaging bugs (the "six-pack" + 2)
+
+| # | Bug | Symptom | Fix | Burned |
+|---|-----|---------|-----|--------|
+| 1 | `MultiControlNetModel` import missing — **2 sites** (pipeline + `ip_adapter/ip_adapter.py`) | pod dies at InstantID pipeline load; job completes with L1 fallback | v85b (2026-12-23) | ~4 full cold-loads |
+| 2 | `get_generator` missing from `ip_adapter/utils.py` | import error at next layer; each fix exposed the next missing symbol | v87 | ~2 cold-loads |
+| 3 | `CNAttnProcessor2_0` missing (vendored code incomplete) | same pattern | v87b | (bundled w/ #2) |
+| 4 | **Version-pointer assert suicide:** `BUNDLE_URL` said `v85b` but worker cfg said `v85` → evergreen assert **killed every correct pod at boot**; only stale v62 pods survived to process jobs | fresh pods vanish; old pods answer jobs with dead code | v86 | ~3 cold-loads; all "fixed" attempts silently wrong |
+| 5 | Wrong pipeline class name: engine imported `PipelineStableDiffusionXLInstantID`; vendored class is `StableDiffusionXLInstantIDImg2ImgPipeline` | `cannot import name ...` at polish; L2 aborts, ships L1 | v89 (2026-12-23) | 1 cold-load |
+| 6 | Wrong adapter loader/call: `pipe.load_ip_adapter(...)` doesn't exist on vendored class (`load_ip_adapter_instantid`), and img2img args are `image=` (source) + `control_image=` (kps), not `image=` (kps) + `ip_adapter_scale=` kwarg | would have failed at first generation even after import fix | v89 | (fixed pre-gen) |
+| 7 | **ControlNet subfolder case error:** `InstantX/InstantID/controlnet` — repo layout is `ControlNetModel/` | HF "couldn't find config.json"; L2 aborts | v90 (2026-12-23) | 1 cold-load |
+
+**Meta-lesson:** every fix was verified only against the *next* boot. Grepping the
+vendored repo + checking actual HF repo file listings (`/api/models/<id>`) BEFORE
+bundling would have caught all of these at zero GPU cost. **Verify imports against the
+vendored tree on a CPU box before every bundle ship.**
+
+## B. Infra/ops bugs (cost multipliers)
+
+| # | Bug | Symptom | Fix/Rule | Burned |
+|---|-----|---------|----------|--------|
+| 8 | **Pods fetch bundle AT BOOT ONLY** — after a bundle ship, running pods keep old code | "fixed" jobs keep failing identically while the fix sits unclaimed | after EVERY bundle ship: terminate pods (`rp_terminate.py`, podFindAndDeployOnDemand-shaped mutation); then resubmit | entire afternoon of repeat v89 failures on the v89 pod |
+| 9 | **Engine caches bootstrap script bytes in memory** (`_get_bootstrap_b64`) at process start | new pods spawn with the OLD bootstrap → old bundle, no matter what the repo says | full engine machine restart after engine-side deploys (SSH probe: files on disk correct, process serves stale config — Dec 22 incident) | overnight, all of 2026-12-22's "completed" rebuilds |
+| 10 | Engine machine serving pre-deploy config (Dec-8 image) while files on disk were current | polish:null runs, no ops applied | flyctl machine destroy+recreate (Dec 22) | ~1 day of null-polish runs |
+| 11 | Watcher harvested STALE job completions (race vs fresh worker) | "photo ready" → actually the old rejected artifact | re-read job state immediately before acting; verify `render_uri` mtime > submit time | 2 fake "delivered" moments |
+| 12 | `avatar_pose` FAIL-FAST `pose_requires_l40` (int8 OOM on 4090) | pose attempts die only after pod claimed job | pre-check GPU label / force L40 for pose jobs; do not spawn 4090 for pose-capable jobs | several short-lived claims |
+| 13 | Perception onnxruntime fell back to CPU (`CUDAExecutionProvider` unavailable in default image) | slow cutout stage, no failure — silently slower | pin/verify CUDA onnxruntime in image OR accept cost knowingly | minor, per-job |
+| 14 | Failed-gate L2 attempts re-ran full cold-loads with prompts Qwen could never satisfy (arcface 0.25–0.46 vs 0.72 gate) | generation completes, gate rejects, ship L1 — the whole generation cost wasted | **calibrate gates BEFORE burning GPU**: identity mechanism capability must be proven (Phase 1–5 did this after the fact) | the largest share of the $24 |
+
+## C. Standing burn-prevention rules (enforce before ANY GPU run)
+
+1. **Pre-flight, zero-GPU:** syntax-parse every changed worker file; grep vendored
+   imports against actual class/function definitions; verify HF paths via `/api/models`
+   listing — all on the iMac (CPU) before bundle build.
+2. **One pod per bundle version, never mixed:** after ship → terminate all pods →
+   confirm `managed_pods: []` → single warm-up job → verify `BUNDLE vX` log line and
+   new-bundle behavior before any paid generation.
+3. **Pointer trinity sync check:** `WORKER_BUNDLE_VERSION` (worker cfg) ==
+   `DEFAULT_WORKER_BUNDLE_URL` (engine cfg) == `BUNDLE_URL` (bootstrap.sh). The v86
+   assert exists for this — never "fix" it to pass silently.
+4. **Idle pods bill:** `rp_terminate.py` after every suite; never raw GraphQL.
+5. **Watcher honesty:** a green `FINAL complete` is NOT a deliverable. Confirm the
+   specific telemetry that proves the new code ran (e.g. `[instantid] ...` lines, L2
+   `applied: true` with new backend tag) before announcing anything.
+6. **Fail gates early and cheap.** If a generation class cannot mathematically pass a
+   gate (no identity mechanism), don't run it N times "to check."
+
+---
+_Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
+
+## D. Addendum (2026-12-23 21:06 UTC sighting)
+
+- Bug #9 re-manifested AFTER a fly deploy: newly-spawned pod `tdiee5kjotjz27` (4090,
+  spawned 21:04 by the autoscaler) booted with the **v62 bootstrap** and fetched the
+  v62 bundle — then its second boot (re-adopted pod `1mm9f5d7c9d2oh`) fetched v90.
+  Lesson: a fly.io deploy does NOT guarantee every machine/machine-start uses the new
+  bootstrap; verify each pod's `[bootstrap] fetching bundle:` line per log file before
+  trusting its output. Pod identity ≠ code identity.
+- Also: `runpod/orchestrator.py` DEFAULT_BUNDLE_URL held a v62 default separate from
+  the pointer trinity — a fourth pointer nobody remembered. Synced in this release.
