@@ -4,7 +4,7 @@ Implements directives/2026-12-23-rebuild-directive.md (sections 4-8, 12-13):
   - Base generative model: stabilityai/stable-diffusion-xl-base-1.0
   - IdentityNet ControlNet: InstantX/InstantID (subfolder="ControlNetModel")
   - Identity IP-Adapter: InstantX/InstantID (file="ip-adapter.bin")
-  - Face encoder: insightface FaceAnalysis (buffalo_l, CPUExecutionProvider)
+  - Face encoder: insightface FaceAnalysis (antelopev2 / glintr100, CPUExecutionProvider)
   - Facial landmark guidance: draw_kps mapped to the full-body source composition
 
 Interface-compatible with the other polish backends:
@@ -15,8 +15,9 @@ Interface-compatible with the other polish backends:
   ) -> Optional[np.ndarray]
 
 Research-license note: InstantID adapter checkpoints (InstantX/InstantID) and
-buffalo_l weights are restricted to research use. Commercial deployment
-requires licensing or replacing restricted components (directive section 2).
+InsightFace antelopev2 (plus buffalo_l QA) weights are restricted to research use.
+Commercial deployment requires licensing or replacing restricted components
+(directive section 2).
 """
 from __future__ import annotations
 
@@ -27,9 +28,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 RESEARCH_LICENSE_NOTE = (
-    "InstantID adapter weights (InstantX/InstantID) and buffalo_l face-recognition "
-    "weights are restricted to research use. Commercial deployment requires a "
-    "commercial license or replacing restricted components."
+    "InstantID adapter weights (InstantX/InstantID) and InsightFace antelopev2 "
+    "(plus buffalo_l QA) face-recognition weights are restricted to research use. "
+    "Commercial deployment requires a commercial license or replacing restricted components."
 )
 
 MODEL_IDS_INSTANTID: Dict[str, str] = {
@@ -39,7 +40,9 @@ MODEL_IDS_INSTANTID: Dict[str, str] = {
     # NOT a repo id — HF /api/models/InstantX/InstantID/ControlNetModel 404s.
     "instantid_controlnet_subfolder": "ControlNetModel",
     "instantid_ip_adapter_file": "ip-adapter.bin",
-    "face_analysis": "buffalo_l",
+    # v99 (bug #16): InstantID ip-adapter.bin Resampler(512) was trained on
+    # antelopev2/glintr100 embeddings (prefetched flat by runpod/bootstrap.sh).
+    "face_analysis": "antelopev2",
 }
 
 # Directive section 5 starting configuration (overridable via job payload keys)
@@ -195,9 +198,9 @@ class InstantIDEngine:
         if hasattr(pipe, "enable_vae_slicing"):
             pipe.enable_vae_slicing()
 
-        # v93 (bug #12) + v98 (bug #15): explicit CPUExecutionProvider and the
-        # buffalo_l pack already prefetched/proven in this pod image (flat zip
-        # layout providing det_10g.onnx + w600k_r50.onnx).
+        # v93 (bug #12) + v99 (bug #16): explicit CPUExecutionProvider and the
+        # official antelopev2 pack (glintr100.onnx + scrfd_10g_bnkps.onnx)
+        # prefetched flat into /root/.insightface/models/antelopev2/ by bootstrap.sh.
         face_pack = MODEL_IDS_INSTANTID["face_analysis"]
         try:
             app = FaceAnalysis(
@@ -213,7 +216,7 @@ class InstantIDEngine:
                     f"loaded={sorted(loaded_models.keys())}"
                 )
             self._face_app = app
-            # v98 defensive self-test: execute detector on a tiny synthetic frame
+            # v98/v99 defensive self-test: execute detector on a tiny synthetic frame
             # so any broken ONNX/pack layout fails loudly with full detail.
             self._face_app.get(np.zeros((640, 640, 3), np.uint8))
         except Exception as exc:
@@ -225,8 +228,8 @@ class InstantIDEngine:
                 f"{exc_type}: {exc_msg}"
             ) from exc
         print(
-            "[instantid] face-app self-test OK: buffalo_l loaded"
-            if face_pack == "buffalo_l"
+            "[instantid] face-app self-test OK: antelopev2 loaded"
+            if face_pack == "antelopev2"
             else f"[instantid] face-app self-test OK: {face_pack} loaded",
             flush=True,
         )
@@ -337,6 +340,24 @@ class InstantIDEngine:
 
         self._acquire()
         primary_embed, f_full, align_meta = self._extract_single_face_embedding(rgb)
+
+        raw_norm = align_meta.get("raw_embedding_norm")
+        if raw_norm is not None:
+            print(
+                f"[instantid] raw_embedding_norm={raw_norm:.4f} "
+                f"(conditioning uses unit-normalized f.normed_embedding, "
+                f"norm={align_meta['embedding_norm']:.4f}, "
+                f"pack={MODEL_IDS_INSTANTID['face_analysis']})",
+                flush=True,
+            )
+            if raw_norm > 4.0:
+                print(
+                    f"[instantid] WARNING encoder raw output norm={raw_norm:.4f} > 4.0 "
+                    "(encoder output is off-distribution vs unit scale; healthy ArcFace "
+                    "raw norms are ~10-30 for standard inputs — conditioning path keeps "
+                    "using unit-normalized f.normed_embedding)",
+                    flush=True,
+                )
 
         embeds: List[np.ndarray] = [primary_embed]
         extra_used = 0

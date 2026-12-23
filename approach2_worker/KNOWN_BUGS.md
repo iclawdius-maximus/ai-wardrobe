@@ -129,7 +129,7 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
   - `antelopev2.zip` (360,662,982 B) wraps its 5 ONNX files inside a nested `antelopev2/`
     folder (`antelopev2/scrfd_10g_bnkps.onnx`, `antelopev2/glintr100.onnx`, etc.). When
     `insightface 2.2` extracts it into `/root/.insightface/models/antelopev2/`, files land
-    one directory too deep (`/root/.insightface/models/antelopev2/antelopev2/*.onnx`), so
+    one directory too deep (nested `antelopev2/` subdir inside `/root/.insightface/models/antelopev2/`), so
     non-recursive `*.onnx` discovery finds 0 models and `self.models` has no `"detection"`.
   - Meanwhile `buffalo_l.zip` (288,621,354 B) is **flat at the zip root** (`det_10g.onnx`,
     `w600k_r50.onnx`, `2d106det.onnx`, `1k3d68.onnx`, `genderage.onnx`) and already ran
@@ -155,9 +155,22 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
   antelopev2/glintr100 embeddings (official infer_img2img.py uses FaceAnalysis(name='antelopev2')).
   v98 conditioned with buffalo_l/w600k_r50 embeddings = different embedding space =
   out-of-distribution for the Resampler -> IdentityNet cannot anchor -> drift.
-- FIX path (v99): antelopev2 pack available UNGATED at DIAMONIK7777/antelopev2 (glintr100.onnx +
-  scrfd_10g_bnkps.onnx verified 200, FLAT layout — bug #15's nested-zip trap does not recur).
-  Install flat to /root/.insightface/models/antelopev2/ at bootstrap; FaceAnalysis(name="antelopev2").
+- **FIXED in v99:**
+  1. `runpod/bootstrap.sh`: extended the insightface prefetch block (keeping `buffalo_l` for
+     `perception.py` ArcFace QA) to download all 5 `antelopev2` ONNX files (`glintr100.onnx`,
+     `scrfd_10g_bnkps.onnx`, `1k3d68.onnx`, `2d106det.onnx`, `genderage.onnx`) FLAT via
+     `prefetch_file_with_watchdog` (aria2c + curl fallback) from the ungated mirror
+     `https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/` directly into
+     `/root/.insightface/models/antelopev2/` (exact top-level layout insightface 2.2 expects
+     for `name="antelopev2"`, no zip extraction -> bug #15 cannot recur), with a boot `ls -lh`
+     listing of `/root/.insightface/models/antelopev2/`.
+  2. `approach2_worker/instantid_engine.py`: set `MODEL_IDS_INSTANTID["face_analysis"] = "antelopev2"`
+     (updating the research-only licensing note), retained `providers=["CPUExecutionProvider"]`,
+     `ctx_id=0`, `det_size=(640, 640)`, synthetic self-test (`[instantid] face-app self-test OK: antelopev2 loaded`),
+     and `hasattr(pipe, "enable_vae_slicing")` guard, and added defensive raw embedding norm
+     logging (`WARNING` if `raw_norm > 4.0`) in `extract_identity_embedding` while continuing to
+     condition on unit-normalized `f.normed_embedding`.
+  3. Synced all 4 bundle pointers to `v99`.
 - Lesson: model-component compatibility is a CONTRACT. Official example's exact component
   choices are the contract; substituting a "similar" model (buffalo_l for antelopev2) breaks
   conditioning invisibly. Record this in verify_pointers-style preflight: check component

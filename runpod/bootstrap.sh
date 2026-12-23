@@ -92,7 +92,7 @@ if [ -n "${BUNDLE_URL:-}" ]; then
 else
   BUNDLE_URL_SOURCE="default"
 fi
-BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v98.zip}"
+BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v99.zip}"
 export BUNDLE_URL
 if [[ "$BUNDLE_URL" =~ a2_worker_bundle_(v[0-9a-z]+)\.zip ]]; then
   BUNDLE_VERSION="${BASH_REMATCH[1]}"
@@ -277,35 +277,6 @@ if [ ! -f "$CKPT/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx" ]; the
   (cd "$CKPT" && unzip -o -q rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.zip || true)
 fi
 ls -la "$CKPT" | grep -E "onnx" || echo "[bootstrap] WARN checkpoints not found after prefetch"
-# Pre-fetch insightface buffalo_l so PerceptionSuite & InstantIDEngine never stall fresh pods
-# (attempt 25 killed by watchdog: github.com download at 100KB/s mid-render; v98 bug #15:
-# InstantID uses the same buffalo_l pack). insightface 2.2 defaults to root=~/.insightface
-# (/root/.insightface/models/buffalo_l/*.onnx); buffalo_l.zip unpacks flat with det_10g.onnx,
-# w600k_r50.onnx, 2d106det.onnx, 1k3d68.onnx, genderage.onnx.
-BUFFALO_MODELS_DIR="/root/.insightface/models"
-BUFFALO_ZIP="${BUFFALO_MODELS_DIR}/buffalo_l.zip"
-BUFFALO_DIR="${BUFFALO_MODELS_DIR}/buffalo_l"
-mkdir -p "$BUFFALO_MODELS_DIR"
-if [ ! -f "$BUFFALO_ZIP" ] || ! unzip -tq "$BUFFALO_ZIP" >/dev/null 2>&1; then
-  rm -f "$BUFFALO_ZIP"
-  aria2c -q -x 8 -s 8 -c -d "$BUFFALO_MODELS_DIR" -o buffalo_l.zip \
-    "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip" || \
-    curl -fsSL --retry 3 -o "$BUFFALO_ZIP" \
-      "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip" || \
-    echo "[bootstrap] WARN buffalo_l prefetch failed (worker will download lazily)"
-fi
-if [ -f "$BUFFALO_ZIP" ] && { [ ! -f "${BUFFALO_DIR}/det_10g.onnx" ] || [ ! -f "${BUFFALO_DIR}/w600k_r50.onnx" ]; }; then
-  mkdir -p "$BUFFALO_DIR"
-  unzip -o -q "$BUFFALO_ZIP" -d "$BUFFALO_DIR" || true
-  # Guard against nested subdir layout (models/buffalo_l/buffalo_l/*.onnx -> models/buffalo_l/*.onnx)
-  if [ -d "${BUFFALO_DIR}/buffalo_l" ] && [ ! -f "${BUFFALO_DIR}/det_10g.onnx" ]; then
-    mv -f "${BUFFALO_DIR}/buffalo_l"/*.onnx "${BUFFALO_DIR}/" 2>/dev/null || true
-    rmdir "${BUFFALO_DIR}/buffalo_l" 2>/dev/null || true
-  fi
-fi
-echo "[bootstrap] insightface buffalo_l unpacked dir (${BUFFALO_DIR}):"
-ls -lh "$BUFFALO_DIR" 2>/dev/null || echo "[bootstrap] WARN ${BUFFALO_DIR} missing after prefetch"
-echo "[bootstrap] checkpoint pre-fetch done"
 
 prefetch_file_with_watchdog() {
   local label="$1"
@@ -407,6 +378,66 @@ prefetch_file_with_watchdog() {
   echo "[bootstrap] WARN prefetch ($label) failed after $max_attempts attempts"
   return 1
 }
+
+# Pre-fetch insightface buffalo_l so PerceptionSuite (ArcFace QA) never stalls fresh pods
+# (attempt 25 killed by watchdog: github.com download at 100KB/s mid-render). insightface 2.2
+# defaults to root=~/.insightface (/root/.insightface/models/buffalo_l/*.onnx); buffalo_l.zip
+# unpacks flat with det_10g.onnx, w600k_r50.onnx, 2d106det.onnx, 1k3d68.onnx, genderage.onnx.
+BUFFALO_MODELS_DIR="/root/.insightface/models"
+BUFFALO_ZIP="${BUFFALO_MODELS_DIR}/buffalo_l.zip"
+BUFFALO_DIR="${BUFFALO_MODELS_DIR}/buffalo_l"
+mkdir -p "$BUFFALO_MODELS_DIR"
+if [ ! -f "$BUFFALO_ZIP" ] || ! unzip -tq "$BUFFALO_ZIP" >/dev/null 2>&1; then
+  rm -f "$BUFFALO_ZIP"
+  aria2c -q -x 8 -s 8 -c -d "$BUFFALO_MODELS_DIR" -o buffalo_l.zip \
+    "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip" || \
+    curl -fsSL --retry 3 -o "$BUFFALO_ZIP" \
+      "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip" || \
+    echo "[bootstrap] WARN buffalo_l prefetch failed (worker will download lazily)"
+fi
+if [ -f "$BUFFALO_ZIP" ] && { [ ! -f "${BUFFALO_DIR}/det_10g.onnx" ] || [ ! -f "${BUFFALO_DIR}/w600k_r50.onnx" ]; }; then
+  mkdir -p "$BUFFALO_DIR"
+  unzip -o -q "$BUFFALO_ZIP" -d "$BUFFALO_DIR" || true
+  # Guard against nested subdir layout (models/buffalo_l/buffalo_l/*.onnx -> models/buffalo_l/*.onnx)
+  if [ -d "${BUFFALO_DIR}/buffalo_l" ] && [ ! -f "${BUFFALO_DIR}/det_10g.onnx" ]; then
+    mv -f "${BUFFALO_DIR}/buffalo_l"/*.onnx "${BUFFALO_DIR}/" 2>/dev/null || true
+    rmdir "${BUFFALO_DIR}/buffalo_l" 2>/dev/null || true
+  fi
+fi
+echo "[bootstrap] insightface buffalo_l unpacked dir (${BUFFALO_DIR}):"
+ls -lh "$BUFFALO_DIR" 2>/dev/null || echo "[bootstrap] WARN ${BUFFALO_DIR} missing after prefetch"
+
+# Pre-fetch insightface antelopev2 (v99 bug #16): InstantID's ip-adapter.bin Resampler(512)
+# was trained against antelopev2/glintr100 embeddings (official infer_img2img.py uses
+# FaceAnalysis(name='antelopev2')). Download all 5 ONNX files FLAT from the ungated
+# DIAMONIK7777/antelopev2 HF mirror directly into /root/.insightface/models/antelopev2/
+# (top-level layout insightface 2.2 expects; no zip extraction -> no nesting).
+ANTELOPE_DIR="/root/.insightface/models/antelopev2"
+ANTELOPE_BASE_URL="https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main"
+mkdir -p "$ANTELOPE_DIR"
+prefetch_file_with_watchdog "antelopev2_glintr100" \
+  "${ANTELOPE_BASE_URL}/glintr100.onnx" \
+  "${ANTELOPE_DIR}/glintr100.onnx" \
+  250000000 || echo "[bootstrap] WARN antelopev2 glintr100.onnx prefetch failed"
+prefetch_file_with_watchdog "antelopev2_scrfd_10g_bnkps" \
+  "${ANTELOPE_BASE_URL}/scrfd_10g_bnkps.onnx" \
+  "${ANTELOPE_DIR}/scrfd_10g_bnkps.onnx" \
+  15000000 || echo "[bootstrap] WARN antelopev2 scrfd_10g_bnkps.onnx prefetch failed"
+prefetch_file_with_watchdog "antelopev2_1k3d68" \
+  "${ANTELOPE_BASE_URL}/1k3d68.onnx" \
+  "${ANTELOPE_DIR}/1k3d68.onnx" \
+  135000000 || echo "[bootstrap] WARN antelopev2 1k3d68.onnx prefetch failed"
+prefetch_file_with_watchdog "antelopev2_2d106det" \
+  "${ANTELOPE_BASE_URL}/2d106det.onnx" \
+  "${ANTELOPE_DIR}/2d106det.onnx" \
+  4500000 || echo "[bootstrap] WARN antelopev2 2d106det.onnx prefetch failed"
+prefetch_file_with_watchdog "antelopev2_genderage" \
+  "${ANTELOPE_BASE_URL}/genderage.onnx" \
+  "${ANTELOPE_DIR}/genderage.onnx" \
+  1000000 || echo "[bootstrap] WARN antelopev2 genderage.onnx prefetch failed"
+echo "[bootstrap] insightface antelopev2 unpacked dir (${ANTELOPE_DIR}):"
+ls -lh "$ANTELOPE_DIR" 2>/dev/null || echo "[bootstrap] WARN ${ANTELOPE_DIR} missing after prefetch"
+echo "[bootstrap] checkpoint pre-fetch done"
 
 # Pre-fetch FASHN VTON v1.5 weights directly over plain HTTP (no hf-xet chunk reconstruction)
 # into the exact layout _ensure_fashn15_weights expects (/workspace/a2-cache/fashn_vton_15),
