@@ -145,3 +145,20 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
      curl fallback, required-file unpack guard for `det_10g.onnx` + `w600k_r50.onnx`, nested-dir
      flatten safeguard, and boot directory listing of `/root/.insightface/models/buffalo_l`).
   3. Synced all 4 bundle pointers to `v98`.
+
+# 2026-12-23 23:05 UTC — v98 RESULT + bug #16 (embedding-space mismatch, diagnosed pre-GPU)
+- v98 (job 8958fa41): FULL PIPELINE SUCCESS mechanically — buffalo_l load OK, self-test OK,
+  SDXL+ControlNet+ip-adapter loaded, 30-step denoise ran, generative image shipped, fail-loud
+  never fired. 94.5s, 14.7GB peak. Zero fallback.
+- BUT quality metrics: arcface_cosine -0.04, body iou 0.33 / area 1.85x. Face unrecognizable.
+- bug #16 ROOT CAUSE (found by reading, zero GPU): InstantID ip-adapter was trained on
+  antelopev2/glintr100 embeddings (official infer_img2img.py uses FaceAnalysis(name='antelopev2')).
+  v98 conditioned with buffalo_l/w600k_r50 embeddings = different embedding space =
+  out-of-distribution for the Resampler -> IdentityNet cannot anchor -> drift.
+- FIX path (v99): antelopev2 pack available UNGATED at DIAMONIK7777/antelopev2 (glintr100.onnx +
+  scrfd_10g_bnkps.onnx verified 200, FLAT layout — bug #15's nested-zip trap does not recur).
+  Install flat to /root/.insightface/models/antelopev2/ at bootstrap; FaceAnalysis(name="antelopev2").
+- Lesson: model-component compatibility is a CONTRACT. Official example's exact component
+  choices are the contract; substituting a "similar" model (buffalo_l for antelopev2) breaks
+  conditioning invisibly. Record this in verify_pointers-style preflight: check component
+  provenance against the reference implementation, not just availability.

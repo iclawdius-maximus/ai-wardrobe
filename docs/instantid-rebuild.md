@@ -110,3 +110,33 @@ Reuses `approach2_worker.photo_polish.identity_cosine`, `body_drift_metrics`, `b
 | **4b. InsightFace (`buffalo_l`, v98)** | `FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"])` + synthetic self-test + `bootstrap.sh` prefetch | Remote ZIP central-directory verified `buffalo_l.zip` is flat (`det_10g.onnx`, `w600k_r50.onnx`, `2d106det.onnx`, `1k3d68.onnx`, `genderage.onnx` at zip root) -> unpacks directly to `/root/.insightface/models/buffalo_l/*.onnx`; already proven working in `PerceptionSuite` on the exact same v97 pod (`same_min=0.9858`); added explicit `detection`/`recognition` check + `self._face_app.get(np.zeros((640, 640, 3), np.uint8))` self-test (`[instantid] face-app self-test OK: buffalo_l loaded`) and hardened `bootstrap.sh` prefetch + boot dir listing; zero `antelopev2` refs remain in `approach2_worker/*.py` or `runpod/bootstrap.sh`. | **PASS (static + v97 pod proof of `buffalo_l`)** | First live InstantID denoising pass with `buffalo_l` 512-d `w600k_r50` embedding into `InstantX/InstantID` IP-Adapter Resampler + IdentityNet (identity cosine fidelity vs reference). |
 | **5. Pipeline `__call__` & Control-Image Prep** | `StableDiffusionXLInstantIDImg2ImgPipeline.__call__` | Reconciled with official `infer_img2img.py` and `diffusers` 0.36/main signatures; removed `else: assert False` (~line 864, bug #13) via `_is_multi_controlnet(controlnet)`; added `ip_adapter_scale` kwarg + `int -> float` scale coercion; fixed `_np` NameError and full-frame kps overwrite in `instantid_engine.py`. | **PASS** (static + unit test) | Live denoising pass on pod GPU (both `ablation="none"` and `ablation="no_identity"`), measuring ArcFace cosine, body drift, runtime, and peak VRAM. |
 | **6. Bundle Packaging & Pointers (`v98`)** | `v98` across 4 pointers + `/tmp/a2_worker_bundle_v98.zip` | `scripts/verify_pointers.py --expected v98` verified all 4 pointers (`approach2_worker/config.py`, `approach2_engine/config.py`, `runpod/bootstrap.sh`, `runpod/orchestrator.py`); built zip with exact required layout including `KNOWN_BUGS.md`; passed `bootstrap.sh` content-verification check. | **PASS** | Upload to Supabase + cold-boot pod test (outside this CPU-only session). |
+
+## v98 result + embedding-space finding (2026-12-23 23:05 UTC)
+
+**v98 run (job 8958fa41): pipeline mechanically SUCCESSFUL end-to-end for the first time.**
+- buffalo_l loaded + self-test passed; face det 0.7982/0.8475; 512-d embedding, L2-norm 1.0
+- SDXL 7/7 + ControlNet subfolder + ip-adapter loaded; denoise 30 steps @ strength 0.85 → 94.5s, 14.7GB peak
+- Shipped generative image; fail-loud never fired; all gates skipped per test directive
+
+**Quality metrics (raw, measurement batch):**
+- arcface_cosine: **-0.0376** — generated face does not match subject
+- body_drift: iou 0.325, area 1.85×, height 1.22× — body re-imagined
+- Suspicious: raw_embedding_norm 21.4 pre-normalization (post-norm input was valid)
+
+**ROOT-CAUSE ANALYSIS (embedding-space mismatch):**
+InstantID's ip-adapter.bin Resampler was trained on **antelopev2/glinttr100** embeddings (per
+official infer_img2img.py: `FaceAnalysis(name='antelopev2')`). v98 fed it **buffalo_l/w600k_r50**
+embeddings — a different ArcFace checkpoint with a different embedding space. Out-of-distribution
+conditioning → the IdentityNet could not anchor the face → drift. This is exactly directive
+section 5's warning: verify the adapter is *actually* influencing output; with wrong-space
+embeddings it cannot.
+
+**THE FIX (v99, zero-GPU prep verified):**
+- antelopev2's `glintr100.onnx` (+ `scrfd_10g_bnkps.onnx` detector) available ungated at
+  `https://huggingface.co/DIAMONIK7777/antelopev2/resolve/main/{glintr100,scrfd_10g_bnkps}.onnx`
+  (both verified HTTP 200; flat layout — no nested-zip problem, bug #15 does not recur)
+- Install flat into `/root/.insightface/models/antelopev2/` at bootstrap; `FaceAnalysis(name="antelopev2")`
+  then loads the EXACT encoder InstantID was trained against
+- Detector can stay buffalo_l's det_10g (proven) or use scrfd_10g from the same pack — both
+  SCRFD variants are interchangeable for insightface's insightface detector slot
+- Licensing unchanged: research-only for both packs; already disclosed above
