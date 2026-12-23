@@ -30,7 +30,7 @@ RESEARCH_LICENSE_NOTE = (
 MODEL_IDS_INSTANTID = {
     "sdxl_base": "stabilityai/stable-diffusion-xl-base-1.0",
     "instantid_adapter": "InstantX/InstantID",
-    "instantid_controlnet": "InstantX/InstantID/controlnet",
+    "instantid_controlnet": "InstantX/InstantID/ControlNetModel",
     "face_analysis": "antelopev2",
 }
 
