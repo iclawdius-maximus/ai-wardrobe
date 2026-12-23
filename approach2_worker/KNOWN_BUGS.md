@@ -197,3 +197,19 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
   infer_img2img.py + attention_processor scale plumbing. ABLATION FIRST (no_identity vs none)
   with the SAME seed to measure how much the adapter changes pixels AT ALL before any further
   paid conditioning cycles.
+
+# 2026-12-23 18:22 UTC — DIRECTIVE: BEAUTIFY EFFORT TERMINATED (J, order received after v99)
+- v99 completed (job 37e5e490): pipeline mechanically perfect (antelopev2/glintr100 loaded,
+  self-test OK, conditioning normalized, 95s denoise) but arcface_cosine -0.0059 — identity
+  still absent. Owner directive received: STOP. Remove ALL beautify logic from the avatar
+  body-photo path. Body upload goes through BACKGROUND REMOVAL ONLY.
+- v100 implemented: 226 lines of polish code deleted from worker.py avatar path (L1, L2,
+  backend selection, payload keys, ablation switch). rgb passes untouched to the cutout
+  stage (BiRefNet matte). instantid_engine.py/photo_polish.py remain in tree but are no
+  longer invoked from any path. enhance_photo payload key is now inert.
+- Bundles v88-v99 purged from Supabase (only v100 retained at time of directive); local
+  bundle zips purged. RunPod pods terminated. Balance preserved.
+- Effort post-mortem summary: v88-v99, ~$2.10 burned on 9 runs; end-to-end pipeline works,
+  but InstantID identity conditioning in the vendored img2img path produces zero facial
+  influence regardless of encoder (bug #17 unresolved). Background removal (BiRefNet) —
+  the only surviving transform — is proven in production.
