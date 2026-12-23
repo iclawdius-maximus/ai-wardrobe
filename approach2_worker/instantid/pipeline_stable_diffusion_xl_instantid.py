@@ -37,6 +37,7 @@ from diffusers.pipelines.stable_diffusion_xl import StableDiffusionXLPipelineOut
 
 from diffusers import StableDiffusionXLControlNetPipeline
 from diffusers.models.controlnets import MultiControlNetModel
+V81_MARKER_INSTANTID_V84 = "instantid-pipeline-loaded-from-bundle-v84"
 from diffusers.utils.import_utils import is_xformers_available
 
 from ip_adapter.resampler import Resampler

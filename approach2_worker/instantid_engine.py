@@ -73,8 +73,18 @@ class InstantIDEngine:
         from insightface.app import FaceAnalysis  # type: ignore
 
         inst_dir = os.path.join(os.path.dirname(__file__), "instantid")
-        if inst_dir not in _sys.path:
-            _sys.path.append(inst_dir)
+        # v84: sys.path PRECEDENCE fix. The worker cwd (/app) may contain a
+        # stale baked-in copy of the instantid pipeline (docker image layer);
+        # appending meant the stale copy won. Insert bundle path first and
+        # scrub any shadowing entry that resolves elsewhere.
+        import pathlib as _pl
+        inst_real = str(_pl.Path(inst_dir).resolve())
+        _sys.path = [_p for _p in _sys.path
+                     if not (_p.endswith("/instantid") and _pl.Path(_p).resolve() != _pl.Path(inst_real))]
+        if inst_real in _sys.path:
+            _sys.path.remove(inst_real)
+        _sys.path.insert(0, inst_dir)
+        print(f"[instantid] pipeline import path pinned: {inst_dir}", flush=True)
         # OFFICIAL InstantID pipeline class — it subclasses SDXL ControlNet
         # pipeline and adds native `image_embeds` identity conditioning.
         from pipeline_stable_diffusion_xl_instantid import (  # type: ignore
