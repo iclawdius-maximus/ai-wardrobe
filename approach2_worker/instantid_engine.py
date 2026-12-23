@@ -30,7 +30,9 @@ RESEARCH_LICENSE_NOTE = (
 MODEL_IDS_INSTANTID = {
     "sdxl_base": "stabilityai/stable-diffusion-xl-base-1.0",
     "instantid_adapter": "InstantX/InstantID",
-    "instantid_controlnet": "InstantX/InstantID/ControlNetModel",
+    # v92 (bug #9): ControlNetModel is a SUBFOLDER of the InstantX/InstantID
+    # repo, NOT a repo id — diffusers 404s 'InstantX/InstantID/ControlNetModel'
+    # (verified via HF API). Load the parent repo + subfolder= instead.
     "face_analysis": "antelopev2",
 }
 
@@ -95,7 +97,9 @@ class InstantIDEngine:
 
         base = MODEL_IDS_INSTANTID["sdxl_base"]
         controlnet = ControlNetModel.from_pretrained(
-            MODEL_IDS_INSTANTID["instantid_controlnet"], torch_dtype=torch.float16
+            MODEL_IDS_INSTANTID["instantid_adapter"],  # repo id: InstantX/InstantID
+            subfolder="ControlNetModel",               # v92: subfolder, not a repo id
+            torch_dtype=torch.float16,
         )
         pipe = StableDiffusionXLInstantIDImg2ImgPipeline.from_pretrained(
             base, controlnet=controlnet, torch_dtype=torch.float16

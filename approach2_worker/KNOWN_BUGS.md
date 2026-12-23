@@ -70,3 +70,13 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
   trusting its output. Pod identity ≠ code identity.
 - Also: `runpod/orchestrator.py` DEFAULT_BUNDLE_URL held a v62 default separate from
   the pointer trinity — a fourth pointer nobody remembered. Synced in this release.
+
+# 2026-12-23 21:25 UTC — bug #11 (proven via HF API, zero-GPU)
+- v91 run job 5fe102d3: L2 died at ControlNet load: "InstantX/InstantID/ControlNetModel is not
+  the path to a directory containing config.json" — the v90 'fix' (capitalized path) treated a
+  SUBFOLDER as a REPO ID. HF API proves: /api/models/InstantX/InstantID/ControlNetModel → 404;
+  /resolve/main/ControlNetModel/config.json → 200. Fix (v92): ControlNetModel.from_pretrained(
+  "InstantX/InstantID", subfolder="ControlNetModel").
+- Lesson reinforced: the HF path check must use the SAME loader semantics as the worker
+  (repo id + subfolder), not just a resolve-URL probe — a 200 on /resolve/ does NOT validate a
+  repo-id string.
