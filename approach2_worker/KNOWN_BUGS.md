@@ -175,3 +175,25 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
   choices are the contract; substituting a "similar" model (buffalo_l for antelopev2) breaks
   conditioning invisibly. Record this in verify_pointers-style preflight: check component
   provenance against the reference implementation, not just availability.
+
+# 2026-12-23 23:25 UTC — v99 RESULT (job 37e5e490): glintr100 did NOT fix identity
+- antelopev2 pack installed flat + loaded correctly (self-test OK, glintr100.onnx 249M present).
+- Conditioning was CORRECT this time: unit-normalized glintr100 embedding fed to ip-adapter.
+- Result: arcface_cosine -0.0059 (vs -0.0376 buffalo_l) — statistically ZERO. Face still not the subject.
+- raw_embedding_norm 22.5 (pre-norm) is NORMAL for ArcFace inputs; norm=1.0 was conditioned correctly.
+- CONCLUSION (bug #17): the problem is NOT the encoder space. The ip-adapter conditioning is
+  ingesting the embedding but failing to exert identity influence in the img2img path. Leading
+  suspects (per directive section 5's ablation requirement + vendored pipeline call):
+  (a) v99 passes `image=src_rs, control_image=kps_rs` — official infer_img2img.py passes the
+      face-kps image as `control_image` and ALSO needs `ip_adapter_scale` consumed by the
+      vendored __call__ (v95 added support; verify it is actually read, not swallowed by **kwargs),
+  (b) `set_ip_adapter_instantid` vs `load_ip_adapter_instantid` load-order: official example calls
+      pipe.cuda() BEFORE load_ip_adapter_instantid — v98/v99 call cuda AFTER; IPAttnProcessor
+      state_dict load into a CUDA-moved UNet may silently no-op,
+  (c) `image_embeds=` shape contract: official passes raw `face_info['embedding']` (un-normalized,
+      512-d); v98/v99 pass `normed_embedding`. Resampler was trained on RAW embeddings — the norm
+      mismatch changes the conditioning magnitude distribution.
+- Next zero-GPU step: line-by-line diff of vendored pipeline __call__ against official
+  infer_img2img.py + attention_processor scale plumbing. ABLATION FIRST (no_identity vs none)
+  with the SAME seed to measure how much the adapter changes pixels AT ALL before any further
+  paid conditioning cycles.
