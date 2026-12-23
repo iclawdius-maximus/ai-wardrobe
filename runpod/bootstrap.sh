@@ -88,6 +88,7 @@ if ! ldconfig -p 2>/dev/null | grep -q libGL.so.1; then
 fi
 
 BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v84.zip}"
+export BUNDLE_URL
 
 export PIP_CACHE_DIR="/workspace/a2-cache/pip"
 mkdir -p "$PIP_CACHE_DIR"
@@ -419,7 +420,7 @@ cfg = z.read('approach2_worker/config.py').decode()
 assert '\nimport os\n' in synth, 'os import missing'
 assert 'PIPE CALL' in synth and 'RENDER OUT' in synth and '_flatten_rgba_on_white' in wrkr
 import re as _re
-_bm = _re.search(r'a2_worker_bundle_(v[0-9a-z]+)\.zip', BUNDLE_URL or '')
+_bm = _re.search(r'a2_worker_bundle_(v[0-9a-z]+)\.zip', os.environ.get('BUNDLE_URL', ''))
 _cm = _re.search(r'WORKER_BUNDLE_VERSION\s*=\s*"(v[0-9a-z]+)"', cfg)
 assert _bm and _cm and _bm.group(1) == _cm.group(1), 'bundle version mismatch: url=%s cfg=%s' % (_bm.group(1) if _bm else None, _cm.group(1) if _cm else None)
 assert 'sanitize_garment_cutout' in wrkr, 'alpha repair missing'
