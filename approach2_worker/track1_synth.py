@@ -2221,6 +2221,45 @@ class Track1Flux2KleinEngine(_BaseTrack1Engine):
             pipe.to("cuda")
         return pipe
 
+    def polish_subject_light(
+        self,
+        front_rgb: np.ndarray,
+        *,
+        seed: int = 42,
+        extra_refs: Optional[List[np.ndarray]] = None,
+        ref_roles: str = "",
+        prompt_override: Optional[str] = None,
+    ) -> Optional[np.ndarray]:
+        """FLUX.2-klein variant of the polish test (J directive: run the flux test).
+
+        Native aspect canvas (no stretch), same reconstruction prompt as the
+        Qwen comparison runs, 28 steps / cfg 3.5 (the checkpoints's tested
+        defaults in this repo)."""
+        if self.synthetic_mode:
+            return None
+        import cv2  # type: ignore
+
+        ih, iw = front_rgb.shape[:2]
+        aspect = ih / max(iw, 1)
+        if aspect >= 1.15:
+            W, H = 1024, 1536
+        elif aspect <= 0.87:
+            W, H = 1536, 1024
+        else:
+            W, H = 1328, 1328
+        scale = min(W / iw, H / ih)
+        rw = min(max(64, int(round(iw * scale / 16)) * 16), W)
+        rh = min(max(64, int(round(ih * scale / 16)) * 16), H)
+        resized = cv2.resize(front_rgb, (rw, rh), interpolation=cv2.INTER_LANCZOS4)
+        print(f"[flux-polish] stage-dims: input={iw}x{ih} -> {rw}x{rh} (no distortion)", flush=True)
+        imgs = [_resize_pil(resized, rw, rh)]
+        prompt_text = str(prompt_override) if prompt_override else PROMPT_POLISH_RECONSTRUCTION
+        if ref_roles:
+            prompt_text = ref_roles + " " + prompt_text
+        out = self._run_multiref_edit(imgs, prompt_text, seed=seed, width=rw, height=rh)
+        back = cv2.resize(out, (iw, ih), interpolation=cv2.INTER_AREA) if (out.shape[1], out.shape[0]) != (iw, ih) else out
+        return back
+
     def _run_multiref_edit(
         self,
         images: List[Image.Image],

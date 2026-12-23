@@ -300,6 +300,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 "polish_prompt_override": req.polish_prompt_override,
                 "polish_negative_override": req.polish_negative_override,
                 "quant_mode": req.quant_mode,
+                "polish_backend": req.polish_backend,
             },
             result={
                 "stage_estimates": stage_estimates,

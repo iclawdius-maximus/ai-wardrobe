@@ -87,6 +87,8 @@ class AvatarRequest(BaseModel):
     polish_negative_override: Optional[str] = None
     # v81d (J Part 10): precision override for quantization-quality experiments.
     quant_mode: Optional[str] = None  # None | "nf4" | "int8" | "bf16"
+    # v82 (J): generator selection for the L2 polish test.
+    polish_backend: Optional[str] = None  # None(qwen) | "flux"
 
 
 class PrewarmRequest(BaseModel):

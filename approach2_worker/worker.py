@@ -717,7 +717,11 @@ class Approach2Worker:
             if prompt_override:
                 log("polish: VERBATIM prompt override active (%d chars) - no translation" % len(str(prompt_override)))
             # v81 (J constraint): open-source only. Proprietary-API backend removed.
+            # v82 (J): payload-selectable open generator for the flux test.
             polish_backend = None
+            if str(payload.get("polish_backend") or "").strip().lower() == "flux":
+                polish_backend = self.track1_flux2
+                log("polish backend: FLUX.2-klein (payload-selected)")
             polish_exp = payload.get("polish_experiment")
             extra_refs = []
             ref_roles = ""
