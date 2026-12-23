@@ -718,10 +718,24 @@ class Approach2Worker:
                 log("polish: VERBATIM prompt override active (%d chars) - no translation" % len(str(prompt_override)))
             # v81 (J constraint): open-source only. Proprietary-API backend removed.
             # v82 (J): payload-selectable open generator for the flux test.
+            # v83 (J experiment C): InstantID identity-conditioned backend.
             polish_backend = None
-            if str(payload.get("polish_backend") or "").strip().lower() == "flux":
+            _backend_req = str(payload.get("polish_backend") or "").strip().lower()
+            if _backend_req == "flux":
                 polish_backend = self.track1_flux2
                 log("polish backend: FLUX.2-klein (payload-selected)")
+            elif _backend_req == "instantid":
+                try:
+                    from .instantid_engine import InstantIDEngine
+
+                    polish_backend = getattr(self, "instantid", None)
+                    if polish_backend is None:
+                        polish_backend = InstantIDEngine(vram_manager=self.vram)
+                        self.instantid = polish_backend
+                    log("polish backend: SDXL+InstantID identity-conditioned (payload-selected)")
+                except Exception as e_ii:
+                    log(f"WARN instantid backend init failed: {e_ii}")
+                    polish_backend = None
             polish_exp = payload.get("polish_experiment")
             extra_refs = []
             ref_roles = ""
@@ -797,7 +811,7 @@ class Approach2Worker:
                             work_rgb = cand_rgb
                             l2_meta = {
                                 "applied": True,
-                                "backend": "qwen",
+                                "backend": "flux" if isinstance(getattr(polish_backend, "group_name", ""), str) and "flux" in str(getattr(polish_backend, "group_name", "")) else ("instantid" if polish_backend is not None and "InstantID" in type(polish_backend).__name__ else "qwen"),
                                 "arcface_cosine": round(float(cand_cos), 4),
                                 "body_drift": bd,
                                 "seconds": round(time.monotonic() - t_pol, 2),
