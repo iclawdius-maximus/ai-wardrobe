@@ -29,12 +29,14 @@ import asyncio
 import base64
 import json
 import logging
+import os
+import re
 import time
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from .config import EngineConfig
 from .storage import Approach2Repository
@@ -118,16 +120,60 @@ class ManagedPod:
     prewarm_released: bool = False
 
 
+_BOOTSTRAP_PATH_CACHE: Optional[Path] = None
+_BOOTSTRAP_BUNDLE_URL_RE = re.compile(
+    r'BUNDLE_URL="\$\{BUNDLE_URL:-([^}]+)\}"'
+)
+
+
 def _find_bootstrap_path() -> Path:
+    """Locate runpod/bootstrap.sh and cache the resolved PATH (never its CONTENT)."""
+    global _BOOTSTRAP_PATH_CACHE
+    if _BOOTSTRAP_PATH_CACHE is not None and _BOOTSTRAP_PATH_CACHE.is_file():
+        return _BOOTSTRAP_PATH_CACHE
     candidates = [
         Path(__file__).resolve().parent.parent / "runpod" / "bootstrap.sh",
         Path("/app/runpod/bootstrap.sh"),
         Path("runpod/bootstrap.sh"),
     ]
     for p in candidates:
-        if p.exists():
+        if p.is_file():
+            _BOOTSTRAP_PATH_CACHE = p
             return p
     raise FileNotFoundError(f"runpod/bootstrap.sh not found in {candidates}")
+
+
+def _extract_bootstrap_bundle_url(bootstrap_text: str) -> Optional[str]:
+    """Extract the default BUNDLE_URL declared in runpod/bootstrap.sh text."""
+    m = _BOOTSTRAP_BUNDLE_URL_RE.search(bootstrap_text)
+    if not m:
+        return None
+    val = m.group(1).strip()
+    return val or None
+
+
+def _read_bootstrap_fresh(
+    bootstrap_path: Optional[Union[Path, str]] = None,
+) -> tuple[Path, str, str]:
+    """Re-read runpod/bootstrap.sh from disk on every call (never memoize bytes).
+
+    Only the resolved file PATH may be cached; file content is always read fresh
+    from disk so a deploy updating runpod/bootstrap.sh cannot be shadowed by
+    long-lived process memory (Bug #9 / v97 fix).
+    """
+    resolved: Optional[Path] = None
+    if isinstance(bootstrap_path, Path) and bootstrap_path.is_file():
+        resolved = bootstrap_path
+    elif isinstance(bootstrap_path, str) and bootstrap_path.strip():
+        candidate = Path(bootstrap_path)
+        if candidate.is_file():
+            resolved = candidate
+    if resolved is None:
+        resolved = _find_bootstrap_path()
+    raw_bytes = resolved.read_bytes()
+    text = raw_bytes.decode("utf-8", errors="replace")
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    return resolved, text, b64
 
 
 def _runpod_gql(api_key: str, query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -161,9 +207,19 @@ def _spawn_runpod_worker(
     cfg: EngineConfig,
     gpu_id: str,
     run_id: str,
-    bootstrap_b64: str,
+    bootstrap_path: Optional[Union[Path, str]] = None,
 ) -> Dict[str, Any]:
-    """Exact podFindAndDeployOnDemand SECURE mutation shape from runpod/orchestrator.py."""
+    """Exact podFindAndDeployOnDemand SECURE mutation shape from runpod/orchestrator.py.
+
+    Bug #9 (v97) anti-staleness guarantees:
+      1. Always re-reads runpod/bootstrap.sh fresh from disk on every spawn
+         (caches only the file PATH, never the script content).
+      2. Re-reads `os.environ.get("BUNDLE_URL")` at spawn time (falling back to
+         `cfg.worker_bundle_url` from constructor) and logs both values.
+      3. Logs the default bundle URL extracted from the freshly read bootstrap
+         text on every spawn, and logs a CRITICAL error if the engine bundle URL
+         does not appear in that bootstrap text.
+    """
     mut = """
     mutation CreatePod($input: PodFindAndDeployOnDemandInput!) {
       podFindAndDeployOnDemand(input: $input) {
@@ -178,10 +234,52 @@ def _spawn_runpod_worker(
       }
     }
     """
+    # Re-read BUNDLE_URL from env at spawn time (constructor cfg as fallback)
+    env_bundle_url = os.environ.get("BUNDLE_URL")
+    env_bundle_url_clean = env_bundle_url.strip() if env_bundle_url is not None else ""
+    cfg_bundle_url = str(cfg.worker_bundle_url or "").strip()
+    effective_bundle_url = env_bundle_url_clean or cfg_bundle_url
+    url_log = (
+        f"[autoscaler] spawn BUNDLE_URL run_id={run_id} "
+        f"env_BUNDLE_URL={env_bundle_url!r} "
+        f"cfg_worker_bundle_url={cfg_bundle_url!r} "
+        f"effective={effective_bundle_url!r}"
+    )
+    print(url_log, flush=True)
+    logger.info(url_log)
+
+    # Always re-read runpod/bootstrap.sh from disk (never serve memoized bytes)
+    bs_path, bootstrap_text, bootstrap_b64 = _read_bootstrap_fresh(bootstrap_path)
+    bootstrap_default_url = _extract_bootstrap_bundle_url(bootstrap_text)
+    bs_log = (
+        f"[autoscaler] spawn bootstrap read fresh path={bs_path} run_id={run_id} "
+        f"bytes={len(bootstrap_text.encode('utf-8'))} "
+        f"bootstrap_default_url={bootstrap_default_url!r}"
+    )
+    print(bs_log, flush=True)
+    logger.info(bs_log)
+
+    if effective_bundle_url and effective_bundle_url not in bootstrap_text:
+        crit_msg = (
+            f"CRITICAL BUNDLE_URL MISMATCH on spawn run_id={run_id}: "
+            f"engine_url={effective_bundle_url!r} does not appear in bootstrap text "
+            f"(bootstrap_default={bootstrap_default_url!r}, path={bs_path})"
+        )
+        print(f"[autoscaler] {crit_msg}", flush=True)
+        logger.critical(crit_msg)
+    if cfg_bundle_url and cfg_bundle_url != effective_bundle_url and cfg_bundle_url not in bootstrap_text:
+        crit_cfg_msg = (
+            f"CRITICAL BUNDLE_URL MISMATCH on spawn run_id={run_id}: "
+            f"cfg.worker_bundle_url={cfg_bundle_url!r} does not appear in bootstrap text "
+            f"(bootstrap_default={bootstrap_default_url!r}, path={bs_path})"
+        )
+        print(f"[autoscaler] {crit_cfg_msg}", flush=True)
+        logger.critical(crit_cfg_msg)
+
     env_vars = [
         {"key": "SUPABASE_URL", "value": cfg.supabase_url},
         {"key": "SUPABASE_SERVICE_ROLE_KEY", "value": cfg.supabase_service_key},
-        {"key": "BUNDLE_URL", "value": cfg.worker_bundle_url},
+        {"key": "BUNDLE_URL", "value": effective_bundle_url},
         {"key": "RUNPOD_RUN_ID", "value": run_id},
         {"key": "BOOTSTRAP_B64", "value": bootstrap_b64},
         # J directive 2026-12-03: pod self-terminates on exit so billing stops
@@ -281,7 +379,8 @@ class RunPodAutoscaler:
         self._task: Optional[asyncio.Task[None]] = None
         self._stop_event = asyncio.Event()
         self._nudge_event = asyncio.Event()
-        self._bootstrap_b64: Optional[str] = None
+        # Cache only the resolved bootstrap file PATH, never its content (Bug #9 / v97)
+        self._bootstrap_path: Optional[Path] = None
         self._events: List[str] = []
         # Cheap in-memory SUPPLY_CONSTRAINT backoff cache: gpuTypeId -> last_failure_ts
         self._gpu_supply_failures: Dict[str, float] = {}
@@ -472,11 +571,10 @@ class RunPodAutoscaler:
         if len(self._events) > 40:
             self._events = self._events[-40:]
 
-    def _get_bootstrap_b64(self) -> str:
-        if self._bootstrap_b64 is None:
-            path = _find_bootstrap_path()
-            self._bootstrap_b64 = base64.b64encode(path.read_bytes()).decode("ascii")
-        return self._bootstrap_b64
+    def _get_bootstrap_path(self) -> Path:
+        if self._bootstrap_path is None or not self._bootstrap_path.is_file():
+            self._bootstrap_path = _find_bootstrap_path()
+        return self._bootstrap_path
 
     def adopt_orphans_sync(self) -> int:
         """Query live RunPod pods on startup and adopt any existing `a2-worker-as-*` pods."""
@@ -563,9 +661,9 @@ class RunPodAutoscaler:
             }
         gpu = gpu_id or GPU_4090  # FASHN + perception fit 24GB; fastest boot profile
         run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_pw"
-        b64 = self._get_bootstrap_b64()
+        bootstrap_path = self._get_bootstrap_path()
         try:
-            spawned = _spawn_runpod_worker(self.cfg, gpu, run_id, b64)
+            spawned = _spawn_runpod_worker(self.cfg, gpu, run_id, bootstrap_path)
         except Exception as exc:
             self._last_error = f"prewarm spawn: {exc}"
             self._log(f"ERROR prewarm spawn failed: {exc}")
@@ -658,7 +756,7 @@ class RunPodAutoscaler:
 
                 if need_spawn and (ts - self._last_spawn_ts) >= 20:
                     run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-                    b64 = self._get_bootstrap_b64()
+                    bootstrap_path = self._get_bootstrap_path()
                     # Pose jobs (`avatar_pose`, `garment_pose_render`) follow the 3-tier
                     # mosaic-free ladder: L40 (48GB, $0.82/hr, int8+skip-modules) ->
                     # A100-80GB PCIe ($1.19/hr, full bf16 H3 oracle) -> wait (`waiting_l40`).
@@ -696,7 +794,7 @@ class RunPodAutoscaler:
 
                         tiers_tried.append(gpu)
                         try:
-                            pod_resp = _spawn_runpod_worker(self.cfg, gpu, run_id, b64)
+                            pod_resp = _spawn_runpod_worker(self.cfg, gpu, run_id, bootstrap_path)
                         except Exception as exc:
                             last_exc = exc
                             is_supply = _is_supply_constraint_error(exc)

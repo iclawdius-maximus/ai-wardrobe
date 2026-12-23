@@ -87,8 +87,19 @@ if ! ldconfig -p 2>/dev/null | grep -q libGL.so.1; then
   apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libgl1 libglib2.0-0 || true
 fi
 
-BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v96.zip}"
+if [ -n "${BUNDLE_URL:-}" ]; then
+  BUNDLE_URL_SOURCE="env"
+else
+  BUNDLE_URL_SOURCE="default"
+fi
+BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v97.zip}"
 export BUNDLE_URL
+if [[ "$BUNDLE_URL" =~ a2_worker_bundle_(v[0-9a-z]+)\.zip ]]; then
+  BUNDLE_VERSION="${BASH_REMATCH[1]}"
+else
+  BUNDLE_VERSION="unknown"
+fi
+echo "[bootstrap] bundle url resolved: source=${BUNDLE_URL_SOURCE} version=${BUNDLE_VERSION} url=${BUNDLE_URL}"
 
 export PIP_CACHE_DIR="/workspace/a2-cache/pip"
 mkdir -p "$PIP_CACHE_DIR"
