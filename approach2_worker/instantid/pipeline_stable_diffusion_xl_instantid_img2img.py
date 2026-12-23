@@ -25,7 +25,10 @@ import torch.nn as nn
 from diffusers import StableDiffusionXLControlNetImg2ImgPipeline
 from diffusers.image_processor import PipelineImageInput
 from diffusers.models import ControlNetModel
-from diffusers.models.controlnets import MultiControlNetModel
+try:
+    from diffusers.models.controlnets import MultiControlNetModel
+except ImportError:
+    from diffusers.pipelines.controlnet.multicontrolnet import MultiControlNetModel
 from diffusers.pipelines.stable_diffusion_xl import StableDiffusionXLPipelineOutput
 from diffusers.utils import (
     deprecate,
@@ -438,6 +441,11 @@ def draw_kps(image_pil, kps, color_list=[(255, 0, 0), (0, 255, 0), (0, 0, 255), 
     return out_img_pil
 
 
+def _is_multi_controlnet(controlnet: Any) -> bool:
+    """Return True iff `controlnet` is a multi-ControlNet container (diffusers-version safe)."""
+    return isinstance(controlnet, MultiControlNetModel) or hasattr(controlnet, "nets")
+
+
 class StableDiffusionXLInstantIDImg2ImgPipeline(StableDiffusionXLControlNetImg2ImgPipeline):
     def cuda(self, dtype=torch.float16, use_xformers=False):
         self.to("cuda", dtype)
@@ -562,6 +570,7 @@ class StableDiffusionXLInstantIDImg2ImgPipeline(StableDiffusionXLControlNetImg2I
         pooled_prompt_embeds: Optional[torch.FloatTensor] = None,
         negative_pooled_prompt_embeds: Optional[torch.FloatTensor] = None,
         image_embeds: Optional[torch.FloatTensor] = None,
+        ip_adapter_scale: Optional[float] = None,
         output_type: Optional[str] = "pil",
         return_dict: bool = True,
         cross_attention_kwargs: Optional[Dict[str, Any]] = None,
@@ -732,6 +741,22 @@ class StableDiffusionXLInstantIDImg2ImgPipeline(StableDiffusionXLControlNetImg2I
             )
 
         controlnet = self.controlnet._orig_mod if is_compiled_module(self.controlnet) else self.controlnet
+        if controlnet is None:
+            raise ValueError("`controlnet` is None; InstantID requires a ControlNetModel or MultiControlNetModel.")
+
+        is_multi_cn = _is_multi_controlnet(controlnet)
+
+        # 0. Apply per-call ip_adapter_scale (reconciled with official infer_img2img.py)
+        if ip_adapter_scale is not None:
+            self.set_ip_adapter_scale(float(ip_adapter_scale))
+
+        # Coerce int scales (e.g. 0 for no_identity ablation) to float before diffusers' check_inputs
+        if isinstance(controlnet_conditioning_scale, int):
+            controlnet_conditioning_scale = float(controlnet_conditioning_scale)
+        elif isinstance(controlnet_conditioning_scale, list):
+            controlnet_conditioning_scale = [
+                float(s) if isinstance(s, int) else s for s in controlnet_conditioning_scale
+            ]
 
         # align format for control guidance
         if not isinstance(control_guidance_start, list) and isinstance(control_guidance_end, list):
@@ -739,7 +764,7 @@ class StableDiffusionXLInstantIDImg2ImgPipeline(StableDiffusionXLControlNetImg2I
         elif not isinstance(control_guidance_end, list) and isinstance(control_guidance_start, list):
             control_guidance_end = len(control_guidance_start) * [control_guidance_end]
         elif not isinstance(control_guidance_start, list) and not isinstance(control_guidance_end, list):
-            mult = len(controlnet.nets) if isinstance(controlnet, MultiControlNetModel) else 1
+            mult = len(controlnet.nets) if is_multi_cn else 1
             control_guidance_start, control_guidance_end = (
                 mult * [control_guidance_start],
                 mult * [control_guidance_end],
@@ -781,13 +806,13 @@ class StableDiffusionXLInstantIDImg2ImgPipeline(StableDiffusionXLControlNetImg2I
 
         device = self._execution_device
 
-        if isinstance(controlnet, MultiControlNetModel) and isinstance(controlnet_conditioning_scale, float):
-            controlnet_conditioning_scale = [controlnet_conditioning_scale] * len(controlnet.nets)
+        if is_multi_cn and isinstance(controlnet_conditioning_scale, (int, float)):
+            controlnet_conditioning_scale = [float(controlnet_conditioning_scale)] * len(controlnet.nets)
 
         global_pool_conditions = (
-            controlnet.config.global_pool_conditions
-            if isinstance(controlnet, ControlNetModel)
-            else controlnet.nets[0].config.global_pool_conditions
+            controlnet.nets[0].config.global_pool_conditions
+            if is_multi_cn
+            else controlnet.config.global_pool_conditions
         )
         guess_mode = guess_mode or global_pool_conditions
 
@@ -827,20 +852,7 @@ class StableDiffusionXLInstantIDImg2ImgPipeline(StableDiffusionXLControlNetImg2I
         # 4. Prepare image and controlnet_conditioning_image
         image = self.image_processor.preprocess(image, height=height, width=width).to(dtype=torch.float32)
 
-        if isinstance(controlnet, ControlNetModel):
-            control_image = self.prepare_control_image(
-                image=control_image,
-                width=width,
-                height=height,
-                batch_size=batch_size * num_images_per_prompt,
-                num_images_per_prompt=num_images_per_prompt,
-                device=device,
-                dtype=controlnet.dtype,
-                do_classifier_free_guidance=self.do_classifier_free_guidance,
-                guess_mode=guess_mode,
-            )
-            height, width = control_image.shape[-2:]
-        elif isinstance(controlnet, MultiControlNetModel):
+        if is_multi_cn:
             control_images = []
 
             for control_image_ in control_image:
@@ -861,7 +873,18 @@ class StableDiffusionXLInstantIDImg2ImgPipeline(StableDiffusionXLControlNetImg2I
             control_image = control_images
             height, width = control_image[0].shape[-2:]
         else:
-            assert False
+            control_image = self.prepare_control_image(
+                image=control_image,
+                width=width,
+                height=height,
+                batch_size=batch_size * num_images_per_prompt,
+                num_images_per_prompt=num_images_per_prompt,
+                device=device,
+                dtype=controlnet.dtype,
+                do_classifier_free_guidance=self.do_classifier_free_guidance,
+                guess_mode=guess_mode,
+            )
+            height, width = control_image.shape[-2:]
 
         # 5. Prepare timesteps
         self.scheduler.set_timesteps(num_inference_steps, device=device)
@@ -899,7 +922,7 @@ class StableDiffusionXLInstantIDImg2ImgPipeline(StableDiffusionXLControlNetImg2I
                 1.0 - float(i / len(timesteps) < s or (i + 1) / len(timesteps) > e)
                 for s, e in zip(control_guidance_start, control_guidance_end)
             ]
-            controlnet_keep.append(keeps[0] if isinstance(controlnet, ControlNetModel) else keeps)
+            controlnet_keep.append(keeps if is_multi_cn else keeps[0])
 
         # 7.2 Prepare added time ids & embeddings
         if isinstance(control_image, list):

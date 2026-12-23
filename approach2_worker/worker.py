@@ -681,8 +681,13 @@ class Approach2Worker:
             enhance = payload.get("enhance_photo")
             enhance_enabled = True if enhance is None else bool(enhance)
             polish_meta: Dict[str, Any] = {"l1": None, "l2": None}
-            rgb_l1, l1_meta = polish_photo_l1(rgb)
-            polish_meta["l1"] = l1_meta
+            # v94 (J directive 2026-12-23): L1 deterministic polish REMOVED from
+            # the test path entirely. OpenClaw-driven iterative development of
+            # the generative beautify (L2) goes through the RAW upload only —
+            # no white-balance/auto-level pre-pass, no L1 fallback on any
+            # failure: L2 errors now FAIL LOUD (job fails with the error).
+            rgb_l1 = rgb
+            polish_meta["l1"] = {"applied": False, "removed_test_path": True}
             work_rgb = rgb_l1
             # v88 (J 2026-12-23): test-batch gate bypass. When skip_l2_gates
             # is set in the payload, the L2 generative output ships AS-IS —
@@ -732,17 +737,13 @@ class Approach2Worker:
                 polish_backend = self.track1_flux2
                 log("polish backend: FLUX.2-klein (payload-selected)")
             elif _backend_req == "instantid":
-                try:
-                    from .instantid_engine import InstantIDEngine
+                from .instantid_engine import InstantIDEngine
 
-                    polish_backend = getattr(self, "instantid", None)
-                    if polish_backend is None:
-                        polish_backend = InstantIDEngine(vram_manager=self.vram)
-                        self.instantid = polish_backend
-                    log("polish backend: SDXL+InstantID identity-conditioned (payload-selected)")
-                except Exception as e_ii:
-                    log(f"WARN instantid backend init failed: {e_ii}")
-                    polish_backend = None
+                polish_backend = getattr(self, "instantid", None)
+                if polish_backend is None:
+                    polish_backend = InstantIDEngine(vram_manager=self.vram)
+                    self.instantid = polish_backend
+                log("polish backend: SDXL+InstantID identity-conditioned (payload-selected)")
             polish_exp = payload.get("polish_experiment")
             extra_refs = []
             ref_roles = ""
@@ -782,7 +783,31 @@ class Approach2Worker:
                     t_pol = time.monotonic()
                     _backend = polish_backend or self.track1_qwen
                     _po = str(prompt_override) if prompt_override else None
-                    l2_rgb = _backend.polish_subject_light(rgb_l1, extra_refs=extra_refs or None, ref_roles=ref_roles, prompt_override=_po)
+                    _is_instantid = "InstantID" in type(_backend).__name__
+                    if _is_instantid:
+                        _ii_kwargs: Dict[str, Any] = {}
+                        if payload.get("polish_strength") is not None:
+                            _ii_kwargs["polish_strength"] = float(payload["polish_strength"])
+                        if payload.get("polish_ip_scale") is not None:
+                            _ii_kwargs["polish_ip_scale"] = float(payload["polish_ip_scale"])
+                        if payload.get("polish_cn_scale") is not None:
+                            _ii_kwargs["polish_cn_scale"] = float(payload["polish_cn_scale"])
+                        if payload.get("polish_steps") is not None:
+                            _ii_kwargs["polish_steps"] = int(payload["polish_steps"])
+                        if payload.get("polish_guidance") is not None:
+                            _ii_kwargs["polish_guidance"] = float(payload["polish_guidance"])
+                        if payload.get("polish_ablation") is not None:
+                            _ii_kwargs["polish_ablation"] = str(payload["polish_ablation"])
+                        l2_rgb = _backend.polish_subject_light(
+                            rgb_l1,
+                            extra_refs=extra_refs or None,
+                            ref_roles=ref_roles,
+                            prompt_override=_po,
+                            **_ii_kwargs,
+                        )
+                    else:
+                        l2_rgb = _backend.polish_subject_light(rgb_l1, extra_refs=extra_refs or None, ref_roles=ref_roles, prompt_override=_po)
+                    _ii_run_meta = dict(getattr(_backend, "last_run_meta", {}) or {}) if _is_instantid else None
                     if l2_rgb is not None:
                         if skip_l2_gates:
                             # v88: gates disabled for this test batch — ship the
@@ -802,7 +827,11 @@ class Approach2Worker:
                                 "seconds": round(time.monotonic() - t_pol, 2),
                                 "face_preserve": False,
                             }
-                            log("polish L2 shipped GATES-SKIPPED (arcface={})".format(l2_meta["arcface_cosine"]))
+                            if _ii_run_meta:
+                                l2_meta["ablation"] = _ii_run_meta.get("ablation")
+                                l2_meta["instantid"] = _ii_run_meta
+                            log("polish L2 shipped GATES-SKIPPED (arcface={}, ablation={})".format(
+                                l2_meta["arcface_cosine"], l2_meta.get("ablation")))
                         else:
                             arcface = self.perception._get_models().get("arcface")
                             fg_ref = self.perception.cutout_foreground(rgb_l1) > 0.5
@@ -844,8 +873,11 @@ class Approach2Worker:
                                     "seconds": round(time.monotonic() - t_pol, 2),
                                     **cand_meta,
                                 }
-                                log("polish L2 accepted (arcface={:.3f}, iou={}, area={})".format(
-                                    float(cand_cos), bd.get("iou"), bd.get("area_ratio")))
+                                if _ii_run_meta:
+                                    l2_meta["ablation"] = _ii_run_meta.get("ablation")
+                                    l2_meta["instantid"] = _ii_run_meta
+                                log("polish L2 accepted (arcface={:.3f}, iou={}, area={}, ablation={})".format(
+                                    float(cand_cos), bd.get("iou"), bd.get("area_ratio"), l2_meta.get("ablation")))
                             else:
                                 reason = "body_drift" if not bd_ok else ("identity_gate" if not cos_ok else "skin_qa")
                                 l2_meta = {
@@ -855,16 +887,21 @@ class Approach2Worker:
                                     "arcface_cosine": round(float(cos), 4) if cos is not None else None,
                                     "skin_qa": skin_qa,
                                 }
-                                log("polish L2 rejected ({})".format(reason))
+                                if _ii_run_meta:
+                                    l2_meta["ablation"] = _ii_run_meta.get("ablation")
+                                    l2_meta["instantid"] = _ii_run_meta
+                                log("polish L2 rejected ({}, ablation={})".format(reason, l2_meta.get("ablation")))
                 except Exception as pol_exc:
-                    # v93: never swallow empty error strings — include type name
-                    # (bare exceptions with str()=='' were un-diagnosable in logs).
+                    # v94 (J directive): NO FALLBACK in the test path. L2
+                    # failure = the job fails loudly with the real error —
+                    # never ship L1/original as silent cover.
+                    import traceback as _tb
                     _etype = type(pol_exc).__name__
                     _emsg = str(pol_exc) or "(empty message)"
-                    log("WARN polish L2 failed (shipping L1/original): {}: {}".format(_etype, _emsg))
-                    import traceback as _tb
-                    log("polish L2 traceback tail: " + " | ".join(_tb.format_exception(pol_exc)[-4:])[:400])
-                    l2_meta = {"applied": False, "reason": "error", "error": "{}: {}".format(_etype, _emsg)[:120]}
+                    _tail = "\n".join(_tb.format_exception(pol_exc)[-12:])[:1800]
+                    log("POLISH L2 FAILED (fail-loud v94): {}: {}".format(_etype, _emsg))
+                    log("polish L2 traceback tail:\n" + _tail)
+                    raise RuntimeError("polish L2 failed: {}: {}".format(_etype, _emsg)) from pol_exc
                 polish_meta["l2"] = l2_meta
             rgb = work_rgb
             if mode == "mode3b":

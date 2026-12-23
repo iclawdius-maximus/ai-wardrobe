@@ -95,3 +95,26 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
 - Meta-lesson (#3 repeat): EVERY init failure so far was the LAST untested step in a
   load chain. Test each init step in isolation (imports → weights → adapters →
   auxiliary models) before bundling.
+
+# 2026-12-23 — bug #13 (assert False in vendored pipeline — diffusers-version branch mismatch)
+- v94 run: SDXL+InstantID pipeline loaded cleanly (ControlNetModel via subfolder,
+  ip-adapter.bin, SDXL base, InsightFace CPUExecutionProvider), then died inside
+  `approach2_worker/instantid/pipeline_stable_diffusion_xl_instantid_img2img.py` (~line 864)
+  hitting the bare `else: assert False` fallback branch in control-image preparation on
+  diffusers 0.43.x because `controlnet` did not match the vendored file's rigid
+  `isinstance(controlnet, ControlNetModel)` / `isinstance(controlnet, MultiControlNetModel)`
+  checks. (Also exposed two additional silent issues upon reconciliation with official
+  `infer_img2img.py`: vendored img2img `__call__` ignored `ip_adapter_scale`, and
+  `instantid_engine.py` referenced undefined `_np` on postprocess + overwrote full-body
+  landmarks with face-crop landmarks.)
+- v95 fix:
+  1. Replaced rigid `isinstance` + `else: assert False` in both vendored InstantID pipelines
+     (`pipeline_stable_diffusion_xl_instantid_img2img.py` and `pipeline_stable_diffusion_xl_instantid.py`)
+     with a version-safe `_is_multi_controlnet(controlnet)` check (`isinstance(controlnet, MultiControlNetModel)
+     or hasattr(controlnet, "nets")`), defaulting non-multi non-None controlnets to the single-ControlNet
+     branch (and raising a descriptive `ValueError` only if `controlnet is None`).
+  2. Reconciled `StableDiffusionXLInstantIDImg2ImgPipeline.__call__` with official `infer_img2img.py`:
+     added explicit `ip_adapter_scale` kwarg support and `int -> float` coercion on
+     `controlnet_conditioning_scale` (so `0` in `no_identity` ablation never trips diffusers' float type check).
+  3. Fixed `instantid_engine.py` (`np.array`, full-body landmarks preserved, `pipe.cuda()` before
+     `load_ip_adapter_instantid`, aspect-preserving canvas, fail-loud on face detection).

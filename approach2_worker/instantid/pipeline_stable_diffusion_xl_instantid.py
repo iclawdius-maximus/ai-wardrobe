@@ -36,7 +36,10 @@ from diffusers.utils.torch_utils import is_compiled_module, is_torch_version
 from diffusers.pipelines.stable_diffusion_xl import StableDiffusionXLPipelineOutput
 
 from diffusers import StableDiffusionXLControlNetPipeline
-from diffusers.models.controlnets import MultiControlNetModel
+try:
+    from diffusers.models.controlnets import MultiControlNetModel
+except ImportError:
+    from diffusers.pipelines.controlnet.multicontrolnet import MultiControlNetModel
 V81_MARKER_INSTANTID_V84 = "instantid-pipeline-loaded-from-bundle-v84"
 from diffusers.utils.import_utils import is_xformers_available
 
@@ -528,20 +531,8 @@ class StableDiffusionXLInstantIDPipeline(StableDiffusionXLControlNetPipeline):
                                                          self.do_classifier_free_guidance)
         
         # 4. Prepare image
-        if isinstance(controlnet, ControlNetModel):
-            image = self.prepare_image(
-                image=image,
-                width=width,
-                height=height,
-                batch_size=batch_size * num_images_per_prompt,
-                num_images_per_prompt=num_images_per_prompt,
-                device=device,
-                dtype=controlnet.dtype,
-                do_classifier_free_guidance=self.do_classifier_free_guidance,
-                guess_mode=guess_mode,
-            )
-            height, width = image.shape[-2:]
-        elif isinstance(controlnet, MultiControlNetModel):
+        is_multi_cn = isinstance(controlnet, MultiControlNetModel) or hasattr(controlnet, "nets")
+        if is_multi_cn:
             images = []
 
             for image_ in image:
@@ -562,7 +553,20 @@ class StableDiffusionXLInstantIDPipeline(StableDiffusionXLControlNetPipeline):
             image = images
             height, width = image[0].shape[-2:]
         else:
-            assert False
+            if controlnet is None:
+                raise ValueError("`controlnet` is None; InstantID requires a ControlNetModel or MultiControlNetModel.")
+            image = self.prepare_image(
+                image=image,
+                width=width,
+                height=height,
+                batch_size=batch_size * num_images_per_prompt,
+                num_images_per_prompt=num_images_per_prompt,
+                device=device,
+                dtype=controlnet.dtype,
+                do_classifier_free_guidance=self.do_classifier_free_guidance,
+                guess_mode=guess_mode,
+            )
+            height, width = image.shape[-2:]
 
         # 5. Prepare timesteps
         self.scheduler.set_timesteps(num_inference_steps, device=device)

@@ -1,0 +1,491 @@
+[bootstrap] start 2026-12-23T18:00:08Z run_id=20261223_180003
+NVIDIA GeForce RTX 4090, 23028 MiB, 595.112.13
+Filesystem                Size  Used Avail Use% Mounted on
+overlay                    40G   16M   40G   1% /
+mfs#euro.runpod.net:9421  2.3P  1.7P  654T  72% /workspace
+Python 3.11.10
+[bootstrap] installing python deps
+[bootstrap] pip (torch) starting attempt #1
+Looking in indexes: https://download.pytorch.org/whl/cu124
+Collecting torch==2.6.0
+  Using cached https://download-r2.pytorch.org/whl/cu124/torch-2.6.0%2Bcu124-cp311-cp311-linux_x86_64.whl.metadata (28 kB)
+Collecting torchvision==0.21.0
+  Using cached https://download-r2.pytorch.org/whl/cu124/torchvision-0.21.0%2Bcu124-cp311-cp311-linux_x86_64.whl.metadata (6.1 kB)
+Requirement already satisfied: filelock in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (3.13.1)
+Collecting typing-extensions>=4.10.0 (from torch==2.6.0)
+  Using cached typing_extensions-4.16.0-py3-none-any.whl.metadata (3.3 kB)
+Requirement already satisfied: networkx in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (3.2.1)
+Requirement already satisfied: jinja2 in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (3.1.3)
+Requirement already satisfied: fsspec in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (2024.2.0)
+Collecting nvidia-cuda-nvrtc-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cuda-nvrtc-cu12/nvidia_cuda_nvrtc_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl.metadata (1.5 kB)
+Collecting nvidia-cuda-runtime-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cuda-runtime-cu12/nvidia_cuda_runtime_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl.metadata (1.5 kB)
+Collecting nvidia-cuda-cupti-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cuda-cupti-cu12/nvidia_cuda_cupti_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl.metadata (1.6 kB)
+Requirement already satisfied: nvidia-cudnn-cu12==9.1.0.70 in /usr/local/lib/python3.11/dist-packages (from torch==2.6.0) (9.1.0.70)
+Collecting nvidia-cublas-cu12==12.4.5.8 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cublas-cu12/nvidia_cublas_cu12-12.4.5.8-py3-none-manylinux2014_x86_64.whl.metadata (1.5 kB)
+Collecting nvidia-cufft-cu12==11.2.1.3 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cufft-cu12/nvidia_cufft_cu12-11.2.1.3-py3-none-manylinux2014_x86_64.whl.metadata (1.5 kB)
+Collecting nvidia-curand-cu12==10.3.5.147 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-curand-cu12/nvidia_curand_cu12-10.3.5.147-py3-none-manylinux2014_x86_64.whl.metadata (1.5 kB)
+Collecting nvidia-cusolver-cu12==11.6.1.9 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cusolver-cu12/nvidia_cusolver_cu12-11.6.1.9-py3-none-manylinux2014_x86_64.whl.metadata (1.6 kB)
+Collecting nvidia-cusparse-cu12==12.3.1.170 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cusparse-cu12/nvidia_cusparse_cu12-12.3.1.170-py3-none-manylinux2014_x86_64.whl.metadata (1.6 kB)
+Collecting nvidia-cusparselt-cu12==0.6.2 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-cusparselt-cu12/nvidia_cusparselt_cu12-0.6.2-py3-none-manylinux2014_x86_64.whl.metadata (6.8 kB)
+Collecting nvidia-nccl-cu12==2.21.5 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-nccl-cu12/nvidia_nccl_cu12-2.21.5-py3-none-manylinux2014_x86_64.whl.metadata (1.8 kB)
+Collecting nvidia-nvtx-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-nvtx-cu12/nvidia_nvtx_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl.metadata (1.7 kB)
+Collecting nvidia-nvjitlink-cu12==12.4.127 (from torch==2.6.0)
+  Downloading https://pypi.nvidia.com/nvidia-nvjitlink-cu12/nvidia_nvjitlink_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl.metadata (1.5 kB)
+Collecting triton==3.2.0 (from torch==2.6.0)
+  Using cached https://download-r2.pytorch.org/whl/triton-3.2.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (1.4 kB)
+Collecting sympy==1.13.1 (from torch==2.6.0)
+  Using cached sympy-1.13.1-py3-none-any.whl.metadata (12 kB)
+Requirement already satisfied: numpy in /usr/local/lib/python3.11/dist-packages (from torchvision==0.21.0) (1.26.3)
+Requirement already satisfied: pillow!=8.3.*,>=5.3.0 in /usr/local/lib/python3.11/dist-packages (from torchvision==0.21.0) (10.2.0)
+Requirement already satisfied: mpmath<1.4,>=1.1.0 in /usr/local/lib/python3.11/dist-packages (from sympy==1.13.1->torch==2.6.0) (1.3.0)
+Requirement already satisfied: MarkupSafe>=2.0 in /usr/local/lib/python3.11/dist-packages (from jinja2->torch==2.6.0) (2.1.5)
+Using cached https://download-r2.pytorch.org/whl/cu124/torch-2.6.0%2Bcu124-cp311-cp311-linux_x86_64.whl (768.5 MB)
+Using cached https://download-r2.pytorch.org/whl/cu124/torchvision-0.21.0%2Bcu124-cp311-cp311-linux_x86_64.whl (7.3 MB)
+Downloading https://pypi.nvidia.com/nvidia-cublas-cu12/nvidia_cublas_cu12-12.4.5.8-py3-none-manylinux2014_x86_64.whl (363.4 MB)
+Downloading https://pypi.nvidia.com/nvidia-cuda-cupti-cu12/nvidia_cuda_cupti_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (13.8 MB)
+Downloading https://pypi.nvidia.com/nvidia-cuda-nvrtc-cu12/nvidia_cuda_nvrtc_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (24.6 MB)
+Downloading https://pypi.nvidia.com/nvidia-cuda-runtime-cu12/nvidia_cuda_runtime_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (883 kB)
+Downloading https://pypi.nvidia.com/nvidia-cufft-cu12/nvidia_cufft_cu12-11.2.1.3-py3-none-manylinux2014_x86_64.whl (211.5 MB)
+Downloading https://pypi.nvidia.com/nvidia-curand-cu12/nvidia_curand_cu12-10.3.5.147-py3-none-manylinux2014_x86_64.whl (56.3 MB)
+Downloading https://pypi.nvidia.com/nvidia-cusolver-cu12/nvidia_cusolver_cu12-11.6.1.9-py3-none-manylinux2014_x86_64.whl (127.9 MB)
+Downloading https://pypi.nvidia.com/nvidia-cusparse-cu12/nvidia_cusparse_cu12-12.3.1.170-py3-none-manylinux2014_x86_64.whl (207.5 MB)
+Downloading https://pypi.nvidia.com/nvidia-cusparselt-cu12/nvidia_cusparselt_cu12-0.6.2-py3-none-manylinux2014_x86_64.whl (150.1 MB)
+Downloading https://pypi.nvidia.com/nvidia-nccl-cu12/nvidia_nccl_cu12-2.21.5-py3-none-manylinux2014_x86_64.whl (188.7 MB)
+Downloading https://pypi.nvidia.com/nvidia-nvjitlink-cu12/nvidia_nvjitlink_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (21.1 MB)
+Downloading https://pypi.nvidia.com/nvidia-nvtx-cu12/nvidia_nvtx_cu12-12.4.127-py3-none-manylinux2014_x86_64.whl (99 kB)
+Using cached sympy-1.13.1-py3-none-any.whl (6.2 MB)
+Using cached https://download-r2.pytorch.org/whl/triton-3.2.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (166.7 MB)
+Using cached typing_extensions-4.16.0-py3-none-any.whl (45 kB)
+Installing collected packages: triton, nvidia-cusparselt-cu12, typing-extensions, sympy, nvidia-nvtx-cu12, nvidia-nvjitlink-cu12, nvidia-nccl-cu12, nvidia-curand-cu12, nvidia-cufft-cu12, nvidia-cuda-runtime-cu12, nvidia-cuda-nvrtc-cu12, nvidia-cuda-cupti-cu12, nvidia-cublas-cu12, nvidia-cusparse-cu12, nvidia-cusolver-cu12, torch, torchvision
+  Attempting uninstall: triton
+    Found existing installation: triton 3.0.0
+    Uninstalling triton-3.0.0:
+      Successfully uninstalled triton-3.0.0
+  Attempting uninstall: typing-extensions
+    Found existing installation: typing_extensions 4.9.0
+    Uninstalling typing_extensions-4.9.0:
+      Successfully uninstalled typing_extensions-4.9.0
+  Attempting uninstall: sympy
+    Found existing installation: sympy 1.12
+    Uninstalling sympy-1.12:
+[bootstrap] pip (torch) still running... 20s (bytes=7147, idle=0s)
+      Successfully uninstalled sympy-1.12
+  Attempting uninstall: nvidia-nvtx-cu12
+    Found existing installation: nvidia-nvtx-cu12 12.4.99
+    Uninstalling nvidia-nvtx-cu12-12.4.99:
+      Successfully uninstalled nvidia-nvtx-cu12-12.4.99
+  Attempting uninstall: nvidia-nvjitlink-cu12
+    Found existing installation: nvidia-nvjitlink-cu12 12.4.99
+    Uninstalling nvidia-nvjitlink-cu12-12.4.99:
+      Successfully uninstalled nvidia-nvjitlink-cu12-12.4.99
+  Attempting uninstall: nvidia-nccl-cu12
+    Found existing installation: nvidia-nccl-cu12 2.20.5
+    Uninstalling nvidia-nccl-cu12-2.20.5:
+      Successfully uninstalled nvidia-nccl-cu12-2.20.5
+  Attempting uninstall: nvidia-curand-cu12
+    Found existing installation: nvidia-curand-cu12 10.3.5.119
+    Uninstalling nvidia-curand-cu12-10.3.5.119:
+      Successfully uninstalled nvidia-curand-cu12-10.3.5.119
+  Attempting uninstall: nvidia-cufft-cu12
+    Found existing installation: nvidia-cufft-cu12 11.2.0.44
+    Uninstalling nvidia-cufft-cu12-11.2.0.44:
+      Successfully uninstalled nvidia-cufft-cu12-11.2.0.44
+  Attempting uninstall: nvidia-cuda-runtime-cu12
+    Found existing installation: nvidia-cuda-runtime-cu12 12.4.99
+    Uninstalling nvidia-cuda-runtime-cu12-12.4.99:
+      Successfully uninstalled nvidia-cuda-runtime-cu12-12.4.99
+  Attempting uninstall: nvidia-cuda-nvrtc-cu12
+    Found existing installation: nvidia-cuda-nvrtc-cu12 12.4.99
+    Uninstalling nvidia-cuda-nvrtc-cu12-12.4.99:
+      Successfully uninstalled nvidia-cuda-nvrtc-cu12-12.4.99
+  Attempting uninstall: nvidia-cuda-cupti-cu12
+    Found existing installation: nvidia-cuda-cupti-cu12 12.4.99
+    Uninstalling nvidia-cuda-cupti-cu12-12.4.99:
+      Successfully uninstalled nvidia-cuda-cupti-cu12-12.4.99
+  Attempting uninstall: nvidia-cublas-cu12
+    Found existing installation: nvidia-cublas-cu12 12.4.2.65
+    Uninstalling nvidia-cublas-cu12-12.4.2.65:
+      Successfully uninstalled nvidia-cublas-cu12-12.4.2.65
+  Attempting uninstall: nvidia-cusparse-cu12
+    Found existing installation: nvidia-cusparse-cu12 12.3.0.142
+    Uninstalling nvidia-cusparse-cu12-12.3.0.142:
+      Successfully uninstalled nvidia-cusparse-cu12-12.3.0.142
+  Attempting uninstall: nvidia-cusolver-cu12
+    Found existing installation: nvidia-cusolver-cu12 11.6.0.99
+    Uninstalling nvidia-cusolver-cu12-11.6.0.99:
+      Successfully uninstalled nvidia-cusolver-cu12-11.6.0.99
+  Attempting uninstall: torch
+    Found existing installation: torch 2.4.1+cu124
+    Uninstalling torch-2.4.1+cu124:
+      Successfully uninstalled torch-2.4.1+cu124
+[bootstrap] pip (torch) still running... 40s (bytes=9718, idle=0s)
+  Attempting uninstall: torchvision
+    Found existing installation: torchvision 0.19.1+cu124
+    Uninstalling torchvision-0.19.1+cu124:
+      Successfully uninstalled torchvision-0.19.1+cu124
+Successfully installed nvidia-cublas-cu12-12.4.5.8 nvidia-cuda-cupti-cu12-12.4.127 nvidia-cuda-nvrtc-cu12-12.4.127 nvidia-cuda-runtime-cu12-12.4.127 nvidia-cufft-cu12-11.2.1.3 nvidia-curand-cu12-10.3.5.147 nvidia-cusolver-cu12-11.6.1.9 nvidia-cusparse-cu12-12.3.1.170 nvidia-cusparselt-cu12-0.6.2 nvidia-nccl-cu12-2.21.5 nvidia-nvjitlink-cu12-12.4.127 nvidia-nvtx-cu12-12.4.127 sympy-1.13.1 torch-2.6.0+cu124 torchvision-0.21.0+cu124 triton-3.2.0 typing-extensions-4.16.0
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3.1
+[notice] To update, run: python3 -m pip install --upgrade pip
+[bootstrap] pip (torch) still running... 60s (bytes=10868, idle=0s)
+[bootstrap] pip (torch) completed OK in 60s
+[bootstrap] pip (deps) starting attempt #1
+Collecting kornia<0.8,>=0.7.3
+  Using cached kornia-0.7.4-py2.py3-none-any.whl.metadata (18 kB)
+Collecting jinja2>=3.1.6
+  Using cached jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+Collecting bitsandbytes>=0.46.1
+  Using cached bitsandbytes-0.51.0-py3-none-manylinux_2_24_x86_64.whl.metadata (10 kB)
+Collecting diffusers>=0.43.0
+  Using cached diffusers-0.43.0-py3-none-any.whl.metadata (20 kB)
+Collecting transformers<6,>=5.0
+  Using cached transformers-5.27.1-py3-none-any.whl.metadata (27 kB)
+Collecting accelerate>=1.2.0
+  Using cached accelerate-1.16.0-py3-none-any.whl.metadata (19 kB)
+Collecting peft>=0.14.0
+  Using cached peft-0.22.0-py3-none-any.whl.metadata (15 kB)
+Collecting safetensors>=0.4.5
+  Using cached safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (4.2 kB)
+Collecting einops>=0.8.0
+  Using cached einops-0.8.2-py3-none-any.whl.metadata (13 kB)
+Collecting timm>=1.0.9
+  Using cached timm-1.0.32-py3-none-any.whl.metadata (44 kB)
+Collecting scipy>=1.11.0
+  Using cached scipy-1.17.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (62 kB)
+Requirement already satisfied: pillow>=10.0.0 in /usr/local/lib/python3.11/dist-packages (10.2.0)
+Requirement already satisfied: requests>=2.31.0 in /usr/local/lib/python3.11/dist-packages (2.32.3)
+Collecting huggingface-hub>=1.0
+  Using cached huggingface_hub-2.8.0-py3-none-any.whl.metadata (16 kB)
+Collecting sentencepiece
+  Using cached sentencepiece-0.2.3-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (34 kB)
+Collecting protobuf
+  Using cached protobuf-7.37.1-cp310-abi3-manylinux2014_x86_64.whl.metadata (587 bytes)
+Collecting onnxruntime-gpu>=1.19.0
+  Using cached onnxruntime_gpu-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl.metadata (6.2 kB)
+Collecting insightface>=0.7.3
+  Using cached insightface-2.2-py3-none-any.whl.metadata (14 kB)
+Collecting rtmlib>=0.0.12
+  Using cached rtmlib-0.0.16-py3-none-any.whl.metadata (31 kB)
+Collecting opencv-python-headless
+  Using cached opencv_python_headless-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl.metadata (20 kB)
+Collecting matplotlib>=3.5.0
+  Using cached matplotlib-3.11.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (80 kB)
+Collecting pytz
+  Using cached pytz-2026.6-py2.py3-none-any.whl.metadata (22 kB)
+Collecting kornia-rs>=0.1.0 (from kornia<0.8,>=0.7.3)
+  Using cached kornia_rs-0.2.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (19 kB)
+Requirement already satisfied: packaging in /usr/local/lib/python3.11/dist-packages (from kornia<0.8,>=0.7.3) (24.1)
+Requirement already satisfied: torch>=1.9.1 in /usr/local/lib/python3.11/dist-packages (from kornia<0.8,>=0.7.3) (2.6.0+cu124)
+Requirement already satisfied: MarkupSafe>=2.0 in /usr/local/lib/python3.11/dist-packages (from jinja2>=3.1.6) (2.1.5)
+Requirement already satisfied: numpy>=1.17 in /usr/local/lib/python3.11/dist-packages (from bitsandbytes>=0.46.1) (1.26.3)
+Requirement already satisfied: importlib_metadata in /usr/lib/python3/dist-packages (from diffusers>=0.43.0) (4.6.4)
+Requirement already satisfied: filelock in /usr/local/lib/python3.11/dist-packages (from diffusers>=0.43.0) (3.13.1)
+Collecting regex!=2019.12.17 (from diffusers>=0.43.0)
+  Using cached regex-2026.12.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (42 kB)
+Requirement already satisfied: pyyaml>=5.1 in /usr/local/lib/python3.11/dist-packages (from transformers<6,>=5.0) (6.0.2)
+Collecting tokenizers<0.24.0,>=0.23.1 (from transformers<6,>=5.0)
+  Using cached tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (9.8 kB)
+Collecting typer (from transformers<6,>=5.0)
+  Using cached typer-0.29.5-py3-none-any.whl.metadata (16 kB)
+Collecting tqdm>=4.60 (from transformers<6,>=5.0)
+  Using cached tqdm-4.70.2-py3-none-any.whl.metadata (57 kB)
+Collecting kernels<0.20,>=0.19.1 (from transformers<6,>=5.0)
+  Using cached kernels-0.19.3-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (3.2 kB)
+Requirement already satisfied: psutil in /usr/local/lib/python3.11/dist-packages (from accelerate>=1.2.0) (6.0.0)
+Requirement already satisfied: torchvision in /usr/local/lib/python3.11/dist-packages (from timm>=1.0.9) (0.21.0+cu124)
+Collecting numpy>=1.17 (from bitsandbytes>=0.46.1)
+  Using cached numpy-2.4.6-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (6.6 kB)
+Requirement already satisfied: charset-normalizer<4,>=2 in /usr/local/lib/python3.11/dist-packages (from requests>=2.31.0) (3.3.2)
+Requirement already satisfied: idna<4,>=2.5 in /usr/local/lib/python3.11/dist-packages (from requests>=2.31.0) (3.10)
+Requirement already satisfied: urllib3<3,>=1.21.1 in /usr/local/lib/python3.11/dist-packages (from requests>=2.31.0) (2.2.3)
+Requirement already satisfied: certifi>=2017.4.17 in /usr/local/lib/python3.11/dist-packages (from requests>=2.31.0) (2024.8.30)
+Collecting click<9.0.0,>=8.4.2 (from huggingface-hub>=1.0)
+  Using cached click-8.5.1-py3-none-any.whl.metadata (2.6 kB)
+Requirement already satisfied: fsspec>=2023.5.0 in /usr/local/lib/python3.11/dist-packages (from huggingface-hub>=1.0) (2024.2.0)
+Collecting hf-xet<2.0.0,>=1.8.0 (from huggingface-hub>=1.0)
+  Using cached hf_xet-1.8.2-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (4.9 kB)
+Collecting httpx2<3,>=2.0.0 (from huggingface-hub>=1.0)
+  Using cached httpx2-2.18.1-py3-none-any.whl.metadata (9.7 kB)
+Requirement already satisfied: typing-extensions>=4.1.0 in /usr/local/lib/python3.11/dist-packages (from huggingface-hub>=1.0) (4.16.0)
+Collecting flatbuffers (from onnxruntime-gpu>=1.19.0)
+  Using cached flatbuffers-26.12.11-py3-none-any.whl.metadata (937 bytes)
+Collecting onnx>=1.13 (from insightface>=0.7.3)
+  Using cached onnx-1.24.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (8.8 kB)
+Collecting onnxruntime (from insightface>=0.7.3)
+  Using cached onnxruntime-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl.metadata (5.8 kB)
+Collecting opencv-python (from insightface>=0.7.3)
+  Using cached opencv_python-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl.metadata (20 kB)
+Collecting scikit-image (from insightface>=0.7.3)
+  Using cached scikit_image-0.26.0-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl.metadata (15 kB)
+Collecting opencv-contrib-python (from rtmlib>=0.0.12)
+  Using cached opencv_contrib_python-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl.metadata (20 kB)
+Collecting contourpy>=1.0.1 (from matplotlib>=3.5.0)
+  Using cached contourpy-1.3.3-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (5.5 kB)
+Collecting cycler>=0.10 (from matplotlib>=3.5.0)
+  Using cached cycler-0.12.1-py3-none-any.whl.metadata (3.8 kB)
+Collecting fonttools>=4.28.2 (from matplotlib>=3.5.0)
+  Using cached fonttools-4.69.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (147 kB)
+Collecting kiwisolver>=1.3.1 (from matplotlib>=3.5.0)
+  Using cached kiwisolver-1.5.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (5.2 kB)
+Collecting pyparsing>=3 (from matplotlib>=3.5.0)
+  Using cached pyparsing-3.3.4-py3-none-any.whl.metadata (5.8 kB)
+Requirement already satisfied: python-dateutil>=2.7 in /usr/local/lib/python3.11/dist-packages (from matplotlib>=3.5.0) (2.9.0.post0)
+Collecting anyio>=4.10 (from httpx2<3,>=2.0.0->huggingface-hub>=1.0)
+  Using cached anyio-4.16.0-py3-none-any.whl.metadata (4.7 kB)
+Collecting httpcore2==2.18.1 (from httpx2<3,>=2.0.0->huggingface-hub>=1.0)
+  Using cached httpcore2-2.18.1-py3-none-any.whl.metadata (31 kB)
+Collecting idna<4,>=2.5 (from requests>=2.31.0)
+  Using cached idna-3.22-py3-none-any.whl.metadata (7.2 kB)
+Collecting truststore>=0.10 (from httpx2<3,>=2.0.0->huggingface-hub>=1.0)
+  Using cached truststore-0.10.5-py3-none-any.whl.metadata (4.5 kB)
+Collecting h11>=0.16 (from httpcore2==2.18.1->httpx2<3,>=2.0.0->huggingface-hub>=1.0)
+  Using cached h11-0.16.0-py3-none-any.whl.metadata (8.3 kB)
+Collecting tomlkit>=0.13.3 (from kernels<0.20,>=0.19.1->transformers<6,>=5.0)
+  Using cached tomlkit-0.15.3-py3-none-any.whl.metadata (3.4 kB)
+Collecting ml_dtypes>=0.5.4 (from onnx>=1.13->insightface>=0.7.3)
+  Using cached ml_dtypes-0.7.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (11 kB)
+Requirement already satisfied: six>=1.5 in /usr/lib/python3/dist-packages (from python-dateutil>=2.7->matplotlib>=3.5.0) (1.16.0)
+Requirement already satisfied: networkx in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (3.2.1)
+Requirement already satisfied: nvidia-cuda-nvrtc-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: nvidia-cuda-runtime-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: nvidia-cuda-cupti-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: nvidia-cudnn-cu12==9.1.0.70 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (9.1.0.70)
+Requirement already satisfied: nvidia-cublas-cu12==12.4.5.8 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.5.8)
+Requirement already satisfied: nvidia-cufft-cu12==11.2.1.3 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (11.2.1.3)
+Requirement already satisfied: nvidia-curand-cu12==10.3.5.147 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (10.3.5.147)
+Requirement already satisfied: nvidia-cusolver-cu12==11.6.1.9 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (11.6.1.9)
+Requirement already satisfied: nvidia-cusparse-cu12==12.3.1.170 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.3.1.170)
+Requirement already satisfied: nvidia-cusparselt-cu12==0.6.2 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (0.6.2)
+Requirement already satisfied: nvidia-nccl-cu12==2.21.5 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (2.21.5)
+Requirement already satisfied: nvidia-nvtx-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: nvidia-nvjitlink-cu12==12.4.127 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (12.4.127)
+Requirement already satisfied: triton==3.2.0 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (3.2.0)
+Requirement already satisfied: sympy==1.13.1 in /usr/local/lib/python3.11/dist-packages (from torch>=1.9.1->kornia<0.8,>=0.7.3) (1.13.1)
+Requirement already satisfied: mpmath<1.4,>=1.1.0 in /usr/local/lib/python3.11/dist-packages (from sympy==1.13.1->torch>=1.9.1->kornia<0.8,>=0.7.3) (1.3.0)
+Collecting imageio!=2.35.0,>=2.33 (from scikit-image->insightface>=0.7.3)
+  Using cached imageio-2.39.0-py3-none-any.whl.metadata (10.0 kB)
+Collecting tifffile>=2022.8.12 (from scikit-image->insightface>=0.7.3)
+  Using cached tifffile-2026.3.3-py3-none-any.whl.metadata (31 kB)
+Collecting lazy-loader>=0.4 (from scikit-image->insightface>=0.7.3)
+  Using cached lazy_loader-0.6-py3-none-any.whl.metadata (6.0 kB)
+Collecting pydantic>=2.5.3 (from typer->transformers<6,>=5.0)
+  Using cached pydantic-2.14.4-py3-none-any.whl.metadata (143 kB)
+Collecting shellingham>=1.3.0 (from typer->transformers<6,>=5.0)
+  Using cached shellingham-1.5.4-py2.py3-none-any.whl.metadata (3.5 kB)
+Collecting rich>=13.8.0 (from typer->transformers<6,>=5.0)
+  Using cached rich-15.0.0-py3-none-any.whl.metadata (18 kB)
+Collecting annotated-doc>=0.0.2 (from typer->transformers<6,>=5.0)
+  Using cached annotated_doc-0.0.7-py3-none-any.whl.metadata (6.4 kB)
+Collecting annotated-types>=0.6.0 (from pydantic>=2.5.3->typer->transformers<6,>=5.0)
+  Using cached annotated_types-0.8.0-py3-none-any.whl.metadata (15 kB)
+Collecting pydantic-core==2.50.5 (from pydantic>=2.5.3->typer->transformers<6,>=5.0)
+  Using cached pydantic_core-2.50.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (6.6 kB)
+Collecting typing-inspection>=0.4.4 (from pydantic>=2.5.3->typer->transformers<6,>=5.0)
+  Using cached typing_inspection-0.4.5-py3-none-any.whl.metadata (2.6 kB)
+Collecting markdown-it-py>=2.2.0 (from rich>=13.8.0->typer->transformers<6,>=5.0)
+  Using cached markdown_it_py-4.4.0-py3-none-any.whl.metadata (8.1 kB)
+Requirement already satisfied: pygments<3.0.0,>=2.13.0 in /usr/local/lib/python3.11/dist-packages (from rich>=13.8.0->typer->transformers<6,>=5.0) (2.18.0)
+Collecting mdurl~=0.1 (from markdown-it-py>=2.2.0->rich>=13.8.0->typer->transformers<6,>=5.0)
+  Using cached mdurl-0.1.2-py3-none-any.whl.metadata (1.6 kB)
+Using cached kornia-0.7.4-py2.py3-none-any.whl (899 kB)
+Using cached jinja2-3.1.6-py3-none-any.whl (134 kB)
+Using cached bitsandbytes-0.51.0-py3-none-manylinux_2_24_x86_64.whl (50.2 MB)
+Using cached diffusers-0.43.0-py3-none-any.whl (6.5 MB)
+Using cached transformers-5.27.1-py3-none-any.whl (14.0 MB)
+Using cached accelerate-1.16.0-py3-none-any.whl (389 kB)
+Using cached peft-0.22.0-py3-none-any.whl (886 kB)
+Using cached safetensors-0.8.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (516 kB)
+Using cached einops-0.8.2-py3-none-any.whl (65 kB)
+Using cached timm-1.0.32-py3-none-any.whl (2.8 MB)
+Using cached scipy-1.17.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (35.3 MB)
+Using cached huggingface_hub-2.8.0-py3-none-any.whl (874 kB)
+Using cached sentencepiece-0.2.3-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (1.7 MB)
+Using cached protobuf-7.37.1-cp310-abi3-manylinux2014_x86_64.whl (360 kB)
+Using cached onnxruntime_gpu-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl (251.4 MB)
+Using cached insightface-2.2-py3-none-any.whl (1.2 MB)
+Using cached rtmlib-0.0.16-py3-none-any.whl (69 kB)
+Using cached opencv_python_headless-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl (63.7 MB)
+Using cached matplotlib-3.11.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (9.9 MB)
+Using cached pytz-2026.6-py2.py3-none-any.whl (506 kB)
+Using cached click-8.5.1-py3-none-any.whl (126 kB)
+Using cached contourpy-1.3.3-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (355 kB)
+Using cached cycler-0.12.1-py3-none-any.whl (8.3 kB)
+Using cached fonttools-4.69.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (6.8 MB)
+Using cached hf_xet-1.8.2-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (4.4 MB)
+Using cached httpx2-2.18.1-py3-none-any.whl (99 kB)
+Using cached httpcore2-2.18.1-py3-none-any.whl (87 kB)
+Using cached idna-3.22-py3-none-any.whl (70 kB)
+Using cached kernels-0.19.3-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (2.7 MB)
+Using cached kiwisolver-1.5.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (1.4 MB)
+Using cached kornia_rs-0.2.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (5.3 MB)
+Using cached numpy-2.4.6-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (16.9 MB)
+Using cached onnx-1.24.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (4.2 MB)
+Using cached pyparsing-3.3.4-py3-none-any.whl (124 kB)
+Using cached regex-2026.12.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (820 kB)
+Using cached tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (3.4 MB)
+Using cached tqdm-4.70.2-py3-none-any.whl (80 kB)
+Using cached flatbuffers-26.12.11-py3-none-any.whl (30 kB)
+Using cached onnxruntime-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl (27.8 MB)
+Using cached opencv_contrib_python-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl (89.0 MB)
+Using cached opencv_python-5.1.0.95-cp37-abi3-manylinux_2_28_x86_64.whl (79.2 MB)
+Using cached scikit_image-0.26.0-cp311-cp311-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl (13.7 MB)
+Using cached typer-0.29.5-py3-none-any.whl (124 kB)
+Using cached annotated_doc-0.0.7-py3-none-any.whl (5.3 kB)
+Using cached anyio-4.16.0-py3-none-any.whl (134 kB)
+Using cached imageio-2.39.0-py3-none-any.whl (328 kB)
+Using cached lazy_loader-0.6-py3-none-any.whl (8.8 kB)
+Using cached ml_dtypes-0.7.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (467 kB)
+Using cached pydantic-2.14.4-py3-none-any.whl (494 kB)
+Using cached pydantic_core-2.50.5-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (2.3 MB)
+Using cached rich-15.0.0-py3-none-any.whl (310 kB)
+Using cached shellingham-1.5.4-py2.py3-none-any.whl (9.8 kB)
+Using cached tifffile-2026.3.3-py3-none-any.whl (243 kB)
+Using cached tomlkit-0.15.3-py3-none-any.whl (55 kB)
+Using cached truststore-0.10.5-py3-none-any.whl (19 kB)
+Using cached annotated_types-0.8.0-py3-none-any.whl (13 kB)
+Using cached h11-0.16.0-py3-none-any.whl (37 kB)
+Using cached markdown_it_py-4.4.0-py3-none-any.whl (100 kB)
+Using cached typing_inspection-0.4.5-py3-none-any.whl (14 kB)
+Using cached mdurl-0.1.2-py3-none-any.whl (10.0 kB)
+Installing collected packages: pytz, flatbuffers, typing-inspection, truststore, tqdm, tomlkit, shellingham, sentencepiece, safetensors, regex, pyparsing, pydantic-core, protobuf, numpy, mdurl, lazy-loader, kornia-rs, kiwisolver, jinja2, idna, hf-xet, h11, fonttools, einops, cycler, click, annotated-types, annotated-doc, tifffile, scipy, pydantic, opencv-python-headless, opencv-python, opencv-contrib-python, onnxruntime-gpu, onnxruntime, ml_dtypes, markdown-it-py, imageio, httpcore2, contourpy, anyio, scikit-image, rtmlib, rich, onnx, matplotlib, httpx2, typer, kornia, insightface, huggingface-hub, bitsandbytes, tokenizers, timm, kernels, diffusers, accelerate, transformers, peft
+  Attempting uninstall: pyparsing
+    Found existing installation: pyparsing 2.4.7
+    Uninstalling pyparsing-2.4.7:
+      Successfully uninstalled pyparsing-2.4.7
+  Attempting uninstall: numpy
+    Found existing installation: numpy 1.26.3
+    Uninstalling numpy-1.26.3:
+      Successfully uninstalled numpy-1.26.3
+  Attempting uninstall: jinja2
+    Found existing installation: Jinja2 3.1.3
+    Uninstalling Jinja2-3.1.3:
+      Successfully uninstalled Jinja2-3.1.3
+  Attempting uninstall: idna
+    Found existing installation: idna 3.10
+    Uninstalling idna-3.10:
+      Successfully uninstalled idna-3.10
+  Attempting uninstall: h11
+    Found existing installation: h11 0.14.0
+    Uninstalling h11-0.14.0:
+      Successfully uninstalled h11-0.14.0
+[bootstrap] pip (deps) still running... 20s (bytes=18655, idle=0s)
+  Attempting uninstall: anyio
+    Found existing installation: anyio 4.6.0
+    Uninstalling anyio-4.6.0:
+      Successfully uninstalled anyio-4.6.0
+ERROR: pip's dependency resolver does not currently take into account all the packages that are installed. This behaviour is the source of the following dependency conflicts.
+httpcore 1.0.5 requires h11<0.15,>=0.13, but you have h11 0.16.0 which is incompatible.
+Successfully installed accelerate-1.16.0 annotated-doc-0.0.7 annotated-types-0.8.0 anyio-4.16.0 bitsandbytes-0.51.0 click-8.5.1 contourpy-1.3.3 cycler-0.12.1 diffusers-0.43.0 einops-0.8.2 flatbuffers-26.12.11 fonttools-4.69.1 h11-0.16.0 hf-xet-1.8.2 httpcore2-2.18.1 httpx2-2.18.1 huggingface-hub-2.8.0 idna-3.22 imageio-2.39.0 insightface-2.2 jinja2-3.1.6 kernels-0.19.3 kiwisolver-1.5.1 kornia-0.7.4 kornia-rs-0.2.0 lazy-loader-0.6 markdown-it-py-4.4.0 matplotlib-3.11.2 mdurl-0.1.2 ml_dtypes-0.7.0 numpy-2.4.6 onnx-1.24.0 onnxruntime-1.32.0 onnxruntime-gpu-1.32.0 opencv-contrib-python-5.1.0.95 opencv-python-5.1.0.95 opencv-python-headless-5.1.0.95 peft-0.22.0 protobuf-7.37.1 pydantic-2.14.4 pydantic-core-2.50.5 pyparsing-3.3.4 pytz-2026.6 regex-2026.12.19 rich-15.0.0 rtmlib-0.0.16 safetensors-0.8.0 scikit-image-0.26.0 scipy-1.17.1 sentencepiece-0.2.3 shellingham-1.5.4 tifffile-2026.3.3 timm-1.0.32 tokenizers-0.23.3 tomlkit-0.15.3 tqdm-4.70.2 transformers-5.27.1 truststore-0.10.5 typer-0.29.5 typing-inspection-0.4.5
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3.1
+[notice] To update, run: python3 -m pip install --upgrade pip
+[bootstrap] pip (deps) still running... 40s (bytes=20579, idle=0s)
+[bootstrap] pip (deps) completed OK in 40s
+[bootstrap] pip (fashn_vton) starting attempt #1
+Collecting https://github.com/fashn-AI/fashn-vton-1.5/archive/refs/heads/main.zip
+  Using cached https://github.com/fashn-AI/fashn-vton-1.5/archive/refs/heads/main.zip
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Getting requirements to build wheel: started
+  Getting requirements to build wheel: finished with status 'done'
+  Preparing metadata (pyproject.toml): started
+  Preparing metadata (pyproject.toml): finished with status 'done'
+Collecting fashn-human-parser>=0.1.1
+  Using cached fashn_human_parser-0.1.1-py3-none-any.whl.metadata (6.1 kB)
+Using cached fashn_human_parser-0.1.1-py3-none-any.whl (7.8 kB)
+Building wheels for collected packages: fashn-vton
+  Building wheel for fashn-vton (pyproject.toml): started
+  Building wheel for fashn-vton (pyproject.toml): finished with status 'done'
+  Created wheel for fashn-vton: filename=fashn_vton-1.5.0-py3-none-any.whl size=37600 sha256=ac6e9c7ea68b821398b398c6ce531bc501c510e3f36a4f8a6ff9172d833bb375
+  Stored in directory: /tmp/pip-ephem-wheel-cache-6rg9t9q3/wheels/76/9e/29/3d710593169bd1f69307616482a6e62b145591fa2199829445
+Successfully built fashn-vton
+Installing collected packages: fashn-vton, fashn-human-parser
+Successfully installed fashn-human-parser-0.1.1 fashn-vton-1.5.0
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+
+[notice] A new release of pip is available: 24.2 -> 26.3.1
+[notice] To update, run: python3 -m pip install --upgrade pip
+[bootstrap] pip (fashn_vton) still running... 20s (bytes=1787, idle=0s)
+[bootstrap] pip (fashn_vton) completed OK in 20s
+[bootstrap] verifying runtime imports and CUDA
+[bootstrap] import OK: torch=2.6.0+cu124
+[bootstrap] import OK: diffusers=0.43.0
+[bootstrap] import OK: transformers=5.27.1
+[bootstrap] import OK: accelerate=1.16.0
+[bootstrap] import OK: bitsandbytes=0.51.0
+[bootstrap] import OK: peft=0.22.0
+[bootstrap] import OK: timm=1.0.32
+[bootstrap] import OK: einops=0.8.2
+[bootstrap] import OK: kornia=0.7.4
+[bootstrap] import OK: scipy=1.17.1
+[bootstrap] import OK: onnxruntime=1.32.0
+[bootstrap] import OK: insightface=2.2
+[bootstrap] import OK: rtmlib=ok
+[bootstrap] import OK: cv2=5.1.0
+[bootstrap] import OK: requests=2.32.3
+[bootstrap] import OK: fashn_human_parser=0.1.0
+[bootstrap] import OK: fashn_vton=1.5.0
+[bootstrap] H9 OVERRIDE MODE: diffusers=0.43.0 transformers=5.27.1
+[bootstrap] QwenImageEditPlusPipeline OK
+[bootstrap] QwenImageEditPlusPipeline.__call__ signature: (self, image: PIL.Image.Image | numpy.ndarray | torch.Tensor | list[PIL.Image.Image] | list[numpy.ndarray] | list[torch.Tensor] | None = None, prompt: str | list[str] = None, negative_prompt: str | list[str] = None, true_cfg_scale: float = 4.0, height: int | None = None, width: int | None = None, num_inference_steps: int = 50, sigmas: list[float] | None = None, guidance_scale: float | None = None, num_images_per_prompt: int = 1, generator: torch._C.Generator | list[torch._C.Generator] | None = None, latents: torch.Tensor | None = None, prompt_embeds: torch.Tensor | None = None, prompt_embeds_mask: torch.Tensor | None = None, negative_prompt_embeds: torch.Tensor | None = None, negative_prompt_embeds_mask: torch.Tensor | None = None, output_type: str | None = 'pil', return_dict: bool = True, attention_kwargs: dict[str, typing.Any] | None = None, callback_on_step_end: Optional[Callable[[int, int], NoneType]] = None, callback_on_step_end_tensor_inputs: list[str] = ['latents'], max_sequence_length: int = 512) -> diffusers.pipelines.qwenimage.pipeline_output.QwenImagePipelineOutput | tuple
+[bootstrap] CUDA OK: NVIDIA GeForce RTX 4090 (23.7 GB)
+[bootstrap] pre-fetching pose checkpoints via aria2c (multi-connection)
+-rw-rw-rw- 1 root root 228708578 Nov 22  2023 end2end.onnx
+-rw-rw-rw- 1 root root     45024 Nov 22  2023 output_onnxruntime.jpg
+-rw-rw-rw- 1 root root 228708578 Dec  4 22:59 rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx
+-rw-rw-rw- 1 root root 101400344 Dec  4 22:59 yolox_m_8xb8-300e_humanart-c2c7a14a.onnx
+[bootstrap] checkpoint pre-fetch done
+[bootstrap] pre-fetching FASHN v1.5 weights -> /workspace/a2-cache/fashn_vton_15 (direct HTTP, no xet)
+[bootstrap] prefetch (fashn_model) already present (1943668048 bytes >= 1500000000) — skipping
+[bootstrap] prefetch (fashn_dwpose_yolox) already present (216746733 bytes >= 150000000) — skipping
+[bootstrap] prefetch (fashn_dwpose_body) already present (134399116 bytes >= 100000000) — skipping
+[bootstrap] fashn weights pre-fetched: model.safetensors 1854MB
+/workspace/a2-cache/fashn_vton_15:
+total 1.9G
+drwxrwxrwx 2 root root 2.0M Dec  4 22:58 dwpose
+-rw-rw-rw- 1 root root 1.9G Dec  4 22:57 model.safetensors
+
+/workspace/a2-cache/fashn_vton_15/dwpose:
+total 335M
+-rw-rw-rw- 1 root root 129M Dec  4 22:58 dw-ll_ucoco_384.onnx
+-rw-rw-rw- 1 root root 207M Dec  4 22:58 yolox_l.onnx
+[bootstrap] disk usage after prefetch:
+Filesystem                Size  Used Avail Use% Mounted on
+overlay                    40G  6.4G   34G  16% /
+mfs#euro.runpod.net:9421  2.3P  1.7P  655T  72% /workspace
+92G	/workspace/a2-cache
+11M	/workspace/ai-wardrobe-a2
+181K	/workspace/bundle.zip
+37K	/workspace/runpod_worker.log
+[bootstrap] fetching bundle: https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v62.zip
+[bootstrap] bundle content-verified
+[bootstrap] starting worker (render job claims from Supabase queue)
+[2026-12-23 18:02:27 UTC] [a2-worker] BUNDLE v62 worker ready (active_poll=2.0s, idle_poll=10.0s, post_job_exit=60.0s, vram_cap=21.5GB, synthetic=False).
+[2026-12-23 18:02:28 UTC] [a2-worker] Processing job=251ecf59-d894-4506-ae64-72958233c1fb type=avatar engine=perception
+Loading weights:   0%|          | 0/754 [00:00<?, ?it/s]Loading weights:  18%|█▊        | 133/754 [00:00<00:00, 1310.78it/s]Loading weights:  35%|███▌      | 265/754 [00:00<00:00, 945.56it/s] Loading weights:  54%|█████▎    | 404/754 [00:00<00:00, 939.60it/s]Loading weights:  88%|████████▊ | 666/754 [00:00<00:00, 1461.54it/s]Loading weights: 100%|██████████| 754/754 [00:00<00:00, 1375.49it/s]
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/mattmdjaga/segformer_b2_clothes "HTTP/1.1 200 OK"
+INFO:httpx2:HTTP Request: GET https://huggingface.co/api/models/mattmdjaga/segformer_b2_clothes/revision/main "HTTP/1.1 200 OK"
+Loading weights:   0%|          | 0/380 [00:00<?, ?it/s]Loading weights:  49%|████▉     | 186/380 [00:00<00:00, 1725.61it/s]Loading weights:  94%|█████████▍| 359/380 [00:00<00:00, 1213.44it/s]Loading weights: 100%|██████████| 380/380 [00:00<00:00, 1343.50it/s]
+/usr/local/lib/python3.11/dist-packages/onnxruntime/capi/onnxruntime_inference_collection.py:197: UserWarning: Specified provider 'CUDAExecutionProvider' is not in available provider names.Available providers: 'AzureExecutionProvider, CPUExecutionProvider'
+  warnings.warn(
+load /workspace/a2-cache/torch/hub/checkpoints/yolox_m_8xb8-300e_humanart-c2c7a14a.onnx with onnxruntime backend
+[0;93m2026-12-23 18:02:37.331209971 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1701'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-23 18:02:37.331247641 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1706'. It is not used by any node and should be removed from the model.[m
+[0;93m2026-12-23 18:02:37.331259343 [W:onnxruntime:, graph.cc:5809 CleanUnusedInitializersAndNodeArgs] Removing initializer '1709'. It is not used by any node and should be removed from the model.[m
+load /workspace/a2-cache/torch/hub/checkpoints/rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.onnx with onnxruntime backend
+/usr/local/lib/python3.11/dist-packages/insightface/utils/face_align.py:23: FutureWarning: `estimate` is deprecated since version 0.26 and will be removed in version 2.2. Please use `SimilarityTransform.from_estimate` class constructor instead.
+  tform.estimate(lmk, dst)
+[2026-12-23 18:02:41 UTC] [a2-worker] Completed job=251ecf59-d894-4506-ae64-72958233c1fb vram={'peak_limit_gb': 21.5, 'current_gb': 1.9, 'peak_observed_gb': 1.9, 'resident_gpu': ['perception'], 'pinned_cpu': [], 'evictions': 0}
