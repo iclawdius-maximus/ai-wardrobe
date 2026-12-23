@@ -857,8 +857,14 @@ class Approach2Worker:
                                 }
                                 log("polish L2 rejected ({})".format(reason))
                 except Exception as pol_exc:
-                    log("WARN polish L2 failed (shipping L1/original): {}".format(pol_exc))
-                    l2_meta = {"applied": False, "reason": "error", "error": str(pol_exc)[:120]}
+                    # v93: never swallow empty error strings — include type name
+                    # (bare exceptions with str()=='' were un-diagnosable in logs).
+                    _etype = type(pol_exc).__name__
+                    _emsg = str(pol_exc) or "(empty message)"
+                    log("WARN polish L2 failed (shipping L1/original): {}: {}".format(_etype, _emsg))
+                    import traceback as _tb
+                    log("polish L2 traceback tail: " + " | ".join(_tb.format_exception(pol_exc)[-4:])[:400])
+                    l2_meta = {"applied": False, "reason": "error", "error": "{}: {}".format(_etype, _emsg)[:120]}
                 polish_meta["l2"] = l2_meta
             rgb = work_rgb
             if mode == "mode3b":

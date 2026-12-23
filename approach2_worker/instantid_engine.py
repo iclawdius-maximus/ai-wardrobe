@@ -114,7 +114,14 @@ class InstantIDEngine:
         pipe.set_ip_adapter_scale(DEFAULT_PARAMS["ip_adapter_scale"])
         pipe.cuda(dtype=torch.float16)  # moves UNet + image_proj_model
         # Face analysis (antelopev2 per reference impl providers list)
-        app = FaceAnalysis(name=MODEL_IDS_INSTANTID["face_analysis"])
+        # v93: insightface's default provider list asks for CUDA first; on
+        # onnxruntime builds without CUDA EP (our pod image) prepare() dies
+        # with a bare exception whose str() is empty (bug #12 — swallowed as
+        # "WARN polish L2 failed: " with no message). Pin visible providers.
+        app = FaceAnalysis(
+            name=MODEL_IDS_INSTANTID["face_analysis"],
+            providers=["CPUExecutionProvider"],
+        )
         app.prepare(ctx_id=0, det_size=(640, 640))
         self._face_app = app
         self._draw_kps = draw_kps

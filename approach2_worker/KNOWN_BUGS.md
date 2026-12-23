@@ -80,3 +80,18 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
 - Lesson reinforced: the HF path check must use the SAME loader semantics as the worker
   (repo id + subfolder), not just a resolve-URL probe — a 200 on /resolve/ does NOT validate a
   repo-id string.
+
+# 2026-12-23 21:33 UTC — bug #12 (empty-message exception swallowing)
+- v92 run job b2850cf9: SDXL+InstantID pipeline LOADED FULLY (controlnet via subfolder
+  OK, ip-adapter 1.69GB downloaded, SDXL weights fetched). Then insightface
+  FaceAnalysis(antelopev2).prepare(ctx_id=0) — no providers= arg — died with a bare
+  exception whose str() is EMPTY, logged as "WARN polish L2 failed: ". Root candidates:
+  CUDA EP absent in onnxruntime build (warning at line 482) + zip-extract failure
+  surfaced as bare exception. Cost: full SDXL download + load (~4 min GPU) burned for
+  nothing, AGAIN, at the LAST init step.
+- v93 fix: (a) FaceAnalysis gets explicit providers=["CPUExecutionProvider"] (CPU is
+  fine for 640x640 det+embed — milliseconds); (b) worker L2 except now logs exception
+  TYPE + traceback tail, empty messages impossible to miss again.
+- Meta-lesson (#3 repeat): EVERY init failure so far was the LAST untested step in a
+  load chain. Test each init step in isolation (imports → weights → adapters →
+  auxiliary models) before bundling.
