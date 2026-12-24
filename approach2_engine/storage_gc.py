@@ -100,7 +100,7 @@ class StorageGC:
         service_role_key: str,
         *,
         pod_log_retention_days: int = 7,
-        terminal_job_retention_days: int = 14,
+        terminal_job_retention_sec: int = 1800,
         orphan_grace_sec: int = 48 * 3600,
         render_cache_ttl_days: int = 30,
         max_deletes_per_sweep: int = 2000,
@@ -109,7 +109,7 @@ class StorageGC:
         self.base = supabase_url.rstrip("/")
         self.key = service_role_key
         self.pod_log_retention_days = pod_log_retention_days
-        self.terminal_job_retention_days = terminal_job_retention_days
+        self.terminal_job_retention_sec = terminal_job_retention_sec
         self.orphan_grace_sec = orphan_grace_sec
         self.render_cache_ttl_days = render_cache_ttl_days
         self.max_deletes_per_sweep = max_deletes_per_sweep
@@ -317,6 +317,44 @@ class StorageGC:
             "kept_still_referenced": kept_refs,
         }
 
+    def _rule_terminal_jobs(self, report: GCReport) -> None:
+        """J directive 2026-12-24: a completed/failed job should not live in the DB.
+        Terminal job rows are purged after a short grace (terminal_job_retention_sec,
+        default 30 min) — long enough for fan-out chains to advance and the app's
+        queue screen to observe the final status, then the row is deleted. Asset
+        caches (approach2_render_cache) are untouched — assets outlive job rows.
+        """
+        rows = self._rest_get(
+            "approach2_jobs?select=id,status,updated_at&limit=5000"
+        )
+        now = datetime.now(timezone.utc)
+        grace = timedelta(seconds=self.terminal_job_retention_sec)
+        doomed: List[str] = []
+        for r in rows:
+            status = str(r.get("status") or "").strip().lower()
+            if status not in ("complete", "failed", "cancelled"):
+                continue
+            updated = _parse_ts(str(r.get("updated_at") or ""))
+            if updated is not None and now - updated > grace:
+                doomed.append(str(r["id"]))
+        deleted = 0
+        for jid in doomed:
+            if not self._budget_left(report, deleted):
+                break
+            if report.dry_run:
+                deleted += 1
+                continue
+            try:
+                self._rest_delete("approach2_jobs", f"id=eq.{quote(jid, safe='')}")
+                deleted += 1
+            except Exception as e:  # noqa: BLE001
+                report.errors.append(f"terminal_job {jid[:12]}: {e}")
+        report.rules["terminal_jobs"] = {
+            "rows": len(rows),
+            "candidates": len(doomed),
+            "deleted": deleted,
+        }
+
     def _rule_render_cache(self, report: GCReport) -> None:
         rows = self._rest_get(
             "approach2_render_cache?select=cache_key,engine,render_uri,updated_at&limit=5000"
@@ -387,6 +425,7 @@ class StorageGC:
             lambda rep: self._rule_job_dirs(rep, refs),
             self._rule_render_cache,
             lambda rep: self._rule_orphans(rep, refs),
+            self._rule_terminal_jobs,
         ):
             try:
                 rule(report)

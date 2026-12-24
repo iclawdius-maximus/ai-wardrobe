@@ -374,6 +374,9 @@ class RunPodAutoscaler:
         self._heartbeats: Dict[str, float] = {}
         self._queue_empty_since: Optional[float] = None
         self._last_spawn_ts: float = 0.0
+        # J directive 2026-12-24: last-pod linger — the final warm pod stays alive
+        # 3 minutes after the most recent job activity, then terminates itself.
+        self._last_job_activity_ts: float = 0.0
         self._last_tick_ts: Optional[float] = None
         self._last_error: Optional[str] = None
         self._task: Optional[asyncio.Task[None]] = None
@@ -638,6 +641,9 @@ class RunPodAutoscaler:
         # a restarted engine re-adopts its pods instead of double-spawning.
         adopted = self.adopt_orphans_sync()
         if self._managed_pods:
+            # J 2026-12-24: a prewarm request is foreground activity — refresh the
+            # last-pod linger clock so the warm pod serves the imminent flow.
+            self._last_job_activity_ts = ts
             return {
                 "ok": True,
                 "result": "keepalive_noop",
@@ -678,6 +684,9 @@ class RunPodAutoscaler:
                 cost_per_hr=spawned.get("costPerHr"),
             )
             self._last_spawn_ts = ts
+            # A prewarm pod gets its full linger window from spawn (J 2026-12-24):
+            # it services the next ~180s of activity; if nothing arrives it dies.
+            self._last_job_activity_ts = ts
             self._log(f"PREWARMED pod id={pid} gpu='{gpu}' (always-warm keepalive)")
             return {"ok": True, "pod_id": pid, "gpu": gpu, "heartbeat_fresh": True}
         return {"ok": False, "error": "spawn returned no pod id"}
@@ -743,15 +752,16 @@ class RunPodAutoscaler:
                     self._pose_wait_since = None
                     self._last_pose_wait_telemetry_ts = None
                 need_spawn = False
+                # J directive 2026-12-24: scale with queue depth (1 pod per pending job,
+                # throttled), no more hard 2-pod bottleneck. RunPod handles supply;
+                # GPU cooldowns / supply-constraint tiers still apply per-GPU.
                 if len(self._managed_pods) == 0:
                     need_spawn = True
-                elif len(self._managed_pods) < self.cfg.autoscaler_max_pods:
-                    # Spawn a 2nd pod only if a pose-capable GPU (L40 / A100-80) is needed for
-                    # outfit_render / pose jobs while only 4090 is running, or if backlog >= 3
-                    # and last spawn was >= 90s ago.
-                    if desired_gpu == GPU_L40 and not has_pose_gpu and (ts - self._last_spawn_ts) >= 30:
-                        need_spawn = True
-                    elif len(pending) >= 3 and (ts - self._last_spawn_ts) >= 90:
+                elif len(self._managed_pods) < min(
+                    self.cfg.autoscaler_max_pods, max(1, len(pending))
+                ):
+                    # One pod per Waiting job; pace spawns (>=30s) to stay gentle on RunPod API
+                    if (ts - self._last_spawn_ts) >= 30:
                         need_spawn = True
 
                 if need_spawn and (ts - self._last_spawn_ts) >= 20:
@@ -840,6 +850,7 @@ class RunPodAutoscaler:
                             cost_per_hr=spawned_pod.get("costPerHr"),
                         )
                         self._last_spawn_ts = ts
+                        self._last_job_activity_ts = ts  # new pod gets its linger window
                         if _is_pose_capable_gpu(used_gpu):
                             self._pose_wait_since = None
                             self._last_pose_wait_telemetry_ts = None
@@ -917,79 +928,80 @@ class RunPodAutoscaler:
             self._last_pose_wait_telemetry_ts = None
 
             # 4. Scale TO ZERO when global queue (pending + running) is empty >= idle_terminate_sec
-            if len(active) > 0:
+            if len(active) > 0 or pending:
                 self._queue_empty_since = None
+                # J directive 2026-12-24: any job activity (running job or waiting job)
+                # refreshes the last-pod linger clock.
+                self._last_job_activity_ts = ts
                 return summary
 
             if not self._managed_pods:
                 self._queue_empty_since = None
                 return summary
 
-            # J 2026-12-07 hard-fuse keep-alive: heartbeat freshness (<=120s) IS the
-            # kill deadline. Fresh heartbeat -> max 1 warm pod protected (a prewarm
-            # pod bootstrapping still needs a live heartbeat to survive). Stale ->
-            # ALL pods terminate this tick: no idle countdown, no prewarm grace.
+            # J directive 2026-12-24 (supersedes 2026-12-07 keep-alive): pods ALWAYS
+            # terminate themselves when idle. Excess pods (all but the newest) go
+            # immediately. The LAST pod may stay warm for LAST_POD_LINGER_SEC (180s)
+            # after the most recent job, absorbing bursts without a model reload;
+            # after that it terminates itself too — no pod is immortal.
+            LAST_POD_LINGER_SEC = 180.0
+            linger_expired = (ts - self._last_job_activity_ts) >= LAST_POD_LINGER_SEC
+
+            # Hard fuse stays as the zombie breaker: stale heartbeats kill all pods
+            # this tick regardless of the linger window.
             hb_ages = {k: round(ts - v, 1) for k, v in list(self._heartbeats.items())}
             fresh_subjects = self.fresh_heartbeat_subjects(now=ts)
-            protected_count = min(1, len(fresh_subjects), self.cfg.autoscaler_max_pods)
-            summary["keepalive_protected"] = protected_count > 0
             fuse_reason = (
                 f"last heartbeat {max(hb_ages.values()):.0f}s ago"
                 if hb_ages
                 else "no heartbeats recorded"
             )
+            hard_fuse = not fresh_subjects
+            summary["keepalive_protected"] = False
 
-            if len(self._managed_pods) <= protected_count:
-                self._queue_empty_since = None
-                summary["action"] = "keepalive_protected"
-                return summary
-
-            # Fresh heartbeat but more pods than the 1 protected: keep the newest
-            # warm, terminate the excess immediately.
-            if protected_count > 0:
-                ordered_pods = sorted(
-                    self._managed_pods.values(),
-                    key=lambda mp: mp.spawned_at,
-                    reverse=True,
-                )
-                to_terminate = ordered_pods[protected_count:]
+            def _kill_pods(pods: List[ManagedPod], reason: str) -> List[str]:
                 terminated_ids: List[str] = []
-                for mp in to_terminate:
+                for mp in pods:
                     pid = mp.pod_id
                     try:
                         _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
                         self._managed_pods.pop(pid, None)
                         terminated_ids.append(pid)
-                        self._log(f"TERMINATED excess pod id={pid} (keepalive fresh, warm cap=1)")
+                        self._log(f"TERMINATED pod id={pid} ({reason})")
                     except Exception as term_exc:
                         self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
-                self._queue_empty_since = None
-                summary["pods"] = len(self._managed_pods)
-                summary["action"] = (
-                    f"terminated:{','.join(terminated_ids)}" if terminated_ids else "keepalive_protected"
+                return terminated_ids
+
+            ordered_pods = sorted(
+                self._managed_pods.values(), key=lambda mp: mp.spawned_at, reverse=True
+            )
+            last_pod = ordered_pods[0] if ordered_pods else None
+            excess = ordered_pods[1:]
+
+            if hard_fuse:
+                self._log(
+                    f"HARD FUSE expired ({fuse_reason}); terminating {len(self._managed_pods)} pod(s)"
                 )
+                terminated_ids = _kill_pods(list(self._managed_pods.values()), f"hard fuse: {fuse_reason}")
+                self._queue_empty_since = None
+                summary["action"] = f"terminated:{','.join(terminated_ids)}" if terminated_ids else "noop"
+                summary["pods"] = len(self._managed_pods)
                 return summary
 
-            # Hard fuse: queue empty AND zero fresh heartbeats -> terminate ALL
-            # managed pods this tick. Mid-render pods never reach this branch
-            # (step 4 returns early while jobs are still active).
-            self._log(
-                f"HARD FUSE expired ({fuse_reason}); terminating {len(self._managed_pods)} pod(s)"
-            )
-            terminated_ids: List[str] = []
-            for mp in list(self._managed_pods.values()):
-                pid = mp.pod_id
-                try:
-                    _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
-                    self._managed_pods.pop(pid, None)
-                    terminated_ids.append(pid)
-                    self._log(f"TERMINATED pod id={pid} (hard fuse: {fuse_reason})")
-                except Exception as term_exc:
-                    self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
-            self._queue_empty_since = None
-            summary["action"] = (
-                f"terminated:{','.join(terminated_ids)}" if terminated_ids else "noop"
-            )
+            # Excess pods die NOW (queue empty, they are not the last pod).
+            terminated_ids = _kill_pods(excess, "idle excess pod (queue empty)") if excess else []
+
+            # Last pod: linger 180s post-job, then self-terminate.
+            if last_pod is not None and linger_expired:
+                terminated_ids += _kill_pods([last_pod], "last-pod linger expired (180s post-job)")
+                self._queue_empty_since = None
+
+            if terminated_ids:
+                summary["action"] = f"terminated:{','.join(terminated_ids)}"
+            elif last_pod is not None and not linger_expired:
+                summary["action"] = "last_pod_lingering"
+            else:
+                summary["action"] = "noop"
             summary["pods"] = len(self._managed_pods)
             return summary
 

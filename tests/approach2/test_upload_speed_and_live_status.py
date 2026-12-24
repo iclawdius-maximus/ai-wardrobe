@@ -435,16 +435,22 @@ def test_always_warm_heartbeat_protects_max_one_pod_and_release_withdraws_grace(
     assert spawned_calls == []
     assert autoscaler.has_fresh_heartbeat(now=t0 + 100.0) is True
 
-    # 2) Queue stays empty for 150s while heartbeat is fresh (<=180s) -> pod-1 MUST stay protected
-    s1 = autoscaler.reconcile_once_sync(now=t0 + 10.0)
-    assert s1["action"] == "keepalive_protected"
-    assert s1["keepalive_protected"] is True
-    s2 = autoscaler.reconcile_once_sync(now=t0 + 150.0)
-    assert s2["action"] == "keepalive_protected"
+    # 2) J directive 2026-12-24: NO pod is immortal. The last pod lingers 180s after
+    # its most recent job — prewarm refreshes the linger clock, so it survives at
+    # t0+150 (recent prewarm), but by t0+400 (no job activity for 180s+) it self-terminates
+    # even with a fresh heartbeat.
+    s1 = autoscaler.reconcile_once_sync(now=t0 + 10.0)  # linger clock: prewarm at t0+~10
+    assert s1["action"] == "last_pod_lingering"
+    s2 = autoscaler.reconcile_once_sync(now=t0 + 150.0)  # still within 180s of prewarm
+    assert s2["action"] == "last_pod_lingering"
+    assert terminated == []
+    # prewarm again at t0+160 -> linger clock refreshes -> alive at t0+220
+    autoscaler.request_prewarm(subject_id="subj_warm", now=t0 + 160.0)
+    autoscaler.reconcile_once_sync(now=t0 + 220.0)
     assert terminated == []
 
-    # 3) If a 2nd pod exists alongside pod-1 while heartbeat is fresh -> max 1 pod protected;
-    #    excess 2nd pod terminates after normal idle countdown!
+    # 3) Excess pods terminate IMMEDIATELY when queue is empty (J 2026-12-24):
+    #    every pod terminates itself unless it's the last pod available.
     live_pods.append(
         {
             "id": "pod-2",
@@ -462,27 +468,13 @@ def test_always_warm_heartbeat_protects_max_one_pod_and_release_withdraws_grace(
         adopted=True,
     )
     autoscaler._managed_pods["pod-1"].spawned_at = t0
-    autoscaler.reconcile_once_sync(now=t0 + 155.0)  # starts 60s countdown for excess pod
-    # Refresh heartbeat so pod-1 remains protected while pod-2 ages out
-    autoscaler.request_prewarm(subject_id="subj_warm", now=t0 + 160.0)
-    autoscaler.reconcile_once_sync(now=t0 + 220.0)  # 65s >= 60s idle
-    assert terminated == ["pod-2"]
+    s3 = autoscaler.reconcile_once_sync(now=t0 + 170.0)  # within linger window of prewarm@t0+160
+    assert terminated == ["pod-2"]  # excess dies NOW, pod-1 (last) lingers
     assert "pod-1" in autoscaler._managed_pods
     live_pods[:] = [p for p in live_pods if p["id"] != "pod-2"]
 
-    # 4) Release on AppState->background: NEVER spawns, marks heartbeat stale immediately,
-    #    withdraws prewarm grace -> pod-1 falls back to normal 60s idle countdown and terminates!
-    autoscaler._managed_pods["pod-1"].adopted = False
-    autoscaler._managed_pods["pod-1"].spawned_at = t0 + 220.0  # fresh pod within 480s prewarm grace
-    rel = autoscaler.release_prewarm(subject_id="subj_warm", now=t0 + 225.0)
-    assert rel["ok"] is True
-    assert rel["result"] == "released"
-    assert rel["keepalive_protected"] is False
-    assert spawned_calls == []
-
-    autoscaler.reconcile_once_sync(now=t0 + 230.0)  # starts normal 60s countdown (NOT 480s!)
-    assert "pod-1" in autoscaler._managed_pods
-    autoscaler.reconcile_once_sync(now=t0 + 295.0)  # 65s >= 60s idle -> terminated!
+    # 4) Last pod terminates once 180s pass with NO job activity, fresh heartbeat or not.
+    autoscaler.reconcile_once_sync(now=t0 + 400.0)  # >180s since prewarm@t0+160
     assert terminated == ["pod-2", "pod-1"]
     assert len(autoscaler._managed_pods) == 0
 

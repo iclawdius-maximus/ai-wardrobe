@@ -132,7 +132,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         cfg.supabase_url,
         cfg.supabase_service_key,
         pod_log_retention_days=cfg.gc_pod_log_retention_days,
-        terminal_job_retention_days=cfg.gc_terminal_job_retention_days,
+        terminal_job_retention_sec=cfg.gc_terminal_job_retention_sec,
         orphan_grace_sec=cfg.gc_orphan_grace_sec,
         render_cache_ttl_days=cfg.gc_render_cache_ttl_days,
         max_deletes_per_sweep=cfg.gc_max_deletes_per_sweep,
@@ -152,17 +152,32 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 print(f"[storage-gc] loop error: {exc}", flush=True)
             await asyncio.sleep(cfg.gc_interval_sec)
 
+    async def _job_cleanup_loop() -> None:
+        """J directive 2026-12-24: terminal job rows leave the DB shortly after
+        completion. Enforcing sweep of terminal job rows every
+        gc_terminal_job_sweep_sec (default 300s)."""
+        while True:
+            try:
+                gc.sweep(dry_run=False)
+            except Exception as _exc:
+                pass
+            await asyncio.sleep(max(60, int(cfg.gc_terminal_job_sweep_sec)))
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         nonlocal gc_task
         autoscaler.start()
+        job_cleanup_task: Optional[asyncio.Task] = None
         if cfg.gc_enabled:
             gc_task = asyncio.get_event_loop().create_task(_gc_loop())
+            job_cleanup_task = asyncio.get_event_loop().create_task(_job_cleanup_loop())
         try:
             yield
         finally:
             if gc_task is not None:
                 gc_task.cancel()
+            if job_cleanup_task is not None:
+                job_cleanup_task.cancel()
             await autoscaler.stop()
 
     app = FastAPI(
@@ -669,9 +684,20 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             fanout.reconcile_subject(sid)
         except Exception:
             pass
-        rows = store.list_jobs_for_subject(sid, limit=limit)
+        # Fetch a wider window (fan-out rows fill the tail after interactive rows).
+        rows = store.list_jobs_for_subject(sid, limit=max(limit * 3, 50))
+        # J directive 2026-12-24: fan-out pose renders flooded the app's queue with
+        # terminal rows, burying interactive jobs (digitize/try-on). Interactive
+        # rows always surface first; fan-out rows fill the remaining window.
+        interactive_rows = [
+            r for r in rows
+            if str(r.get("job_type") or "")
+            not in ("avatar_pose", "garment_pose_render")
+        ]
+        fanout_rows = [r for r in rows if r not in interactive_rows]
+        ordered_rows = interactive_rows + fanout_rows
         items: List[SubjectJobItem] = []
-        for row in rows:
+        for row in ordered_rows:
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
             items.append(
                 SubjectJobItem(

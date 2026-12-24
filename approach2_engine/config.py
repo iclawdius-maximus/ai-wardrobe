@@ -54,6 +54,8 @@ class EngineConfig:
     gc_interval_sec: int = 7 * 24 * 3600
     gc_pod_log_retention_days: int = 7
     gc_terminal_job_retention_days: int = 14
+    gc_terminal_job_retention_sec: int = 1800
+    gc_terminal_job_sweep_sec: int = 300
     gc_orphan_grace_sec: int = 48 * 3600
     gc_render_cache_ttl_days: int = 30
     gc_max_deletes_per_sweep: int = 2000
@@ -80,7 +82,9 @@ def load_engine_config() -> EngineConfig:
         ),
         autoscaler_poll_sec=max(5, int(os.environ.get("AUTOSCALER_POLL_SEC", "15"))),
         autoscaler_idle_terminate_sec=max(30, int(os.environ.get("AUTOSCALER_IDLE_TERMINATE_SEC", "60"))),
-        autoscaler_max_pods=max(1, min(2, int(os.environ.get("AUTOSCALER_MAX_PODS", "2")))),
+        # J directive 2026-12-24: no hard 2-pod ceiling — autoscale to queue depth.
+        # Default 20 acts as a runaway guardrail only; env-overridable.
+        autoscaler_max_pods=max(1, int(os.environ.get("AUTOSCALER_MAX_PODS", "20"))),
         autoscaler_prewarm_grace_sec=max(180, int(os.environ.get("AUTOSCALER_PREWARM_GRACE_SEC", "480"))),
         autoscaler_heartbeat_fresh_sec=max(30, int(os.environ.get("AUTOSCALER_HEARTBEAT_FRESH_SEC", "120"))),
         autoscaler_gpu_cooldown_sec=max(0, int(os.environ.get("AUTOSCALER_GPU_COOLDOWN_SEC", "600"))),
@@ -92,6 +96,10 @@ def load_engine_config() -> EngineConfig:
         gc_interval_sec=max(3600, int(os.environ.get("APPROACH2_GC_INTERVAL_SEC", str(7 * 24 * 3600)))),
         gc_pod_log_retention_days=max(1, int(os.environ.get("APPROACH2_GC_POD_LOG_RETENTION_DAYS", "7"))),
         gc_terminal_job_retention_days=max(1, int(os.environ.get("APPROACH2_GC_TERMINAL_JOB_RETENTION_DAYS", "14"))),
+        # J directive 2026-12-24: terminal job rows deleted from the DB shortly after
+        # completion (chains + app queue observation get a 30 min window, then the row is gone).
+        gc_terminal_job_retention_sec=max(60, int(os.environ.get("APPROACH2_GC_TERMINAL_JOB_RETENTION_SEC", "1800"))),
+        gc_terminal_job_sweep_sec=max(60, int(os.environ.get("APPROACH2_GC_TERMINAL_JOB_SWEEP_SEC", "300"))),
         gc_orphan_grace_sec=max(3600, int(os.environ.get("APPROACH2_GC_ORPHAN_GRACE_SEC", str(48 * 3600)))),
         gc_render_cache_ttl_days=max(1, int(os.environ.get("APPROACH2_GC_RENDER_CACHE_TTL_DAYS", "30"))),
         gc_max_deletes_per_sweep=max(100, int(os.environ.get("APPROACH2_GC_MAX_DELETES", "2000"))),
