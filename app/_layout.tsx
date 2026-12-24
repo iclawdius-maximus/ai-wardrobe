@@ -82,6 +82,21 @@ function RootNavigator() {
     };
   }, []);
 
+  // Boot trace: proves the traced bundle actually runs on-device (OTA delivery
+  // verification — J incident 2026-12-24: two OTA publishes silently missed the
+  // phone because channel routing was wrong; zero trace events made that provable).
+  useEffect(() => {
+    void import('./staged/services/stagedPipeline').then(({ ENGINE_BASE_URL }) => {
+      traceEvent(subjectIdRef.current || 'unknown', 'app_boot', {
+        engine_url: ENGINE_BASE_URL,
+        ota_channel: __DEV__ ? 'dev' : 'embedded-or-ota',
+        update_id: (globalThis as Record<string, unknown>)?.expoUpdatesManifest
+          ? 'ota-present'
+          : 'embedded',
+      });
+    });
+  }, []);
+
   // --- PARKED AUTH GATE (uncomment to re-enable session check) ---
   // const { session, loading } = useAuth();
   // if (loading) return null;

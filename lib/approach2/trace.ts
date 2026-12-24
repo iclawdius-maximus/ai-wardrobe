@@ -6,8 +6,9 @@
  * storage inserts under captures/%, so no migration is needed, and the weekly
  * GC orphan sweep (48h grace) retires them automatically.
  *
- * Fire-and-forget: trace failures are ALWAYS swallowed — tracing must never
- * break the flow it is observing.
+ * Fire-and-forget with a raw-REST fallback: if the primary supabase-js upload
+ * fails, a direct fetch retry runs — tracing itself must never be blind, and
+ * it must never break the flow it observes.
  */
 import { supabase } from '../supabase';
 
@@ -16,6 +17,7 @@ export async function traceEvent(
   event: string,
   data?: Record<string, unknown>,
 ): Promise<void> {
+  // Trace-upload failures must never interrupt app code — no rethrows ever.
   try {
     const sid =
       String(subjectId || 'unknown')
@@ -28,10 +30,23 @@ export async function traceEvent(
       data: data ?? {},
       at: new Date().toISOString(),
     });
-    await supabase.storage
-      .from('approach2-artifacts')
-      .upload(path, body, { contentType: 'application/json', upsert: false });
+    try {
+      await supabase.storage
+        .from('approach2-artifacts')
+        .upload(path, body, { contentType: 'application/json', upsert: false });
+    } catch {
+      // Fallback: raw REST upload (same anon RLS path), bypassing supabase-js.
+      const urlBase = process.env.EXPO_PUBLIC_SUPABASE_URL;
+      const anon = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
+      if (urlBase && anon) {
+        await fetch(`${urlBase.replace(/\/+$/, '')}/storage/v1/object/approach2-artifacts/${path}`, {
+          method: 'POST',
+          headers: { apikey: anon, Authorization: `Bearer ${anon}`, 'Content-Type': 'application/json' },
+          body,
+        });
+      }
+    }
   } catch {
-    // tracing must never break the flow — swallow everything
+    // swallowed by contract
   }
 }
