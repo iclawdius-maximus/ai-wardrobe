@@ -74,6 +74,16 @@ export function AvatarBuildStage({
   });
   const startedUriRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Refs mirroring isActive/bodyDraft so the effect CLEANUP can distinguish
+  // "stage really left" (abort the run) from "a background state change
+  // re-fired this effect" (KEEP the in-flight run alive — aborting it here
+  // killed uploads silently after mid-run re-renders; J incident 2026-12-24:
+  // capture landed, engine POST never sent, zero error surfaced).
+  const stageAliveRef = useRef<boolean>(false);
+  const isActiveRef = useRef<boolean>(isActive);
+  isActiveRef.current = isActive;
+  const draftUriRef = useRef<string | null | undefined>(bodyDraft?.localUri);
+  draftUriRef.current = bodyDraft?.localUri;
 
   useEffect(() => {
     if (!isActive || !bodyDraft?.localUri) return;
@@ -84,9 +94,23 @@ export function AvatarBuildStage({
       return;
     }
     const runKey = `${bodyDraft.localUri}|${retrySeed}`;
-    if (startedUriRef.current === runKey) return;
+    if (startedUriRef.current === runKey) {
+      // A background state change re-fired the effect while the run is already
+      // in flight for this exact capture. Do NOT restart, and keep a cleanup
+      // that only aborts when the stage REALLY leaves (refs, not closures —
+      // this effect instance has no live clock/controller of its own).
+      void traceEvent(subjectId, 's2_effect_skip_already_running', {});
+      return () => {
+        if (!isActiveRef.current || !draftUriRef.current) {
+          void traceEvent(subjectId, 's2_effect_cleanup_skip_path_abort', {});
+          startedUriRef.current = null;
+          abortRef.current?.abort();
+        }
+      };
+    }
 
     startedUriRef.current = runKey;
+    stageAliveRef.current = true;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setRunning(true);
@@ -146,10 +170,21 @@ export function AvatarBuildStage({
 
     return () => {
       clearInterval(clock);
-      void traceEvent(subjectId, 's2_effect_cleanup_abort', {
+      // Only abort when the stage REALLY left (isActive false / draft cleared).
+      // A mere state-change re-fire (avatar hydration completing mid-run) must
+      // keep the in-flight run alive — this abort was the silent upload killer.
+      const stageReallyLeft = !isActiveRef.current || !draftUriRef.current;
+      void traceEvent(subjectId, 's2_effect_cleanup', {
+        stageReallyLeft,
         wasStarted: startedUriRef.current === runKey,
       });
-      ctrl.abort();
+      if (stageReallyLeft) {
+        stageAliveRef.current = false;
+        startedUriRef.current = null;
+        ctrl.abort();
+      } else {
+        stageAliveRef.current = false;
+      }
     };
   }, [isActive, bodyDraft?.localUri, avatar, subjectId, setAvatar, retrySeed]);
 
