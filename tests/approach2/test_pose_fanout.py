@@ -1114,7 +1114,7 @@ def test_avatar_complete_missing_avatar_uri_skips_cleanly() -> None:
 
     res = orch.on_avatar_complete(av_job)
     assert res == {"enqueued": [], "skipped": ["missing_avatar"]}
-    assert orch.reconcile_subject(subject_id) == {"advanced": 0, "promoted": 0}
+    assert orch.reconcile_subject(subject_id) == {"advanced": 0, "promoted": 0, "backfilled": 0}
 
     all_jobs = repo.list_jobs_for_subject(subject_id, limit=50)
     assert [j for j in all_jobs if j["job_type"] == "avatar_pose"] == []
@@ -1133,6 +1133,59 @@ def test_avatar_complete_missing_avatar_uri_skips_cleanly() -> None:
         for j in repo.list_jobs_for_subject("subj_av_failed", limit=50)
         if j["job_type"] == "avatar_pose"
     ] == []
+
+
+def test_reconcile_backfills_missing_garment_pose_renders_for_cached_poses() -> None:
+    """Incident 2026-12-24: pose twins completed with stale `chained_garments` (subject
+    purge) leave completed poses with ZERO pose-scoped garment layers. Reconcile must
+    re-chain `garment_pose_render` for the subject's CURRENT digitize jobs, idempotently.
+    """
+    repo = Approach2Repository()
+    subject_id = "subj_backfill"
+    avatar_id = _seed_subject_with_avatar(repo, subject_id)
+    orch = PoseFanoutOrchestrator(repo)
+
+    # Stale chained garment (purged) + a CURRENT digitized garment that never chained
+    pose_job = repo.enqueue_job(
+        job_type="avatar_pose",
+        engine="track1_qwen",
+        payload={
+            "avatar_id": avatar_id,
+            "subject_id": subject_id,
+            "pose_id": "three_quarter_turn",
+            "chained_garments": [{"garment_id": "g_purged_old"}],
+        },
+    )
+    repo.update_job(
+        str(pose_job["id"]),
+        {
+            "status": "complete",
+            "stage": "complete",
+            "render_uri": "https://cdn.example.com/captures/subj_backfill/poses/three_quarter_turn/avatar_pose.png",
+            "result": {"chain_dispatched": True, "pose_uri": "https://cdn.example.com/captures/subj_backfill/poses/three_quarter_turn/avatar_pose.png"},
+        },
+    )
+    dig = _create_completed_digitize_job(
+        repo, subject_id=subject_id, avatar_id=avatar_id, garment_id="g_tee_now"
+    )
+    # Simulate the incident state: the digitize job's own fan-out hook already fired
+    # (marked dispatched) but chained against a stale/purged pose state, so the
+    # pose-scoped layer was never rendered. The backfill must catch this case.
+    repo.update_job(str(dig["id"]), {"result": {"fanout_dispatched": True}})
+
+    res = orch.reconcile_subject(subject_id)
+    assert res["backfilled"] == 1
+    renders = [
+        j
+        for j in repo.list_jobs_for_subject(subject_id, limit=50)
+        if j["job_type"] == "garment_pose_render"
+    ]
+    assert len(renders) == 1
+    assert renders[0]["payload"]["garment_id"] == "g_tee_now"
+    assert renders[0]["payload"]["pose_id"] == "three_quarter_turn"
+
+    # Idempotent: a second reconcile enqueues nothing new (layer in-flight dedup)
+    assert orch.reconcile_subject(subject_id)["backfilled"] == 0
 
 
 def test_worker_reconcile_hook_fires_on_avatar_job_completion(

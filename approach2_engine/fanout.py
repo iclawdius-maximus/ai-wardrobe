@@ -618,5 +618,65 @@ class PoseFanoutOrchestrator:
             ):
                 self.on_garment_digitize_complete(job)
                 advanced += 1
+        backfilled = self._backfill_missing_garment_pose_renders(sid)
         promoted = self.promote_waiting_fanout_jobs(sid)
-        return {"advanced": advanced, "promoted": len(promoted)}
+        return {"advanced": advanced, "promoted": len(promoted), "backfilled": backfilled}
+
+    def _backfill_missing_garment_pose_renders(self, subject_id: str) -> int:
+        """Self-heal (incident 2026-12-24): pose twins can complete with stale or empty
+        `chained_garments` (subject purge re-pointing, digitize racing its own avatar_pose
+        chain), leaving a completed pose twin with ZERO pose-scoped garment layers —
+        Mirror then shows a posed but unclothed body. This re-chains `garment_pose_render`
+        for the subject's CURRENT completed digitize jobs on each cached non-neutral pose.
+
+        Idempotent: `_enqueue_garment_pose_render` skips already-cached layers and dedups
+        against active jobs, so each (garment, pose) renders exactly once — safe to run on
+        every reconcile (subject purge reconciliation, autoscaler tick, worker nudge).
+        """
+        sid = str(subject_id or "").strip()
+        if not sid:
+            return 0
+        jobs = self.store.list_jobs_for_subject(sid, limit=100)
+        # list_jobs_for_subject is newest-first; keep the NEWEST usable digitize per garment
+        latest_digitize_by_garment: Dict[str, Dict[str, Any]] = {}
+        avatar_ids: List[str] = []
+        for job in jobs:
+            if str(job.get("job_type") or "") != "garment_digitize":
+                continue
+            if (
+                str(job.get("status") or "").strip().lower() not in ("complete", "usable")
+                and str(job.get("stage") or "").strip().lower() != "usable"
+            ):
+                continue
+            payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+            gid = str(payload.get("garment_id") or "").strip()
+            if not gid or gid in latest_digitize_by_garment:
+                continue
+            latest_digitize_by_garment[gid] = job
+            aid = str(payload.get("avatar_id") or "").strip()
+            if aid and aid not in avatar_ids:
+                avatar_ids.append(aid)
+        if not latest_digitize_by_garment or not avatar_ids:
+            return 0
+        enqueued = 0
+        for avatar_id in avatar_ids:
+            for pose in get_active_non_neutral_poses():
+                cached_pose = self.store.get_cached_avatar_pose(avatar_id, pose.pose_id)
+                if not (cached_pose and cached_pose.get("render_uri")):
+                    continue
+                for dig in latest_digitize_by_garment.values():
+                    spec = self._build_garment_spec_from_digitize_job(dig)
+                    if spec is None:
+                        continue
+                    rjob = self._enqueue_garment_pose_render(
+                        subject_id=sid,
+                        avatar_id=avatar_id,
+                        pose_id=pose.pose_id,
+                        pose_avatar_uri=str(cached_pose["render_uri"]),
+                        garment_spec=spec,
+                    )
+                    if rjob is not None:
+                        enqueued += 1
+        if enqueued:
+            self._nudge()
+        return enqueued
