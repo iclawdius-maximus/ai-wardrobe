@@ -453,6 +453,45 @@ export async function fetchAvatarPoses(
   }
 }
 
+/**
+ * On-demand pose generation: `POST /v2/avatar/{avatar_id}/poses/{pose_id}`.
+ * The engine's `ensure_avatar_pose` is idempotent — cache hit returns `complete`
+ * with `image_uri`, an active job dedups, otherwise an `avatar_pose` job is enqueued.
+ * Returns the parsed response, or `null` gracefully on error so Mirror never blocks.
+ */
+export async function requestAvatarPose(
+  avatarId: string,
+  poseId: PoseId | string,
+  signal?: AbortSignal,
+): Promise<{
+  status: string;
+  cacheHit: boolean;
+  imageUri: string | null;
+  jobId: string | null;
+} | null> {
+  const cleanId = avatarId.trim();
+  const cleanPose = String(poseId ?? '').trim();
+  if (!cleanId || !cleanPose) return null;
+  try {
+    const res = await fetch(
+      `${ENGINE_BASE_URL}/v2/avatar/${encodeURIComponent(cleanId)}/poses/${encodeURIComponent(cleanPose)}`,
+      { method: 'POST', signal: withPostTimeout(signal) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, unknown>;
+    return {
+      status: String(data.status ?? 'pending'),
+      cacheHit: Boolean(data.cache_hit),
+      imageUri: typeof data.image_uri === 'string' ? data.image_uri : null,
+      jobId: typeof data.job_id === 'string' ? data.job_id : null,
+    };
+  } catch {
+    if (signal?.aborted) return null;
+    console.warn('[staged] requestAvatarPose failed:', cleanPose);
+    return null;
+  }
+}
+
 function normalizeQueueStatus(raw: unknown): QueueJobStatus {
   const val = String(raw ?? '').trim().toLowerCase();
   if (val === 'running' || val === 'complete' || val === 'failed') return val;

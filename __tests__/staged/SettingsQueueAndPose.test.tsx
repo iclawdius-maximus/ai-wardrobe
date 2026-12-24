@@ -29,9 +29,16 @@ jest.mock('expo-image-picker', () => ({
 }));
 
 jest.mock('../../app/staged/services/stagedPipeline', () => ({
+  POLL_INTERVAL_MS: 5_000,
   fetchAvatarLayerAssets: jest.fn().mockResolvedValue([]),
   fetchAvatarPoses: jest.fn().mockResolvedValue([]),
   fetchSubjectJobs: jest.fn().mockResolvedValue([]),
+  requestAvatarPose: jest.fn().mockResolvedValue({
+    status: 'pending',
+    cacheHit: false,
+    imageUri: null,
+    jobId: null,
+  }),
   runOutfitRenderStage: jest.fn().mockResolvedValue({
     outfitId: 'out_1',
     renderUri: 'https://cdn.example.com/render.png',

@@ -14,8 +14,10 @@ import type { AvatarLayerAsset } from '../../../lib/approach2/types';
 import { ICON_SETTINGS_INK } from '../components/StudioIcons';
 import { TelemetryChip } from '../components/TelemetryChip';
 import {
+  POLL_INTERVAL_MS,
   fetchAvatarLayerAssets,
   fetchAvatarPoses,
+  requestAvatarPose,
   runOutfitRenderStage,
 } from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
@@ -614,6 +616,7 @@ export function MirrorStage() {
     Record<string, LayerVariantsMap>
   >({});
   const [avatarPosesById, setAvatarPosesById] = useState<Record<string, AvatarPoseSummary>>({});
+  const poseRequestsInFlightRef = useRef<Set<string>>(new Set());
   const [settlingCount, setSettlingCount] = useState(0);
   const [comboRenderUri, setComboRenderUri] = useState<string | null>(null);
   const [renderInProgress, setRenderInProgress] = useState(false);
@@ -634,6 +637,7 @@ export function MirrorStage() {
     setLayerVariantsByGarmentId({});
     setPoseLayerVariantsByPose({});
     setAvatarPosesById({});
+    poseRequestsInFlightRef.current.clear();
     setSelectedPoseId(NEUTRAL_POSE_ID);
     setPoseMenuOpen(false);
     if (!avatarId) {
@@ -701,6 +705,81 @@ export function MirrorStage() {
       ctrl.abort();
     };
   }, [avatarId, selectedPoseId, poseMenuOpen]);
+
+  // On-demand pose generation (2026-12-24): the app previously only ever *fetched*
+  // pose status — a pose the avatar-completion fan-out never generated stayed
+  // `not_generated` forever, so selecting it silently fell back to Neutral.
+  // Selecting/opening such a pose now calls the engine's idempotent
+  // POST /v2/avatar/{id}/poses/{pose_id} (cache hit → complete, active job →
+  // dedup, else enqueue `avatar_pose`).
+  const ensurePoseGeneration = useCallback(
+    (poseId: string) => {
+      if (!avatarId || poseId === NEUTRAL_POSE_ID) return;
+      if (poseRequestsInFlightRef.current.has(poseId)) return;
+      const summary = avatarPosesById[poseId];
+      if (summary?.status === 'complete') return;
+      // A pending/running engine job is already in flight — the poll effect below
+      // will pick it up; don't re-POST (even if the job id hasn't propagated yet).
+      if (summary && (summary.status === 'pending' || summary.status === 'running' ||
+        (summary.jobId && summary.status !== 'failed'))) return;
+
+      poseRequestsInFlightRef.current.add(poseId);
+      requestAvatarPose(avatarId, poseId)
+        .then((res) => {
+          setAvatarPosesById((prev) => ({
+            ...prev,
+            [poseId]: {
+              avatarId,
+              poseId,
+              label: P1_POSE_CATALOG.find((p) => p.poseId === poseId)?.label ?? poseId,
+              status: res?.status ?? summary?.status ?? 'not_generated',
+              imageUri: res?.imageUri ?? summary?.imageUri ?? null,
+              jobId: res?.jobId ?? summary?.jobId ?? null,
+              error: null,
+            },
+          }));
+        })
+        .finally(() => {
+          poseRequestsInFlightRef.current.delete(poseId);
+        });
+    },
+    [avatarId, avatarPosesById],
+  );
+
+  // Opening the pose menu eagerly requests any missing non-neutral pose twins so
+  // the ready-dots go pending → complete live instead of on a dead end.
+  useEffect(() => {
+    if (!poseMenuOpen) return;
+    for (const pose of P1_POSE_CATALOG) {
+      ensurePoseGeneration(pose.poseId);
+    }
+  }, [poseMenuOpen, ensurePoseGeneration]);
+
+  // Live poll while a non-neutral pose is selected but not ready yet (pending job).
+  useEffect(() => {
+    if (!avatarId || selectedPoseId === NEUTRAL_POSE_ID) return;
+    if (avatarPosesById[selectedPoseId]?.status === 'complete') return;
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const interval = setInterval(async () => {
+      try {
+        const poses = await fetchAvatarPoses(avatarId, ctrl.signal);
+        if (cancelled || !Array.isArray(poses)) return;
+        const map: Record<string, AvatarPoseSummary> = {};
+        for (const p of poses) {
+          if (p?.poseId) map[p.poseId] = p;
+        }
+        setAvatarPosesById((prev) => ({ ...prev, ...map }));
+      } catch {
+        // Graceful: keep polling; neutral fallback stays in place meanwhile.
+      }
+    }, POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      ctrl.abort();
+    };
+  }, [avatarId, selectedPoseId, avatarPosesById]);
 
   const selectedGarments = useMemo(() => {
     const picked = garments.filter((g) => activeLayerIds.includes(g.garmentId));
@@ -1155,6 +1234,7 @@ export function MirrorStage() {
                           isSelected && styles.poseOptionSelected,
                         ]}
                         onPress={() => {
+                          ensurePoseGeneration(pose.poseId);
                           setSelectedPoseId(pose.poseId);
                           setPoseMenuOpen(false);
                         }}
