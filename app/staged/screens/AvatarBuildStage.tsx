@@ -19,6 +19,7 @@ import {
   type StageErrorPresentation,
 } from '../utils/stageErrors';
 import { isValidBodyPhotoUrl } from '../utils/bodyPhoto';
+import { traceEvent } from '../../../lib/approach2/trace';
 
 interface AvatarBuildStageProps {
   isActive: boolean;
@@ -76,8 +77,12 @@ export function AvatarBuildStage({
 
   useEffect(() => {
     if (!isActive || !bodyDraft?.localUri) return;
+    void traceEvent(subjectId, 's2_effect_start', { localUri: String(bodyDraft.localUri).slice(-24) });
     // Skip re-running if we already built an avatar for this exact capture
-    if (avatar && avatar.localFrontUri === bodyDraft.localUri) return;
+    if (avatar && avatar.localFrontUri === bodyDraft.localUri) {
+      void traceEvent(subjectId, 's2_effect_skip_avatar_ready', {});
+      return;
+    }
     const runKey = `${bodyDraft.localUri}|${retrySeed}`;
     if (startedUriRef.current === runKey) return;
 
@@ -141,6 +146,9 @@ export function AvatarBuildStage({
 
     return () => {
       clearInterval(clock);
+      void traceEvent(subjectId, 's2_effect_cleanup_abort', {
+        wasStarted: startedUriRef.current === runKey,
+      });
       ctrl.abort();
     };
   }, [isActive, bodyDraft?.localUri, avatar, subjectId, setAvatar, retrySeed]);

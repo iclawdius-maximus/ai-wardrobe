@@ -17,6 +17,7 @@ import type {
   SavedOutfit,
 } from '../types';
 import { fetchExistingBodyPhotoFromSupabase } from '../utils/bodyPhoto';
+import { traceEvent } from '../../../lib/approach2/trace';
 
 const STORAGE_KEY = '@ai_wardrobe_staged_v1';
 
@@ -138,6 +139,14 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
         if (!loadedAvatar) {
           const remoteAvatar = await fetchExistingBodyPhotoFromSupabase(loadedSubjectId);
           if (!mounted) return;
+          void traceEvent(
+            String(loadedSubjectId ?? 'unknown'),
+            'store_hydrate_remote',
+            {
+              found: Boolean(remoteAvatar),
+              subj: String(remoteAvatar?.subjectId ?? '').slice(-16),
+            },
+          );
           if (remoteAvatar) {
             loadedAvatar = remoteAvatar;
             if (remoteAvatar.subjectId) {
@@ -164,8 +173,11 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
         } else if (loadedAvatar) {
           setStageIndexState(2);
         }
-      } catch {
+      } catch (hydrateErr) {
         // Fresh state fallback
+        void traceEvent('unknown', 'store_hydrate_error', {
+          msg: String((hydrateErr as Error)?.message ?? hydrateErr).slice(0, 140),
+        });
       } finally {
         if (mounted) setHydrated(true);
       }

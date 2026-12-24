@@ -11,6 +11,7 @@
  */
 
 import { parseAvatarLayersPayload } from '../../../lib/approach2/pipeline';
+import { traceEvent } from '../../../lib/approach2/trace';
 import type { AvatarLayerAsset } from '../../../lib/approach2/types';
 import {
   enqueueJob,
@@ -576,7 +577,16 @@ export async function runAvatarBuildStage(
     });
 
     // Upload to Supabase Storage `approach2-artifacts/captures/<subjectId>/<ts>_front.jpg`
-    const frontImageUrl = await uploadCaptureImage(subjectId, 'front', localFrontUri);
+    let frontImageUrl: string;
+    try {
+      frontImageUrl = await uploadCaptureImage(subjectId, 'front', localFrontUri);
+    } catch (upErr) {
+      void traceEvent(subjectId, 's2_upload_fail', {
+        msg: String((upErr as Error)?.message ?? upErr).slice(0, 160),
+      });
+      throw upErr;
+    }
+    void traceEvent(subjectId, 's2_upload_ok', { url: frontImageUrl.slice(-48) });
     throwIfAborted(callbacks.signal);
 
     let avatarId = `av_${subjectId}_mode3a`;
@@ -587,6 +597,7 @@ export async function runAvatarBuildStage(
     let stageEstimates: Record<string, number> | undefined;
 
     // Submit to Fly Engine POST /v2/avatar (mode3a)
+    void traceEvent(subjectId, 's2_engine_post_start', {});
     try {
       const res = await fetch(`${ENGINE_BASE_URL}/v2/avatar`, {
         method: 'POST',
@@ -598,9 +609,11 @@ export async function runAvatarBuildStage(
         }),
         signal: withPostTimeout(callbacks.signal),
       });
+      void traceEvent(subjectId, 's2_engine_post_result', { status: res.status });
       if (res.ok) {
         const data = (await res.json()) as Record<string, unknown>;
         if (typeof data.avatar_id === 'string') avatarId = data.avatar_id;
+        void traceEvent(subjectId, 's2_engine_admitted', { jobId: String(data.job_id ?? '').slice(0, 8) });
         if (typeof data.job_id === 'string') jobId = data.job_id;
         if (data.measurements_cm && typeof data.measurements_cm === 'object') {
           measurementsCm = data.measurements_cm as Record<string, number>;
@@ -614,6 +627,10 @@ export async function runAvatarBuildStage(
         stageEstimates = parseStageEstimates(data.stage_estimates);
       }
     } catch (err) {
+      void traceEvent(subjectId, 's2_engine_post_error', {
+        name: err instanceof Error ? err.name : typeof err,
+        msg: String((err as Error)?.message ?? err).slice(0, 120),
+      });
       if (err instanceof DOMException && err.name === 'TimeoutError') {
         console.warn('[staged] engine POST timed out after', ENGINE_POST_TIMEOUT_MS, 'ms — falling back to direct Supabase enqueue');
       } else if (
@@ -627,12 +644,20 @@ export async function runAvatarBuildStage(
 
     // Fallback: enqueue directly into Supabase `approach2_jobs`
     if (!jobId) {
-      jobId = await enqueueJob('avatar', {
-        avatar_id: avatarId,
-        subject_id: subjectId,
-        front_image_url: frontImageUrl,
-        mode: 'mode3a',
-      });
+      try {
+        jobId = await enqueueJob('avatar', {
+          avatar_id: avatarId,
+          subject_id: subjectId,
+          front_image_url: frontImageUrl,
+          mode: 'mode3a',
+        });
+        void traceEvent(subjectId, 's2_enqueue_ok', { jobId: jobId.slice(0, 8) });
+      } catch (enqErr) {
+        void traceEvent(subjectId, 's2_enqueue_fail', {
+          msg: String((enqErr as Error)?.message ?? enqErr).slice(0, 160),
+        });
+        throw enqErr;
+      }
     }
 
     callbacks.onJobUpdate?.({
@@ -649,6 +674,10 @@ export async function runAvatarBuildStage(
       pollIntervalMs: LIVE_STAGE_POLL_INTERVAL_MS,
       estimatedSec,
       stageEstimates,
+    });
+    void traceEvent(subjectId, 's2_poll_done', {
+      status: done.status,
+      err: String(done.error ?? '').slice(0, 100),
     });
     if (done.status === 'failed') {
       throw new NonRetryableStageError(done.error || 'AVATAR_BUILD_FAILED');

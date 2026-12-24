@@ -22,6 +22,7 @@ import { useWardrobe } from '../state/wardrobeStore';
 import { RADIUS, SPACING, STUDIO } from '../theme';
 import { isValidBodyPhotoUrl, type BodyPhotoSource } from '../utils/bodyPhoto';
 import { checkBodyCaptureFrame } from '../utils/frameCoverage';
+import { traceEvent } from '../../../lib/approach2/trace';
 
 interface BodyCaptureStageProps {
   isActive: boolean;
@@ -44,6 +45,7 @@ export function BodyCaptureStage({
   onKeepExistingPhoto,
 }: BodyCaptureStageProps) {
   const {
+    subjectId,
     avatar,
     setBodyDraft,
     graduated,
@@ -69,6 +71,11 @@ export function BodyCaptureStage({
 
   const commitCaptureAndAdvance = (uri: string, width?: number, height?: number) => {
     console.log('[staged:s1] accept: setBodyDraft + advance to Stage 2');
+    void traceEvent(String(subjectId ?? 'unknown'), 's1_commit_advance', {
+      uri: uri.slice(-24),
+      width: width ?? 0,
+      height: height ?? 0,
+    });
     setPendingSoftCapture(null);
     setTip(null);
     setBodyDraft({ localUri: uri, width, height });
