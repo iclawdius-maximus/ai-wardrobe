@@ -11,6 +11,7 @@ import { StagedFlowScreen } from './staged/StagedFlowScreen';
 import { WardrobeProvider, useWardrobe } from './staged/state/wardrobeStore';
 import { STUDIO } from './staged/theme';
 import AutoUpdateOverlay from '../lib/ota/AutoUpdateOverlay';
+import { traceEvent } from '../lib/approach2/trace';
 import {
   KEEP_ALIVE_INTERVAL_MS,
   releasePodKeepAlive,
