@@ -5,7 +5,7 @@ primary_region = 'iad'
   dockerfile = 'approach2_engine/Dockerfile'
 
 [env]
-  APPROACH2_ENGINE_VERSION = 'a2-v2.4'
+  APPROACH2_ENGINE_VERSION = 'a2-v2.5'
   PORT = '8080'
   VLM_PROVIDER = 'local_qwen25vl'
 
