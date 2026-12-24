@@ -677,7 +677,8 @@ class Approach2Worker:
             # v100 (J directive 2026-12-23): beautify REMOVED. The body upload
             # goes through BACKGROUND REMOVAL ONLY (BiRefNet matte in the
             # downstream cutout stage). rgb is untouched here.
-            rgb = work_rgb
+            # v101 fix: v100 left a dangling `rgb = work_rgb` reference after
+            # the polish deletion -> unconditional NameError on every avatar job.
             if mode == "mode3b":
                 norm_rgb = self.track1_qwen.normalize_avatar_mode3b(rgb)
                 stage_history.append({"stage": "normalize", "seconds": round(time.monotonic() - t_cut, 2)})
@@ -708,6 +709,30 @@ class Approach2Worker:
                 },
             )
             preview_uri = self._save_and_upload_png(avatar_rgb, job_id, "avatar_twin.png")
+
+            # v101 (J directive 2026-12-23): the raw body capture is transient.
+            # Once the studio twin is persisted, delete the capture from storage
+            # and re-point subject.avatar_preview_uri at the twin so no consumer
+            # (resolve_avatar_uri fallback, app "existing photo") ever holds a
+            # URL that 404s. Best-effort: deletion failure never fails the job.
+            capture_deleted = False
+            if self.supa is not None:
+                if front_url:
+                    try:
+                        capture_deleted = bool(
+                            self.supa.delete_object_from_public_url(str(front_url))
+                        )
+                        if capture_deleted:
+                            log(f"Deleted raw body capture after twin persist: {front_url}")
+                    except Exception as cap_exc:
+                        log(f"WARN raw capture delete failed (kept, review manually): {cap_exc}")
+                try:
+                    self.supa.update_subject_avatar_preview(
+                        str(payload.get("avatar_id") or ""), preview_uri
+                    )
+                except Exception as subj_exc:
+                    log(f"WARN subject avatar_preview_uri re-point failed: {subj_exc}")
+
             return {
                 "stage": "complete",
                 "render_uri": preview_uri,
@@ -715,7 +740,7 @@ class Approach2Worker:
                     "avatar_id": payload.get("avatar_id"),
                     "preview_uri": preview_uri,
                     "method": method,
-                    "polish": polish_meta,
+                    "capture_deleted": capture_deleted,
                     "body_height_px": perc.body_height_px,
                     "stage_estimates": stage_estimates,
                     "stage_history": stage_history,
@@ -2030,6 +2055,10 @@ class Approach2Worker:
                         log(f"Failed job={job_id} error={err_msg} vram={self.vram.telemetry()}")
                     else:
                         log(f"Completed job={job_id} vram={self.vram.telemetry()}")
+                    # v101 (J directive 2026-12-23): re-arm the idle clock at
+                    # completion so the pod lingers exactly post_job_exit_sec
+                    # (120s) AFTER the job finishes, not from claim time.
+                    last_active_ts = time.time()
                     # B1: fire-and-forget reconcile hook on completion/failure of fanout-linked jobs
                     claimed_payload = claimed.get("payload") if isinstance(claimed.get("payload"), dict) else {}
                     claimed_sid = (

@@ -240,6 +240,58 @@ class Approach2SupabaseClient:
         resp.raise_for_status()
         return f"{self.url}/storage/v1/object/public/{self.bucket}/{encoded}"
 
+    def delete_object_from_public_url(self, public_url: str) -> Optional[str]:
+        """Delete a storage object given its public URL (v101, J directive 2026-12-23).
+
+        Returns the deleted bucket path, or None when the URL is not a public
+        object URL of this bucket (e.g. external URI — nothing deleted).
+        Best-effort contract: a missing object (404) counts as deleted.
+        """
+        if not isinstance(public_url, str):
+            return None
+        marker = f"/storage/v1/object/public/{self.bucket}/"
+        idx = public_url.find(marker)
+        if idx < 0:
+            return None
+        tail = public_url[idx + len(marker):].split("?")[0]
+        if not tail:
+            return None
+        path = quote(tail, safe="/")
+        resp = self.session.delete(
+            f"{self.url}/storage/v1/object/{self.bucket}/{path}",
+            timeout=self.timeout,
+        )
+        if resp.status_code in (200, 404):
+            return tail
+        resp.raise_for_status()
+        return tail
+
+    def update_subject_avatar_preview(self, subject_or_avatar_id: str, preview_uri: str) -> None:
+        """Re-point subject.avatar_preview_uri at a still-live URL (v101).
+
+        Used after the raw capture is deleted so the subject row (fallback
+        surface for avatar previews and app-side \"existing photo\") never
+        references a 404ing object. Accepts subject_id or avatar_id
+        (`av_<subject_id>_<mode>`); no-op when neither parses.
+        """
+        if not subject_or_avatar_id or not preview_uri:
+            return
+        sid = str(subject_or_avatar_id).strip()
+        if sid.startswith("av_"):
+            sid = subject_id_from_avatar_id(sid) or ""
+            if not sid:
+                return
+        url = f"{self._rest('approach2_subjects')}?subject_id=eq.{quote(sid, safe='')}"
+        resp = self.session.patch(
+            url,
+            json={
+                "avatar_preview_uri": preview_uri,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+
     def download_bytes(self, url: str) -> bytes:
         resp = self.session.get(url, timeout=self.timeout)
         resp.raise_for_status()

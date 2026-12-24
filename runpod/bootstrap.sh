@@ -92,7 +92,7 @@ if [ -n "${BUNDLE_URL:-}" ]; then
 else
   BUNDLE_URL_SOURCE="default"
 fi
-BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v100.zip}"
+BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v101.zip}"
 export BUNDLE_URL
 if [[ "$BUNDLE_URL" =~ a2_worker_bundle_(v[0-9a-z]+)\.zip ]]; then
   BUNDLE_VERSION="${BASH_REMATCH[1]}"
@@ -501,7 +501,7 @@ PY
 
 echo "[bootstrap] starting worker (render job claims from Supabase queue)"
 cd /workspace/ai-wardrobe-a2
-python3 -u -m approach2_worker.worker --active-poll 2 --idle-poll 10 --post-job-exit 60
+python3 -u -m approach2_worker.worker --active-poll 2 --idle-poll 10 --post-job-exit 120
 WORKER_RC=$?
 echo "[bootstrap] worker exited rc=$WORKER_RC at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # J directive 2026-12-03: pod self-terminate after worker exit so billing stops

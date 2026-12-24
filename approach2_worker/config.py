@@ -14,7 +14,7 @@ from typing import Dict
 # --- Google Drive Persistent Weight Cache (V2 §5B) ---
 DEFAULT_DRIVE_CACHE_DIR = "/content/drive/MyDrive/ai-wardrobe-a2-cache"
 
-WORKER_BUNDLE_VERSION = "v100"
+WORKER_BUNDLE_VERSION = "v101"
 DEFAULT_STORAGE_BUCKET = "approach2-artifacts"
 DEFAULT_ENGINE_URL = "https://ai-wardrobe-approach2-engine.fly.dev"
 FLATLAY_SKIP_NORMALIZE_CONFIDENCE: float = 0.90
@@ -31,7 +31,9 @@ IDLE_POLL_SECONDS: float = 10.0
 ACTIVE_BURST_WINDOW_SECONDS: float = 120.0
 # J directive 2026-12-03: worker self-exits this many seconds after its last
 # job completes with no further work; container exit stops pod billing.
-POST_JOB_EXIT_SECONDS: float = 60.0
+# J directive 2026-12-23: linger raised 60s -> 120s (pod lives max ~2min after
+# its last job, then exits and RunPod self-terminates it).
+POST_JOB_EXIT_SECONDS: float = 120.0
 DEFAULT_STALE_JOB_MINUTES: int = 20
 
 # --- Exact Off-the-Shelf Model IDs from V2 §2 & §4 ---

@@ -213,3 +213,26 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
   but InstantID identity conditioning in the vendored img2img path produces zero facial
   influence regardless of encoder (bug #17 unresolved). Background removal (BiRefNet) —
   the only surviving transform — is proven in production.
+
+# 2026-12-23 ~19:00 EST — bug #18 (v100 deletion left dangling refs — caught pre-GPU)
+- Zero-GPU audit of committed v100 found the avatar handler still contained
+  `rgb = work_rgb` (undefined) and a `"polish": polish_meta` result key (undefined)
+  — leftovers of the beautify deletion. Python compiles fine (late binding), but the
+  first funded v100 `avatar` job would have died with unconditional NameError at the
+  handler's first line, after the full ~4-min cold bootstrap. Exactly the failure
+  class KNOWN_BUGS rule #1 (zero-GPU preflight) exists to catch — this time caught
+  on the iMac before any GPU burn.
+- v101 fix: refs removed; result key replaced with `capture_deleted` telemetry.
+- Lesson reinforced: compile-OK is NOT name-check-OK. Pyflakes (or AST name audit)
+  on every changed worker file is now part of the pre-bundle gate.
+
+# 2026-12-23 ~19:05 EST — v101 (J directives: capture deletion + 120s pod linger)
+1. Raw body capture deletion: after `avatar_twin.png` is persisted, the worker
+   deletes the original capture object from `approach2-artifacts` (best-effort;
+   delete failure NEVER fails the job) and re-points `subject.avatar_preview_uri`
+   at the live twin URL so no consumer ever holds a 404ing reference. Failed jobs
+   keep their capture (entitlement/correctness invariant: failure consumes nothing).
+2. Pod linger: `POST_JOB_EXIT_SECONDS` 60s -> 120s AND the idle clock is re-armed
+   at job completion, so a pod stays active for a full 120s AFTER its last job
+   finishes, then exits and RunPod self-terminates (v100 pod was v62: pods: none
+   at audit time; next claim after ship = v101 pod).
