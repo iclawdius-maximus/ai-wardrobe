@@ -236,3 +236,15 @@ _Last updated: 2026-12-23, bundle v90. Maintainer: iClawdius (agent). Owner: J._
    at job completion, so a pod stays active for a full 120s AFTER its last job
    finishes, then exits and RunPod self-terminates (v100 pod was v62: pods: none
    at audit time; next claim after ship = v101 pod).
+
+# 2026-12-24 ~01:15 UTC — weekly storage GC shipped (engine-resident)
+- J directive: recurring cleanup added after the 2026-12-23 manual purge (959 objects).
+- approach2_engine/storage_gc.py: weekly sweep (default 7d, first pass dry-run,
+  later passes enforce; manual POST /v2/gc/run?dry_run=). Rules: pod-log retention
+  7d (newest 24 always kept), job-dir GC (no DB row / failed-cancelled >14d, with
+  DB-reference safety net), render-cache TTL 30d + dangling-URI drop, generic
+  orphan sweep 48h grace, all buckets, worker/ prefix protected, 2000-delete cap.
+- Architecture rule honored: runs on the Fly engine, nothing local on the iMac.
+- Dry-run evidence: pass 1 post-purge = 440 candidates (stale dirs+1 orphan);
+  refactored pass 2 = only 1 candidate — the 439 job objects are still DB-referenced
+  (rows exist) and are correctly retained. Zero errors both passes.

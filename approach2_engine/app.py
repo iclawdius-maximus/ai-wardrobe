@@ -13,6 +13,7 @@ Endpoints implemented exactly per docs/APPROACH-2-RECOMMENDATION-V2.md §5A:
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import asyncio
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -29,6 +30,7 @@ from approach2_worker.poses import (
 
 from .autoscaler import RunPodAutoscaler
 from .cache_key import build_compiled_plan, compute_avatar_hash, compute_outfit_cache_key
+from .storage_gc import StorageGC
 from .config import EngineConfig, load_engine_config
 from .fanout import (
     PoseFanoutOrchestrator,
@@ -126,13 +128,41 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
     autoscaler = RunPodAutoscaler(cfg=cfg, store=store)
     fanout = PoseFanoutOrchestrator(store=store, on_nudge=autoscaler.nudge)
     autoscaler.set_reconcile_callback(fanout.reconcile_subject)
+    gc = StorageGC(
+        cfg.supabase_url,
+        cfg.supabase_service_key,
+        pod_log_retention_days=cfg.gc_pod_log_retention_days,
+        terminal_job_retention_days=cfg.gc_terminal_job_retention_days,
+        orphan_grace_sec=cfg.gc_orphan_grace_sec,
+        render_cache_ttl_days=cfg.gc_render_cache_ttl_days,
+        max_deletes_per_sweep=cfg.gc_max_deletes_per_sweep,
+    )
+    gc_task: Optional[asyncio.Task] = None
+
+    async def _gc_loop() -> None:
+        """Weekly storage GC. First pass is dry_run (report-only), subsequent
+        passes enforce. Cadence: cfg.gc_interval_sec (default 7d)."""
+        first = True
+        while True:
+            try:
+                if cfg.gc_enabled:
+                    gc.sweep(dry_run=first)  # first pass observes, later passes enforce
+                    first = False
+            except Exception as exc:  # noqa: BLE001 — GC must never take the engine down
+                print(f"[storage-gc] loop error: {exc}", flush=True)
+            await asyncio.sleep(cfg.gc_interval_sec)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        nonlocal gc_task
         autoscaler.start()
+        if cfg.gc_enabled:
+            gc_task = asyncio.get_event_loop().create_task(_gc_loop())
         try:
             yield
         finally:
+            if gc_task is not None:
+                gc_task.cancel()
             await autoscaler.stop()
 
     app = FastAPI(
@@ -158,11 +188,19 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             "ok": True,
             "engine_version": cfg.engine_version,
             "supabase_connected": store.use_supabase,
+            "gc_enabled": cfg.gc_enabled,
+            "gc_interval_sec": cfg.gc_interval_sec,
             "vlm_provider": cfg.vlm_provider,
             "autoscaler": autoscaler.status_snapshot(),
         }
 
     # 0) POST /v2/prewarm & POST /v2/prewarm/release - always-warm pod keep-alive (Spec §2)
+    @app.post("/v2/gc/run")
+    def gc_run(dry_run: bool = True) -> Dict[str, Any]:
+        """Manual on-demand sweep (J ops). Default dry_run=true — set ?dry_run=false to enforce."""
+        report = gc.sweep(dry_run=dry_run)
+        return report
+
     @app.post("/v2/prewarm")
     def post_prewarm(req: Optional[PrewarmRequest] = None) -> Dict[str, Any]:
         """Spawn a warm 4090 worker immediately (if none live) and refresh the

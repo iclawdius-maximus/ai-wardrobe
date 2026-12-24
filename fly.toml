@@ -5,7 +5,7 @@ primary_region = 'iad'
   image = 'registry.fly.io/ai-wardrobe-approach2-engine:deployment-01M99WXWQXFQEZBQJXES114XP0'
 
 [env]
-  APPROACH2_ENGINE_VERSION = 'a2-v2.2'
+  APPROACH2_ENGINE_VERSION = 'a2-v2.3'
   PORT = '8080'
   VLM_PROVIDER = 'local_qwen25vl'
 

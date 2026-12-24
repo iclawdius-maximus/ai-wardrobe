@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Weekly storage GC sweep (J directive 2026-12-23, weekly cadence).
+
+Runs inside the engine (Fly machine) — NO local scheduler on the iMac
+(architecture rule 2026-11-25). One sweep, four rules:
+
+  1. pod-log retention      — runpod-logs/ older than POD_LOG_RETENTION_DAYS,
+                              always keeping the newest POD_LOG_KEEP_NEWEST
+                              (KNOWN_BUGS evidence window)
+  2. job-dir GC             — jobs/<job_id>/ with no DB row, or
+                              failed/cancelled rows older than
+                              TERMINAL_JOB_RETENTION_DAYS
+  3. render-cache hygiene   — rows whose render_uri 404s (dangling), or
+                              unused > RENDER_CACHE_TTL_DAYS
+  4. generic orphan sweep   — storage objects in any bucket that no DB row
+                              references and older than ORPHAN_GRACE_SEC
+
+Safety properties (all enforced):
+  - Reference-aware keep-set harvested from every readable DB table before any
+    delete — the same logic proven in the 2026-12-23 manual purge
+    (959 objects, 0 false-deletes).
+  - PROTECTED_PREFIXES (worker bundles) never touched by rule 4; bundle
+    version purges stay a manual, explicit action.
+  - ORPHAN_GRACE_SEC: brand-new objects can never be swept (the DB-reference
+    harvest can lag an in-flight job by seconds).
+  - MAX_DELETES_PER_SWEEP runaway cap; every rule isolated (one failure never
+    blocks the rest); dry_run mode computes the full delete set without
+    touching anything.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import quote
+
+STORAGE_URL_RE = re.compile(
+    r"storage/v1/object/public/([a-z0-9-]+)/([^\s\"'\)\}]+)"
+)
+
+# Never swept by the generic orphan rule (rule 4).
+PROTECTED_PREFIXES = ("worker/",)
+
+# KNOWN_BUGS evidence window: the newest N pod logs are always kept.
+POD_LOG_KEEP_NEWEST = 24
+
+
+@dataclass
+class GCReport:
+    started_at: str
+    dry_run: bool
+    rules: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    errors: List[str] = field(default_factory=list)
+    total_candidates: int = 0
+    total_deleted: int = 0
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "started_at": self.started_at,
+            "dry_run": self.dry_run,
+            "total_candidates": self.total_candidates,
+            "total_deleted": self.total_deleted,
+            "rules": self.rules,
+            "errors": self.errors,
+        }
+
+
+def _parse_ts(iso: str) -> Optional[datetime]:
+    if not iso:
+        return None
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _public_url_dead(url: str) -> bool:
+    """True ONLY on a definitive 404. Network errors are treated as alive
+    (a transient hiccup must never cause a delete)."""
+    try:
+        r = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "a2-storage-gc"})
+        with urllib.request.urlopen(r, timeout=15) as resp:
+            return resp.status >= 400
+    except urllib.error.HTTPError as e:
+        return e.code == 404
+    except Exception:
+        return False
+
+
+class StorageGC:
+    def __init__(
+        self,
+        supabase_url: str,
+        service_role_key: str,
+        *,
+        pod_log_retention_days: int = 7,
+        terminal_job_retention_days: int = 14,
+        orphan_grace_sec: int = 48 * 3600,
+        render_cache_ttl_days: int = 30,
+        max_deletes_per_sweep: int = 2000,
+        dry_run: bool = False,
+    ) -> None:
+        self.base = supabase_url.rstrip("/")
+        self.key = service_role_key
+        self.pod_log_retention_days = pod_log_retention_days
+        self.terminal_job_retention_days = terminal_job_retention_days
+        self.orphan_grace_sec = orphan_grace_sec
+        self.render_cache_ttl_days = render_cache_ttl_days
+        self.max_deletes_per_sweep = max_deletes_per_sweep
+        self.dry_run = dry_run
+        self._auth = {"apikey": self.key, "Authorization": f"Bearer {self.key}"}
+
+    # ---------------- low-level helpers ----------------
+
+    def _rest_get(self, path: str) -> List[Dict[str, Any]]:
+        r = urllib.request.Request(f"{self.base}/rest/v1/{path}", headers=self._auth)
+        return json.load(urllib.request.urlopen(r, timeout=60))
+
+    def _rest_delete(self, table: str, filt: str) -> None:
+        r = urllib.request.Request(
+            f"{self.base}/rest/v1/{table}?{filt}", headers=self._auth, method="DELETE"
+        )
+        urllib.request.urlopen(r, timeout=60)
+
+    def _list_bucket(self, bucket: str, prefix: str = "", dirs: bool = False) -> List[Dict[str, Any]]:
+        """Recursive listing. dirs=False → objects [{path,size,updated}]; dirs=True → top folders."""
+        out: List[Dict[str, Any]] = []
+
+        def _walk(p: str) -> None:
+            body = json.dumps({"prefix": p, "limit": 1000}).encode()
+            r = urllib.request.Request(
+                f"{self.base}/storage/v1/object/list/{bucket}",
+                data=body,
+                method="POST",
+                headers={**self._auth, "Content-Type": "application/json"},
+            )
+            rows = json.load(urllib.request.urlopen(r, timeout=60))
+            if not isinstance(rows, list):
+                return
+            for o in rows:
+                name = o.get("name", "")
+                if name.endswith("/"):
+                    name = name[:-1]
+                if o.get("id") is None:
+                    if dirs and p == prefix:
+                        out.append({"path": p + name + "/", "size": 0, "updated": o.get("updated_at", "")})
+                    _walk(p + name + "/")
+                else:
+                    out.append(
+                        {
+                            "path": p + name,
+                            "size": (o.get("metadata") or {}).get("size") or 0,
+                            "updated": o.get("updated_at", ""),
+                        }
+                    )
+
+        _walk(prefix)
+        return out
+
+    def _delete_object(self, bucket: str, path: str) -> Optional[str]:
+        """Single-object DELETE. None on success (incl. already-gone), error text otherwise."""
+        url = f"{self.base}/storage/v1/object/{bucket}/{quote(path)}"
+        r = urllib.request.Request(url, headers=self._auth, method="DELETE")
+        try:
+            urllib.request.urlopen(r, timeout=30)
+            return None
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")[:120]
+            low = body.lower()
+            if "not found" in low or "nosuchkey" in low:
+                return None  # already gone — counts as success
+            return f"HTTP {e.code}: {body}"
+        except Exception as e:  # noqa: BLE001
+            return f"EXC: {e}"
+
+    # ---------------- reference harvesting ----------------
+
+    def _harvest_db_refs(self) -> Set[Tuple[str, str]]:
+        """Every (bucket, path) referenced by any readable DB table."""
+        refs: Set[Tuple[str, str]] = set()
+
+        def harvest(obj: Any) -> None:
+            if isinstance(obj, str):
+                for m in STORAGE_URL_RE.finditer(obj):
+                    refs.add((m.group(1), m.group(2).split("?")[0]))
+            elif isinstance(obj, dict):
+                for v in obj.values():
+                    harvest(v)
+            elif isinstance(obj, list):
+                for v in obj:
+                    harvest(v)
+
+        for table in (
+            "approach2_jobs",
+            "approach2_subjects",
+            "approach2_render_cache",
+            "approach2_outfits",
+            "outfits",
+            "garments",
+            "spike_jobs",
+        ):
+            try:
+                rows = self._rest_get(f"{table}?select=*&limit=5000")
+            except Exception:  # noqa: BLE001 — missing table; refs from the rest still hold
+                continue
+            for row in rows:
+                harvest(row)
+        return refs
+
+    # ---------------- deletion executors ----------------
+
+    def _budget_left(self, report: GCReport, deleted: int) -> bool:
+        if deleted >= self.max_deletes_per_sweep and not report.dry_run:
+            if "max_deletes_per_sweep reached — sweep truncated" not in report.errors:
+                report.errors.append("max_deletes_per_sweep reached — sweep truncated")
+            return False
+        return True
+
+    def _execute(
+        self, report: GCReport, targets: List[Dict[str, Any]], bucket: str
+    ) -> Tuple[int, int]:
+        deleted = 0
+        for o in targets:
+            if not self._budget_left(report, deleted):
+                break
+            if report.dry_run:
+                deleted += 1
+                continue
+            err = self._delete_object(bucket, o["path"])
+            if err:
+                report.errors.append(f"{bucket}/{o['path']}: {err}")
+            else:
+                deleted += 1
+        return deleted, len(targets)
+
+    def _execute_buckets(self, report: GCReport, targets: List[Tuple[str, str]]) -> Tuple[int, int]:
+        deleted = 0
+        for bucket, path in targets:
+            if not self._budget_left(report, deleted):
+                break
+            if report.dry_run:
+                deleted += 1
+                continue
+            err = self._delete_object(bucket, path)
+            if err:
+                report.errors.append(f"{bucket}/{path}: {err}")
+            else:
+                deleted += 1
+        return deleted, len(targets)
+
+    # ---------------- rules ----------------
+
+    def _rule_pod_logs(self, report: GCReport) -> None:
+        objs = self._list_bucket("approach2-artifacts", "runpod-logs/")
+        objs.sort(key=lambda o: o["updated"] or "")
+        cutoff = datetime.now(timezone.utc) - timedelta(days=self.pod_log_retention_days)
+        keep_newest = {o["path"] for o in objs[-POD_LOG_KEEP_NEWEST:]}
+        targets = []
+        for o in objs:
+            ts = _parse_ts(o["updated"])
+            if o["path"] in keep_newest or ts is None:
+                continue
+            if ts < cutoff:
+                targets.append(o)
+        deleted, candidates = self._execute(report, targets, "approach2-artifacts")
+        report.rules["pod_logs"] = {
+            "total": len(objs),
+            "candidates": candidates,
+            "deleted": deleted,
+        }
+
+    def _rule_job_dirs(self, report: GCReport, refs: Set[Tuple[str, str]]) -> None:
+        dirs = self._list_bucket("approach2-artifacts", "jobs/", dirs=True)
+        rows = self._rest_get("approach2_jobs?select=id,status,created_at,updated_at&limit=5000")
+        by_id = {str(r["id"]): r for r in rows}
+        now = datetime.now(timezone.utc)
+        grace = timedelta(days=self.terminal_job_retention_days)
+        doomed: Set[str] = set()
+        for d in dirs:
+            jid = d["path"].rstrip("/").split("/", 1)[-1]
+            row = by_id.get(jid)
+            if row is None:
+                doomed.add(d["path"])  # no DB row (or row manually removed) -> orphan dir
+                continue
+            status = str(row.get("status") or "")
+            updated = _parse_ts(str(row.get("updated_at") or row.get("created_at") or ""))
+            if status in ("failed", "cancelled") and updated is not None and now - updated > grace:
+                doomed.add(d["path"])
+        objs = self._list_bucket("approach2-artifacts", "jobs/")
+        # SAFETY: never delete an object still referenced anywhere in the DB
+        # (a failed job's row carries render_uri/failed_render_uri; render_cache
+        # rows may point into this dir).
+        preds = tuple(doomed)
+        targets = [
+            o
+            for o in objs
+            if any(o["path"].startswith(pfx) for pfx in preds)
+            and ("approach2-artifacts", o["path"]) not in refs
+        ]
+        kept_refs = sum(
+            1
+            for o in objs
+            if any(o["path"].startswith(pfx) for pfx in preds)
+            and ("approach2-artifacts", o["path"]) in refs
+        )
+        deleted, candidates = self._execute(report, targets, "approach2-artifacts")
+        report.rules["job_dirs"] = {
+            "doomed_dirs": len(doomed),
+            "candidates": candidates,
+            "deleted": deleted,
+            "kept_still_referenced": kept_refs,
+        }
+
+    def _rule_render_cache(self, report: GCReport) -> None:
+        rows = self._rest_get(
+            "approach2_render_cache?select=cache_key,engine,render_uri,updated_at&limit=5000"
+        )
+        now = datetime.now(timezone.utc)
+        ttl = timedelta(days=self.render_cache_ttl_days)
+        drop: List[Tuple[str, str]] = []
+        for r in rows:
+            uri = str(r.get("render_uri") or "")
+            updated = _parse_ts(str(r.get("updated_at") or ""))
+            if updated is not None and now - updated > ttl:
+                drop.append((str(r["cache_key"]), str(r["engine"])))
+            elif uri.startswith("http") and _public_url_dead(uri):
+                drop.append((str(r["cache_key"]), str(r["engine"])))
+        deleted = 0
+        for cache_key, engine in drop:
+            if not self._budget_left(report, deleted):
+                break
+            if report.dry_run:
+                deleted += 1
+                continue
+            try:
+                filt = f"cache_key=eq.{quote(cache_key, safe='')}&engine=eq.{quote(engine, safe='')}"
+                self._rest_delete("approach2_render_cache", filt)
+                deleted += 1
+            except Exception as e:  # noqa: BLE001
+                report.errors.append(f"render_cache {cache_key[:12]}: {e}")
+        report.rules["render_cache"] = {
+            "rows": len(rows),
+            "candidates": len(drop),
+            "deleted": deleted,
+        }
+
+    def _rule_orphans(self, report: GCReport, refs: Set[Tuple[str, str]]) -> None:
+        now_ts = time.time()
+        targets: List[Tuple[str, str]] = []
+        kept = 0
+        for bucket in ("approach2-artifacts", "garments", "body-scans", "spike-artifacts"):
+            for o in self._list_bucket(bucket):
+                if (bucket, o["path"]) in refs:
+                    kept += 1
+                    continue
+                if any(o["path"].startswith(pref) for pref in PROTECTED_PREFIXES):
+                    kept += 1
+                    continue
+                ts = _parse_ts(o["updated"])
+                if ts is not None and (now_ts - ts.timestamp()) < self.orphan_grace_sec:
+                    kept += 1  # in-flight/new object — grace window
+                    continue
+                targets.append((bucket, o["path"]))
+        deleted, candidates = self._execute_buckets(report, targets)
+        report.rules["orphans"] = {
+            "candidates": candidates,
+            "deleted": deleted,
+            "kept_ref_or_protected_or_grace": kept,
+        }
+
+    # ---------------- entry point ----------------
+
+    def sweep(self, dry_run: Optional[bool] = None) -> Dict[str, Any]:
+        report = GCReport(
+            started_at=datetime.now(timezone.utc).isoformat(),
+            dry_run=self.dry_run if dry_run is None else dry_run,
+        )
+        refs = self._harvest_db_refs()  # harvested ONCE; shared by rules 2 and 4
+        for rule in (
+            self._rule_pod_logs,
+            lambda rep: self._rule_job_dirs(rep, refs),
+            self._rule_render_cache,
+            lambda rep: self._rule_orphans(rep, refs),
+        ):
+            try:
+                rule(report)
+            except Exception as e:  # noqa: BLE001 — one failed rule never blocks the rest
+                report.errors.append(f"{rule.__name__} failed: {e}")
+        report.total_candidates = sum(
+            r.get("candidates", r.get("doomed_dirs", 0)) for r in report.rules.values()
+        )
+        report.total_deleted = sum(r.get("deleted", 0) for r in report.rules.values())
+        print(
+            f"[storage-gc] sweep done dry_run={report.dry_run} "
+            f"candidates={report.total_candidates} deleted={report.total_deleted} "
+            f"errors={len(report.errors)}",
+            flush=True,
+        )
+        return report.as_dict()

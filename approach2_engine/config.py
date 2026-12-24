@@ -49,6 +49,14 @@ class EngineConfig:
     autoscaler_pose_wait_telemetry_sec: int = 300
     # Spec §5: async digitize admission default ON for staged engine version.
     async_digitize_admission: bool = True
+    # Storage GC (J directive 2026-12-23, weekly sweep).
+    gc_enabled: bool = True
+    gc_interval_sec: int = 7 * 24 * 3600
+    gc_pod_log_retention_days: int = 7
+    gc_terminal_job_retention_days: int = 14
+    gc_orphan_grace_sec: int = 48 * 3600
+    gc_render_cache_ttl_days: int = 30
+    gc_max_deletes_per_sweep: int = 2000
 
 
 def load_engine_config() -> EngineConfig:
@@ -80,4 +88,11 @@ def load_engine_config() -> EngineConfig:
             30, int(os.environ.get("AUTOSCALER_POSE_WAIT_TELEMETRY_SEC", "300"))
         ),
         async_digitize_admission=async_flag not in ("0", "false", "no", "off"),
+        gc_enabled=os.environ.get("APPROACH2_GC_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off"),
+        gc_interval_sec=max(3600, int(os.environ.get("APPROACH2_GC_INTERVAL_SEC", str(7 * 24 * 3600)))),
+        gc_pod_log_retention_days=max(1, int(os.environ.get("APPROACH2_GC_POD_LOG_RETENTION_DAYS", "7"))),
+        gc_terminal_job_retention_days=max(1, int(os.environ.get("APPROACH2_GC_TERMINAL_JOB_RETENTION_DAYS", "14"))),
+        gc_orphan_grace_sec=max(3600, int(os.environ.get("APPROACH2_GC_ORPHAN_GRACE_SEC", str(48 * 3600)))),
+        gc_render_cache_ttl_days=max(1, int(os.environ.get("APPROACH2_GC_RENDER_CACHE_TTL_DAYS", "30"))),
+        gc_max_deletes_per_sweep=max(100, int(os.environ.get("APPROACH2_GC_MAX_DELETES", "2000"))),
     )
