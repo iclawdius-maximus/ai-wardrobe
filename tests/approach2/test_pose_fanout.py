@@ -1172,6 +1172,15 @@ def test_reconcile_backfills_missing_garment_pose_renders_for_cached_poses() -> 
     # (marked dispatched) but chained against a stale/purged pose state, so the
     # pose-scoped layer was never rendered. The backfill must catch this case.
     repo.update_job(str(dig["id"]), {"result": {"fanout_dispatched": True}})
+    # Closet gate (v2.5): the garment must be a live closet member —
+    # i.e. it owns a cached NEUTRAL layer for this avatar.
+    repo.save_cached_render(
+        cache_key=engine_layer_key(avatar_id, "g_tee_now", 20, NEUTRAL_POSE_ID),
+        outfit_id="closet:g_tee_now",
+        engine=LAYER_ASSET_ENGINE,
+        render_uri="https://cdn.example.com/g_tee_now_neutral.png",
+        inter_pass_qa={"asset_kind": "layer"},
+    )
 
     res = orch.reconcile_subject(subject_id)
     assert res["backfilled"] == 1
@@ -1186,6 +1195,50 @@ def test_reconcile_backfills_missing_garment_pose_renders_for_cached_poses() -> 
 
     # Idempotent: a second reconcile enqueues nothing new (layer in-flight dedup)
     assert orch.reconcile_subject(subject_id)["backfilled"] == 0
+
+
+def test_reconcile_skips_garments_without_neutral_closet_layer() -> None:
+    """v2.5 closet gate: purged/test garments (no cached neutral layer) must NOT be
+    re-chained for pose renders — they are not displayable closet members.
+    """
+    repo = Approach2Repository()
+    subject_id = "subj_skips_stale"
+    avatar_id = _seed_subject_with_avatar(repo, subject_id)
+    orch = PoseFanoutOrchestrator(repo)
+
+    pose_job = repo.enqueue_job(
+        job_type="avatar_pose",
+        engine="track1_qwen",
+        payload={
+            "avatar_id": avatar_id,
+            "subject_id": subject_id,
+            "pose_id": "three_quarter_turn",
+            "chained_garments": [],
+        },
+    )
+    repo.update_job(
+        str(pose_job["id"]),
+        {
+            "status": "complete",
+            "stage": "complete",
+            "render_uri": "https://cdn.example.com/captures/subj_skips_stale/poses/three_quarter_turn/avatar_pose.png",
+        },
+    )
+    # A completed digitize job for a garment NOT in the closet (no neutral layer),
+    # whose original fan-out hook already fired — the exact incident state. (Otherwise
+    # the digitize-advance chain would legitimately re-chain it; the closet gate
+    # belongs on the backfill path, not the live chain.)
+    stale_dig = _create_completed_digitize_job(
+        repo, subject_id=subject_id, avatar_id=avatar_id, garment_id="g_purged_test"
+    )
+    repo.update_job(str(stale_dig["id"]), {"result": {"fanout_dispatched": True}})
+
+    assert orch.reconcile_subject(subject_id)["backfilled"] == 0
+    assert [
+        j
+        for j in repo.list_jobs_for_subject(subject_id, limit=50)
+        if j["job_type"] == "garment_pose_render"
+    ] == []
 
 
 def test_worker_reconcile_hook_fires_on_avatar_job_completion(

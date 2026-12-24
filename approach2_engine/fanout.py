@@ -668,6 +668,22 @@ class PoseFanoutOrchestrator:
                     spec = self._build_garment_spec_from_digitize_job(dig)
                     if spec is None:
                         continue
+                    # Closet gate (v2.5, corrects 2026-12-24 over-enqueue): only garments
+                    # that still own a cached NEUTRAL layer for this avatar are live
+                    # closet members. Purged/test garments (digitize rows without a
+                    # cached neutral layer) are skipped — re-rendering them would waste
+                    # GPU on layers nothing can ever display. NOTE: the gate lives ONLY
+                    # in this backfill path, NOT in `_enqueue_garment_pose_render`,
+                    # because the digitize-advance chain can fire before a garment's
+                    # neutral layer row lands (`usable` stage trigger).
+                    neutral_ck = compute_layer_asset_cache_key(
+                        avatar_id=avatar_id,
+                        garment_id=str(spec.get("garment_id") or ""),
+                        z_index=int(spec.get("z_index") or 0),
+                        pose_id=NEUTRAL_POSE_ID,
+                    )
+                    if not self.store.get_cached_render(neutral_ck, engine=LAYER_ASSET_ENGINE):
+                        continue
                     rjob = self._enqueue_garment_pose_render(
                         subject_id=sid,
                         avatar_id=avatar_id,
