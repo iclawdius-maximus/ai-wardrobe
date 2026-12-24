@@ -51,13 +51,28 @@ export const KEEP_ALIVE_INTERVAL_MS = 60_000;
 export const ENGINE_POST_TIMEOUT_MS = 45_000; // hard cap on engine submits — stalled fetches never hang the stage
 
 function withPostTimeout(signal?: AbortSignal): AbortSignal {
-  const hard = AbortSignal.timeout(ENGINE_POST_TIMEOUT_MS);
-  if (!signal) return hard;
+  // Hermes (RN) has NO AbortSignal.timeout and NO DOMException — both crashed the
+  // engine POST on-device with "undefined is not a function" (J incident 2026-12-24,
+  // proven via server-receivable traces). Timer-based implementation instead.
   const combo = new AbortController();
-  const onAbort = () => combo.abort(signal.reason);
-  if (signal.aborted) combo.abort(signal.reason);
-  else signal.addEventListener('abort', onAbort, { once: true });
-  hard.addEventListener('abort', () => combo.abort(new DOMException('Engine POST timeout', 'TimeoutError')), { once: true });
+  if (!signal) {
+    const t = setTimeout(() => combo.abort(new Error('Engine POST timeout')), ENGINE_POST_TIMEOUT_MS);
+    // unref-ish best effort: if the timer API lacks it, ignore
+    try { (t as unknown as { unref?: () => void }).unref?.(); } catch {}
+    return combo.signal;
+  }
+  const onAbort = () => {
+    clearTimeout(timer);
+    combo.abort(signal.reason);
+  };
+  const timer = setTimeout(() => combo.abort(new Error('Engine POST timeout')), ENGINE_POST_TIMEOUT_MS);
+  try { (timer as unknown as { unref?: () => void }).unref?.(); } catch {}
+  if (signal.aborted) {
+    clearTimeout(timer);
+    combo.abort(signal.reason);
+    return combo.signal;
+  }
+  signal.addEventListener('abort', onAbort, { once: true });
   return combo.signal;
 }
 export const STAGE_JOB_TIMEOUT_MS = {
@@ -631,7 +646,15 @@ export async function runAvatarBuildStage(
         name: err instanceof Error ? err.name : typeof err,
         msg: String((err as Error)?.message ?? err).slice(0, 120),
       });
-      if (err instanceof DOMException && err.name === 'TimeoutError') {
+      // Hermes has no DOMException global — never reference it bare in a catch
+      // (a ReferenceError here killed the Supabase fallback enqueue silently).
+      const isEnginePostTimeout =
+        err instanceof Error && err.message === 'Engine POST timeout';
+      const isDomTimeoutErr =
+        typeof DOMException !== 'undefined' &&
+        err instanceof DOMException &&
+        err.name === 'TimeoutError';
+      if (isEnginePostTimeout || isDomTimeoutErr) {
         console.warn('[staged] engine POST timed out after', ENGINE_POST_TIMEOUT_MS, 'ms — falling back to direct Supabase enqueue');
       } else if (
         err instanceof Error &&
