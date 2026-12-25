@@ -136,14 +136,12 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     [setStageIndex, width, stageIndex],
   );
 
-  // HAIRSTYLES v1 (Decision 1): the Settings row detail shows the current
-  // hairstyle + color once set. Loaded from user_hair_preferences on
-  // settings entry (cheap single-row read; AsyncStorage mirror fallback).
-  // hairUnavailable flips the row detail to the retry hint after the
-  // one-time lazy segmentation has failed (picker itself also offers Retry;
-  // Settings is never blocked — spec rule).
+  // HAIRSTYLES v1.1: the Settings row detail shows the current hairstyle +
+  // color once set ('Not set' otherwise). Loaded from user_hair_preferences
+  // on settings entry (cheap single-row read; AsyncStorage mirror fallback).
+  // Load failure never changes the row — the picker opens unconditionally
+  // (apply-time segmentation owns render readiness now).
   const [hairPrefLabel, setHairPrefLabel] = useState('');
-  const [hairUnavailable, setHairUnavailable] = useState(false);
   useEffect(() => {
     if (postGradView !== 'settings' || !hydrated) return;
     let mounted = true;
@@ -151,14 +149,14 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
       try {
         const prefs = await loadHairPrefs(subjectId);
         if (mounted) {
-  const styleName = prefs.hairstyleId
+          const styleName = prefs.hairstyleId
             ? HAIRSTYLE_NAME_BY_ID[prefs.hairstyleId] ?? prefs.hairstyleId
             : '';
           const colorLabel = prefs.hairColor ? HAIR_COLOR_LABELS[prefs.hairColor] ?? prefs.hairColor : '';
           setHairPrefLabel([styleName, colorLabel].filter(Boolean).join(' · '));
         }
       } catch {
-        if (mounted) setHairUnavailable(true);
+        if (mounted) setHairPrefLabel('');
       }
     })();
     return () => {
@@ -307,7 +305,6 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
           stylePrefsCount={stylePrefs.length}
           onOpenHairstyles={() => setPostGradView('hairstyles')}
           hairPrefLabel={hairPrefLabel}
-          hairUnavailable={hairUnavailable}
         />
       );
     }

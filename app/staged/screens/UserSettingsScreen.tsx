@@ -24,12 +24,10 @@ export interface UserSettingsScreenProps {
   onOpenStylePreferences?: () => void;
   /** Live count of enabled styles for the row subtitle (0 when unset). */
   stylePrefsCount?: number;
-  /** Opens the Hairstyle picker (Hairstyles v1 — Plan B head/body plates). */
+  /** Opens the Hairstyle picker (Hairstyles v1.1 — always openable). */
   onOpenHairstyles?: () => void;
   /** Current hair label for the row detail ('Buzz · Black', or '' unset). */
   hairPrefLabel?: string;
-  /** True while the one-time plate segmentation is unavailable (retry row). */
-  hairUnavailable?: boolean;
 }
 
 /**
@@ -48,7 +46,6 @@ export function UserSettingsScreen({
   stylePrefsCount = 0,
   onOpenHairstyles,
   hairPrefLabel = '',
-  hairUnavailable = false,
 }: UserSettingsScreenProps) {
   return (
     <View style={styles.root} testID="user-settings-screen">
@@ -183,10 +180,10 @@ export function UserSettingsScreen({
 
           <View style={styles.rowDivider} />
 
-          {/* Avatar Hair styles (Hairstyles v1, Decision 1/8): detail line
-              shows the current hairstyle + color once set. On segmentation
-              failure the row stays enabled but the picker shows its retry
-              state — Settings itself is never blocked (spec rule). */}
+          {/* Avatar Hair styles (Hairstyles v1.1, Decision 1/8): detail line
+              shows the current hairstyle + color once set, else 'Not set'.
+              The row ALWAYS opens the picker — segmentation is an apply-time
+              concern; entry is never gated or disabled. */}
           <TouchableOpacity
             testID="settings-hairstyles-row"
             style={[styles.row, !onOpenHairstyles && styles.rowDisabled]}
@@ -208,17 +205,8 @@ export function UserSettingsScreen({
               <Text style={[styles.rowTitle, !onOpenHairstyles && styles.rowTitleDisabled]}>
                 Avatar Hair styles
               </Text>
-              <Text
-                style={
-                  onOpenHairstyles && !hairUnavailable
-                    ? styles.rowSubtitle
-                    : styles.rowSubtitleDisabled
-                }
-                numberOfLines={1}
-              >
-                {hairUnavailable
-                  ? 'Temporarily unavailable — tap to retry'
-                  : hairPrefLabel || 'Change your avatar\'s hairstyle and color'}
+              <Text style={styles.rowSubtitle} numberOfLines={1}>
+                {hairPrefLabel || 'Not set'}
               </Text>
             </View>
             {onOpenHairstyles ? (

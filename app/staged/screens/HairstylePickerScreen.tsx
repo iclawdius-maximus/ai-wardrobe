@@ -23,19 +23,22 @@ import {
   toggleHairFavorite,
   type HairPreferencesRecord,
 } from '../services/hairPreferences';
-import { ensureAvatarSegmented } from '../services/hairSegmentation';
+import {
+  enqueueHairApplyJobs,
+  HAIR_APPLY_OFFLINE_MESSAGE,
+  HAIR_APPLY_QUEUED_MESSAGE,
+} from '../services/hairSegmentationGate';
 import type { AvatarProfile } from '../types';
 
 /** Visible OTA delivery marker (Outfit Gen v1 / Style Prefs v1 convention). */
-export const HAIR_PICKER_MARKER = 'Hair v1 · Avatar Hairstyles';
+export const HAIR_PICKER_MARKER = 'Hair v1.1 · Avatar Hairstyles';
 
-const DECK_MARKER = 'Hair v1';
+const DECK_MARKER = 'Hair v1.1';
 
 type PickerPhase =
-  | 'segmenting' // lazy one-time plate backfill (spec decision 4)
-  | 'segment_failed' // picker disabled + retry row (never blocks Settings)
-  | 'deck' // the swipeable one-face deck
-  | 'applying'; // single head render job in flight
+  | 'deck' // the swipeable one-face deck (IMMEDIATE — bundled exemplars)
+  | 'applying' // apply in flight (persist + enqueue)
+  | 'queued'; // apply jobs queued, worker pending (visible queued state)
 
 interface HairstylePickerScreenProps {
   onBack: () => void;
@@ -54,8 +57,7 @@ export function HairstylePickerScreen({
   const cardW = width;
   const cardH = Math.round(width * 1.22); // head-focused portrait frames
 
-  const [phase, setPhase] = useState<PickerPhase>(avatar ? 'segmenting' : 'segment_failed');
-  const [segmentStage, setSegmentStage] = useState('preparing');
+  const [phase, setPhase] = useState<PickerPhase>('deck');
   const [prefs, setPrefs] = useState<HairPreferencesRecord>({
     hairstyleId: '',
     hairColor: '',
@@ -70,38 +72,32 @@ export function HairstylePickerScreen({
   const activeStyle = HAIRSTYLE_CATALOG[index] ?? HAIRSTYLE_CATALOG[0];
   const activeColor = chipByStyle[activeStyle?.id] ?? 'black';
 
-  // Load persisted prefs + run the LAZY SEGMENTATION backfill on first open
-  // (spec decision 4: one-time per avatar, job-free afterwards).
-  const runSegmentation = useCallback(async () => {
-    setPhase('segmenting');
-    setSegmentStage('preparing');
-    setApplyError(null);
-    try {
-      const [loaded] = await Promise.all([
-        loadHairPrefs(subjectId),
-        avatar
-          ? ensureAvatarSegmented(avatar, (stage) => setSegmentStage(stage))
-          : Promise.reject(new Error('NO_AVATAR')),
-      ]);
-      setPrefs(loaded);
-      // Seed chip state + land the deck on the current look
-      if (loaded.hairstyleId) {
-        const loadedIndex = HAIRSTYLE_CATALOG.findIndex((s) => s.id === loaded.hairstyleId);
-        if (loadedIndex >= 0) {
-          setChipByStyle((prev) => ({ ...prev, [loaded.hairstyleId]: loaded.hairColor || 'black' }));
-          requestAnimationFrame(() => flatRef.current?.scrollToOffset({ offset: loadedIndex * cardW, animated: false }));
-        }
-      }
-      setPhase('deck');
-    } catch (err) {
-      console.warn('[hairPicker] segmentation failed:', err);
-      setPhase('segment_failed');
-    }
-  }, [avatar, subjectId, cardW]);
-
+  // DECK-FIRST LOAD (Hair v1.1): open IMMEDIATELY on the bundled exemplars —
+  // no Supabase, no network to browse. Persisted prefs are a non-blocking
+  // refresh (seed chip + land on the current look when they arrive; the
+  // AsyncStorage mirror serves offline).
   useEffect(() => {
-    void runSegmentation();
-    // one-shot per mount; retry button re-invokes runSegmentation
+    let mounted = true;
+    (async () => {
+      try {
+        const loaded = await loadHairPrefs(subjectId);
+        if (!mounted) return;
+        setPrefs(loaded);
+        if (loaded.hairstyleId) {
+          const loadedIndex = HAIRSTYLE_CATALOG.findIndex((s) => s.id === loaded.hairstyleId);
+          if (loadedIndex >= 0) {
+            setChipByStyle((prev) => ({ ...prev, [loaded.hairstyleId]: loaded.hairColor || 'black' }));
+            requestAnimationFrame(() => flatRef.current?.scrollToOffset({ offset: loadedIndex * cardW, animated: false }));
+          }
+        }
+      } catch (err) {
+        console.warn('[hairPicker] prefs load failed (deck still browsable):', err);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+    // one-shot per mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -134,11 +130,13 @@ export function HairstylePickerScreen({
     setChipByStyle((prev) => ({ ...prev, [activeStyle.id]: color }));
   }, [activeStyle]);
 
-  // APPLY: persist choice FIRST (optimistic), then queue ONE small head job
-  // (user's head plate × hairstyle × color). Previous head is kept on any
-  // failure (seam-fail fallback lives in renderHeadWithSeamFallback); a
-  // bad composite is NEVER displayed (spec seam-quality rule). Outfit
-  // renders are NEVER triggered here (spec decision 2).
+  // APPLY (Hair v1.1): persist choice FIRST (optimistic), then queue the
+  // render chain at APPLY TIME: when the avatar is not yet segmented the
+  // one-time plate split + head_render enqueue TOGETHER through pipeline
+  // infra; jobs waiting on an engine worker = the visible "Queued" state
+  // (NOT an error). If admission endpoints are unreachable the choice
+  // stays saved and the inline offline hint shows. Deck is NEVER gated.
+  // Outfit renders are NEVER triggered here (spec decision 2).
   const apply = useCallback(async () => {
     if (!activeStyle || phase !== 'deck') return;
     setPhase('applying');
@@ -147,25 +145,27 @@ export function HairstylePickerScreen({
     try {
       await applyHairChoice(activeStyle.id, activeColor, subjectId);
       setPrefs((prev) => ({ ...prev, hairstyleId: activeStyle.id, hairColor: activeColor }));
-      setApplyStatus('Rendering your new hair…');
-      // The head job runs through the pipeline infra (hairJobs). The
-      // notification ('Your new hairstyle is ready') + Mirror composition
-      // swap are handled by the job watcher; see hairJobs.ts.
-      const { applyHairChoiceWithRender } = await import('../services/hairApplyFlow');
-      const result = await applyHairChoiceWithRender({
-        avatar,
-        hairstyleId: activeStyle.id,
-        hairColor: activeColor,
-        subjectId,
-        onStage: (s) => setApplyStatus(s === 'seam_retry' ? 'Seam check · re-rendering…' : 'Rendering your new hair…'),
-      });
-      setApplyStatus(result.retriedOnce ? 'Ready · (seam retry used)' : 'Ready');
-      onBack();
     } catch (err) {
-      // Choice stays persisted; failed composite is never shown. The user
-      // can re-apply (retry) from the deck.
-      console.warn('[hairPicker] apply render failed:', err);
-      setApplyError('Render failed — your previous hair is still active. Try again.');
+      console.warn('[hairPicker] preference save failed:', err);
+    }
+    if (!avatar) {
+      // Persistence-only path: preference saved; nothing to render against.
+      setApplyStatus("Saved — we'll render when your avatar is ready");
+      setPhase('deck');
+      return;
+    }
+    setApplyStatus(HAIR_APPLY_QUEUED_MESSAGE);
+    try {
+      const { resolveHairUserId } = await import('../services/hairPreferences');
+      const userRef = await resolveHairUserId(subjectId);
+      await enqueueHairApplyJobs(avatar, activeStyle.id, activeColor, userRef);
+      setApplyStatus(HAIR_APPLY_QUEUED_MESSAGE);
+      setTimeout(() => onBack(), 1600);
+    } catch (err) {
+      // Choice stays persisted; engine admission unreachable = inline
+      // offline hint (never an alert, never a gate).
+      console.warn('[hairPicker] apply enqueue failed:', err);
+      setApplyStatus(HAIR_APPLY_OFFLINE_MESSAGE);
       setPhase('deck');
     }
   }, [activeStyle, activeColor, phase, subjectId, avatar, onBack]);
@@ -190,30 +190,7 @@ export function HairstylePickerScreen({
         <View style={styles.headerSpacer} />
       </View>
 
-      {phase === 'segmenting' && (
-        <View style={styles.centerWrap} testID="hair-picker-segmenting">
-          <ActivityIndicator color={STUDIO.inkSecondary} />
-          <Text style={styles.centerTitle}>Preparing your avatar plates</Text>
-          <Text style={styles.centerHint} numberOfLines={2}>
-            {segmentStage} · splitting head & body (one-time) · {DECK_MARKER}
-          </Text>
-        </View>
-      )}
-
-      {phase === 'segment_failed' && (
-        <View style={styles.centerWrap} testID="hair-picker-segment-failed">
-          <Text style={styles.centerTitle}>Hair styles unavailable right now</Text>
-          <Text style={styles.centerHint} numberOfLines={3}>
-            Your avatar could not be prepared for hairstyle changes. The rest of Settings
-            still works — try again in a moment. · {DECK_MARKER}
-          </Text>
-          <TouchableOpacity style={styles.retryBtn} onPress={() => void runSegmentation()} activeOpacity={0.8}>
-            <Text style={styles.retryText}>Retry</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {(phase === 'deck' || phase === 'applying') && activeStyle && (
+      {(phase === 'deck' || phase === 'applying' || phase === 'queued') && activeStyle && (
         <>
           {/* FAVORITES STRIP (re-apply a favorite = select + Apply) */}
           {favKeys.length > 0 && (
@@ -333,7 +310,7 @@ export function HairstylePickerScreen({
               accessibilityRole="button"
               accessibilityLabel={`Apply ${activeStyle.name} in ${hairColorLabel(activeColor)}`}
             >
-              {phase === 'applying' ? (
+            {phase === 'applying' ? (
                 <>
                   <ActivityIndicator size="small" color={STUDIO.inkOnLime} />
                   <Text style={styles.applyText}>{applyStatus}</Text>
@@ -389,37 +366,6 @@ const styles = StyleSheet.create({
   },
   headerSpacer: {
     width: 38,
-  },
-  centerWrap: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: SPACING.sm,
-    paddingHorizontal: SPACING.xl,
-  },
-  centerTitle: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: STUDIO.ink,
-    textAlign: 'center',
-  },
-  centerHint: {
-    ...MONO_TEXT,
-    fontSize: 11,
-    color: STUDIO.inkMuted,
-    textAlign: 'center',
-  },
-  retryBtn: {
-    marginTop: SPACING.sm,
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: RADIUS.pill,
-    backgroundColor: STUDIO.ctaBg,
-  },
-  retryText: {
-    color: STUDIO.ctaText,
-    fontWeight: '700',
-    fontSize: 14,
   },
   favStrip: {
     paddingHorizontal: SPACING.page,
