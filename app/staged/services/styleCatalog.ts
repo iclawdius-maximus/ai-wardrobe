@@ -11,11 +11,17 @@
 
 import catalog from '../../../compiled/style_catalog.json';
 
-export interface StyleExemplar {
+export interface StyleExemplarRecord {
   file: string;
   url: string;
   caption: string;
   curator_vote: string | null;
+}
+
+export interface UnratedExemplarRecord {
+  file: string;
+  caption?: string;
+  curator_vote?: string | null;
 }
 
 export interface StyleCatalogEntry {
@@ -25,7 +31,9 @@ export interface StyleCatalogEntry {
   identity: string;
   cues: string[];
   nots: string[];
-  exemplars: StyleExemplar[];
+  exemplars: StyleExemplarRecord[];
+  /** Curator-unrated fallback exemplars (used when approved list < 2). */
+  unrated?: UnratedExemplarRecord[];
 }
 
 const typed = catalog as unknown as {

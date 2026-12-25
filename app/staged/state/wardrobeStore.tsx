@@ -18,6 +18,11 @@ import type {
 } from '../types';
 import { fetchExistingBodyPhotoFromSupabase } from '../utils/bodyPhoto';
 import { loadStylePrefs } from '../services/stylePreferences';
+import {
+  loadStyleOnboarding,
+  readLocalOnboardingMirror,
+  type StyleOnboardingRecord,
+} from '../services/styleOnboarding';
 import { traceEvent } from '../../../lib/approach2/trace';
 
 const STORAGE_KEY = '@ai_wardrobe_staged_v1';
@@ -34,6 +39,14 @@ interface PersistedState {
 function generateSubjectId(): string {
   const rand = Math.random().toString(36).slice(2, 10);
   return `subj_${Date.now().toString(36)}_${rand}`;
+}
+
+/** Synchronous initial value for the onboarding record: the local mirror
+ * (reads are offline-safe; server truth loads right after hydration). */
+function readLocalOnboardingMirrorSync(): StyleOnboardingRecord {
+  // Initial state must be synchronous; start empty and let the hydration
+  // effect reconcile with the AsyncStorage mirror + server record.
+  return { selfStyleIds: [], partnerStyleIds: [], onboardCompleted: false };
 }
 
 export interface WardrobeContextValue {
@@ -84,6 +97,13 @@ export interface WardrobeContextValue {
   openGarmentQueue?: () => void;
   /** Selected style ids (Style Prefs v1, device-scoped). */
   stylePrefs: string[];
+  /** STYLE ONBOARDING (Onboard v2) — user-scope selections + completion flag.
+   * Loaded post-hydration; written once by the two-stage modal's finalize/skip.
+   * Distinct from stylePrefs (device-scope pills) — see styleOnboarding.ts
+   * header for scope + intended merge semantics. */
+  onboardingStyleRecord: StyleOnboardingRecord;
+  /** Write-through when the modal finishes/skips (mirrors the user record). */
+  setOnboardingStyleRecord: (record: StyleOnboardingRecord) => void;
   /** Raw view setter (used for the Settings -> Style Preferences hop). */
   setPostGradView: (view: WardrobeContextValue['postGradView']) => void;
 }
@@ -107,6 +127,12 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
    * locally). Loaded after hydration; toggled from StylePreferencesScreen.
    * Consumed at the outfit-generation seam via styleGrammarBridge. */
   const [stylePrefs, setStylePrefs] = useState<string[]>([]);
+
+  /** STYLE ONBOARDING (Onboard v2) — user-scope self/partner arrays + done
+   * flag on the user record (user_style_preferences). Hydrated after the
+   * store's own hydration; modal writes go through setOnboardingStyleRecord. */
+  const [onboardingStyleRecord, setOnboardingStyleRecordState] =
+    useState<StyleOnboardingRecord>(readLocalOnboardingMirrorSync);
 
   const [stageIndex, setStageIndexState] = useState<OnboardingStageIndex>(0);
   const [bodyDraft, setBodyDraft] = useState<BodyCaptureDraft | null>(null);
@@ -391,6 +417,30 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     };
   }, [hydrated, subjectId]);
 
+  // STYLE ONBOARDING (Onboard v2): hydrate the user-scope record the same
+  // way (server-first via loadStyleOnboarding, AsyncStorage mirror fallback).
+  useEffect(() => {
+    if (!hydrated) return;
+    let mounted = true;
+    (async () => {
+      try {
+        const record = await loadStyleOnboarding(subjectId);
+        if (mounted) setOnboardingStyleRecordState(record);
+      } catch {
+        // keep initial/empty state on failure
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [hydrated, subjectId]);
+
+  /** Write-through for the modal's finalize/skip: mirror + local state.
+   * (Server write lives in styleOnboarding.saveStyleOnboarding.) */
+  const setOnboardingStyleRecord = useCallback((record: StyleOnboardingRecord) => {
+    setOnboardingStyleRecordState(record);
+  }, []);
+
   const value = useMemo<WardrobeContextValue>(
     () => ({
       hydrated,
@@ -428,6 +478,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       openSettings,
       openGarmentQueue,
       stylePrefs,
+      onboardingStyleRecord,
+      setOnboardingStyleRecord,
       setPostGradView,
     }),
     [
@@ -464,6 +516,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       openSettings,
       openGarmentQueue,
       stylePrefs,
+      onboardingStyleRecord,
+      setOnboardingStyleRecord,
     ],
   );
 

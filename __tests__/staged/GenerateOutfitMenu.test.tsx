@@ -83,6 +83,8 @@ function makeStore(overrides: Partial<WardrobeContextValue> = {}): WardrobeConte
     returnToCloset: jest.fn(),
     retakeBody: jest.fn(),
     stylePrefs: [],
+    onboardingStyleRecord: { selfStyleIds: [], partnerStyleIds: [], onboardCompleted: false },
+    setOnboardingStyleRecord: jest.fn(),
     setPostGradView: jest.fn(),
     ...overrides,
   } as unknown as WardrobeContextValue;

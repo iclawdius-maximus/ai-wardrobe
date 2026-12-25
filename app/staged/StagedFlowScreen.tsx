@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   NativeScrollEvent,
@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { StageDots } from './components/StageDots';
+import { StyleOnboardingModal } from './components/StyleOnboardingModal';
 import { AvatarBuildStage } from './screens/AvatarBuildStage';
 import { BodyCaptureStage } from './screens/BodyCaptureStage';
 import { ClosetStage } from './screens/ClosetStage';
@@ -20,6 +21,7 @@ import { StylePreferencesScreen } from './screens/StylePreferencesScreen';
 import { UserSettingsScreen } from './screens/UserSettingsScreen';
 import { useWardrobe } from './state/wardrobeStore';
 import { prewarmOnboardingPod } from './services/stagedPipeline';
+import { useStyleOnboardingModal } from './services/useStyleOnboardingModal';
 import { STUDIO } from './theme';
 import type { OnboardingStageIndex } from './types';
 
@@ -45,6 +47,8 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
   const scrollRef = useRef<ScrollView | null>(null);
   const {
     hydrated,
+    avatar,
+    garments,
     graduated,
     postGradView,
     stageIndex,
@@ -59,7 +63,47 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     openSettings,
     openGarmentQueue,
     stylePrefs,
+    onboardingStyleRecord,
+    setOnboardingStyleRecord,
   } = useWardrobe();
+
+  // STYLE ONBOARDING (Onboard v2): two-stage style-preferences overlay that
+  // fires when body + first garment are both present (graduation condition).
+  // Stage 1 = self prefs, stage 2 = partner prefs; finalize persists both
+  // arrays on the USER record (user_style_preferences) and sets the
+  // onboard_completed flag so it never re-shows. Stage 1 seeds from the
+  // device-scope Style Prefs v1 pills (stylePrefs) when those exist — one-way
+  // seed; the onboarding record is independent (merge semantics in
+  // styleOnboarding.ts header). In-session stage state lives here; the
+  // done-latch lives in useStyleOnboardingModal + the persisted flag.
+  const [onboardStage, setOnboardStage] = useState<1 | 2>(1);
+  const [onboardSelfDraft, setOnboardSelfDraft] = useState<string[]>(
+    onboardingStyleRecord.selfStyleIds,
+  );
+  const [onboardPartnerDraft, setOnboardPartnerDraft] = useState<string[]>(
+    onboardingStyleRecord.partnerStyleIds,
+  );
+  const onboarding = useStyleOnboardingModal(
+    { avatar, garments },
+    stylePrefs,
+    subjectId,
+  );
+  const handleOnboardFinalize = useCallback(async () => {
+    setOnboardingStyleRecord({
+      selfStyleIds: onboardSelfDraft,
+      partnerStyleIds: onboardPartnerDraft,
+      onboardCompleted: true,
+    });
+    await onboarding.finalize(onboardSelfDraft, onboardPartnerDraft);
+  }, [onboarding, onboardSelfDraft, onboardPartnerDraft, setOnboardingStyleRecord]);
+  const handleOnboardSkip = useCallback(async () => {
+    setOnboardingStyleRecord({
+      selfStyleIds: [],
+      partnerStyleIds: [],
+      onboardCompleted: true,
+    });
+    await onboarding.skip();
+  }, [onboarding, setOnboardingStyleRecord]);
 
   const goToStage = useCallback(
     (next: OnboardingStageIndex) => {
@@ -261,7 +305,22 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
         </View>
       </ScrollView>
 
-      {/* Top-center stage dots `●○○○○` */}
+        {/* STYLE ONBOARDING (Onboard v2) overlay — two-stage style modal.
+         * Rendered for BOTH the first-run slider (post-garment graduation is
+         * rare before S4 but the trigger predicate is location-independent)
+         * and the graduated views; the done-latch + persisted flag keep it
+         * a one-time experience. */}
+      <StyleOnboardingModal
+        visible={onboarding.visible}
+        selfIds={onboardSelfDraft}
+        partnerIds={onboardPartnerDraft}
+        stage={onboardStage}
+        onSelectSelf={setOnboardSelfDraft}
+        onSelectPartner={setOnboardPartnerDraft}
+        onAdvance={() => setOnboardStage(2)}
+        onComplete={handleOnboardFinalize}
+        onSkip={handleOnboardSkip}
+      />
       <View style={styles.dotsOverlay} pointerEvents="box-none">
         <StageDots
           currentStage={stageIndex}
