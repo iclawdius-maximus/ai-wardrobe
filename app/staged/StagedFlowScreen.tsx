@@ -16,6 +16,7 @@ import { DigitizeStage } from './screens/DigitizeStage';
 import { GarmentQueueScreen } from './screens/GarmentQueueScreen';
 import { GarmentSnapStage } from './screens/GarmentSnapStage';
 import { RevealStage } from './screens/RevealStage';
+import { StylePreferencesScreen } from './screens/StylePreferencesScreen';
 import { UserSettingsScreen } from './screens/UserSettingsScreen';
 import { useWardrobe } from './state/wardrobeStore';
 import { prewarmOnboardingPod } from './services/stagedPipeline';
@@ -49,12 +50,15 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     stageIndex,
     maxUnlockedStage,
     setStageIndex,
+    setPostGradView,
+    subjectId,
     startAddAnotherGarment,
     openComposeReveal,
     returnToCloset,
     retakeBody,
     openSettings,
     openGarmentQueue,
+    stylePrefs,
   } = useWardrobe();
 
   const goToStage = useCallback(
@@ -157,12 +161,23 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
       );
     }
 
+    if (postGradView === 'style_preferences') {
+      return (
+        <StylePreferencesScreen
+          onBack={() => setPostGradView('settings')}
+          deviceSubjectId={subjectId}
+        />
+      );
+    }
+
     if (postGradView === 'settings') {
       return (
         <UserSettingsScreen
           onBack={returnToCloset}
           onAvatarUpload={retakeBody}
           onOpenGarmentQueue={() => openGarmentQueue?.()}
+          onOpenStylePreferences={() => setPostGradView('style_preferences')}
+          stylePrefsCount={stylePrefs.length}
         />
       );
     }

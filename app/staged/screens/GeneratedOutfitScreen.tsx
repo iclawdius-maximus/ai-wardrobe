@@ -18,6 +18,7 @@ import {
   canSeedGenerateOutfit,
   generateOutfitFromGarment,
 } from '../services/outfitGen';
+import { loadStyleGrammarForGeneration } from '../services/styleGrammarBridge';
 import { runOutfitRenderStage } from '../services/stagedPipeline';
 import { useWardrobe } from '../state/wardrobeStore';
 import { SLOT_DISPLAY_LABEL, type DigitizedGarment, type SavedOutfit } from '../types';
@@ -65,7 +66,14 @@ export function GeneratedOutfitScreen({
   onClose,
   onDeleteOutfit,
 }: GeneratedOutfitScreenProps) {
-  const { avatar, garments, savedOutfits, deleteSavedOutfit, saveCurrentOutfit } = useWardrobe();
+  const {
+    avatar,
+    garments,
+    savedOutfits,
+    deleteSavedOutfit,
+    saveCurrentOutfit,
+    subjectId,
+  } = useWardrobe();
 
   const seed = useMemo(
     () => garments.find((g) => g.garmentId === seedGarmentId) ?? null,
@@ -103,7 +111,15 @@ export function GeneratedOutfitScreen({
 
   const runGeneration = useCallback(async () => {
     if (!avatar || !seed) return;
-    const gen = generateOutfitFromGarment(seed, garments);
+    // Style Prefs v1 read side: load the user's selected styles adjacent to
+    // the call site and thread them into the documented STYLE INTEGRATION
+    // POINT seam (styleGrammar). v1 bridge supplies ids + formality centers;
+    // full quantitative grammar mapping is TODO in styleGrammarBridge.ts.
+    const { styleGrammars } = await loadStyleGrammarForGeneration(subjectId);
+    const primaryGrammar = styleGrammars?.[0];
+    const gen = generateOutfitFromGarment(seed, garments, {
+      styleGrammar: primaryGrammar,
+    });
     const layerGarments = gen.layerIds
       .map((id) => garments.find((g) => g.garmentId === id))
       .filter((g): g is DigitizedGarment => Boolean(g));

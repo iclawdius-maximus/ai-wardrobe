@@ -21,6 +21,10 @@ export interface UserSettingsScreenProps {
   onBack: () => void;
   onAvatarUpload: () => void;
   onOpenGarmentQueue: () => void;
+  /** Opens Style Preferences (Style Prefs v1 — was a disabled SOON row). */
+  onOpenStylePreferences?: () => void;
+  /** Live count of enabled styles for the row subtitle (0 when unset). */
+  stylePrefsCount?: number;
 }
 
 /**
@@ -35,6 +39,8 @@ export function UserSettingsScreen({
   onBack,
   onAvatarUpload,
   onOpenGarmentQueue,
+  onOpenStylePreferences,
+  stylePrefsCount = 0,
 }: UserSettingsScreenProps) {
   return (
     <View style={styles.root} testID="user-settings-screen">
@@ -124,18 +130,20 @@ export function UserSettingsScreen({
           </TouchableOpacity>
         </View>
 
-        {/* Future Preferences (disabled placeholders per Addendum A) */}
+        {/* Preferences */}
         <Text style={styles.sectionLabel}>PREFERENCES</Text>
         <View style={styles.cardGroup}>
           <TouchableOpacity
             testID="settings-style-prefs-row"
-            style={[styles.row, styles.rowDisabled]}
-            disabled
+            style={[styles.row, !onOpenStylePreferences && styles.rowDisabled]}
+            onPress={onOpenStylePreferences}
+            disabled={!onOpenStylePreferences}
+            activeOpacity={0.8}
             accessibilityRole="button"
-            accessibilityState={{ disabled: true }}
+            accessibilityState={{ disabled: !onOpenStylePreferences }}
             accessibilityLabel="Style preferences"
           >
-            <View style={[styles.rowIconTile, styles.rowIconTileDisabled]}>
+            <View style={[styles.rowIconTile, !onOpenStylePreferences && styles.rowIconTileDisabled]}>
               <Image
                 source={{ uri: ICON_SLIDERS_MUTED }}
                 style={styles.rowIcon}
@@ -143,16 +151,26 @@ export function UserSettingsScreen({
               />
             </View>
             <View style={styles.rowBody}>
-              <Text style={[styles.rowTitle, styles.rowTitleDisabled]}>
+              <Text style={[styles.rowTitle, !onOpenStylePreferences && styles.rowTitleDisabled]}>
                 Style preferences
               </Text>
-              <Text style={styles.rowSubtitleDisabled}>
-                Fit profile, color palette, and outfit scoring
+              <Text style={onOpenStylePreferences ? styles.rowSubtitle : styles.rowSubtitleDisabled}>
+                {onOpenStylePreferences
+                  ? `${stylePrefsCount} style${stylePrefsCount === 1 ? '' : 's'} selected · tunes outfit picks`
+                  : 'Fit profile, color palette, and outfit scoring'}
               </Text>
             </View>
-            <View style={styles.soonBadge}>
-              <Text style={styles.soonBadgeText}>SOON</Text>
-            </View>
+            {onOpenStylePreferences ? (
+              <Image
+                source={{ uri: ICON_CHEVRON_RIGHT_INK }}
+                style={styles.chevronIcon}
+                contentFit="contain"
+              />
+            ) : (
+              <View style={styles.soonBadge}>
+                <Text style={styles.soonBadgeText}>SOON</Text>
+              </View>
+            )}
           </TouchableOpacity>
 
           <View style={styles.rowDivider} />

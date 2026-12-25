@@ -82,6 +82,8 @@ function makeStore(overrides: Partial<WardrobeContextValue> = {}): WardrobeConte
     openMirror: jest.fn(),
     returnToCloset: jest.fn(),
     retakeBody: jest.fn(),
+    stylePrefs: [],
+    setPostGradView: jest.fn(),
     ...overrides,
   } as unknown as WardrobeContextValue;
 }

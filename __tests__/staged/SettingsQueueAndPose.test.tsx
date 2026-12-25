@@ -52,6 +52,15 @@ jest.mock('../../app/staged/state/wardrobeStore', () => ({
   useWardrobe: jest.fn(),
 }));
 
+// Style Prefs v1: the screen loads device-scoped prefs from Supabase on
+// mount; unit tests render it offline, so stub the persistence service.
+jest.mock('../../app/staged/services/stylePreferences', () => ({
+  loadStylePrefs: jest.fn(async () => []),
+  toggleStylePref: jest.fn(async (_styleId: string, _enabled: boolean, subjectId?: string | null) => []),
+  resolveDeviceId: jest.fn(async (subjectId?: string | null) => subjectId ?? 'anon_test_device'),
+  readLocalStylePrefs: jest.fn(async () => []),
+}));
+
 const mockUseWardrobe = useWardrobe as jest.MockedFunction<typeof useWardrobe>;
 const mockFetchSubjectJobs = fetchSubjectJobs as jest.MockedFunction<typeof fetchSubjectJobs>;
 const mockFetchAvatarPoses = fetchAvatarPoses as jest.MockedFunction<typeof fetchAvatarPoses>;
@@ -109,6 +118,8 @@ function makeStore(overrides: Partial<WardrobeContextValue> = {}): WardrobeConte
     openMirror: jest.fn(),
     returnToCloset: jest.fn(),
     retakeBody: jest.fn(),
+    stylePrefs: [],
+    setPostGradView: jest.fn(),
     openSettings: jest.fn(),
     openGarmentQueue: jest.fn(),
     ...overrides,
@@ -167,13 +178,56 @@ describe('Addendum A — UserSettings navigation, GarmentQueue rendering, and Mi
     await fireEvent.press(queueRow);
     expect(openGarmentQueue).toHaveBeenCalledTimes(1);
 
-    // Future placeholder rows exist and are disabled
+    // Style preferences row is LIVE as of Style Prefs v1 — it opens the
+    // StylePreferencesScreen; Appearance remains a disabled SOON placeholder.
     const stylePrefsRow = flow.getByTestId('settings-style-prefs-row');
     const appearanceRow = flow.getByTestId('settings-appearance-row');
     expect(within(stylePrefsRow).getByText('Style preferences')).toBeTruthy();
     expect(within(appearanceRow).getByText('Appearance')).toBeTruthy();
-    expect(stylePrefsRow.props.accessibilityState).toEqual({ disabled: true });
+    expect(stylePrefsRow.props.accessibilityState).toEqual({ disabled: false });
     expect(appearanceRow.props.accessibilityState).toEqual({ disabled: true });
+
+    // Style preferences row navigates to the StylePreferencesScreen.
+    // J mock convention: setPostGradView mutates the mocked store, so we
+    // verify the press fires, then swap the mocked return to the
+    // style_preferences view and rerender to exercise that render branch
+    // (exactly how the garment_queue branch is exercised below).
+    await act(async () => {
+      fireEvent.press(stylePrefsRow);
+      await Promise.resolve();
+    });
+    mockUseWardrobe.mockReturnValue(
+      makeStore({
+        postGradView: 'style_preferences',
+        retakeBody,
+        openGarmentQueue,
+        returnToCloset,
+      }),
+    );
+    await act(async () => {
+      flow.rerender(<StagedFlowScreen />);
+      await Promise.resolve();
+    });
+    expect(flow.getByTestId('style-preferences-screen')).toBeTruthy();
+    expect(flow.getByTestId('style-tab-men')).toBeTruthy();
+    expect(flow.getByTestId('style-tab-women')).toBeTruthy();
+    expect(within(flow.getByTestId('style-preferences-screen')).getByText('Men')).toBeTruthy();
+    expect(within(flow.getByTestId('style-preferences-screen')).getByText('Women')).toBeTruthy();
+
+    // Style screen back chevron returns to Settings (mock-store swap again —
+    // the real store's onBack sets postGradView back to 'settings').
+    mockUseWardrobe.mockReturnValue(
+      makeStore({
+        postGradView: 'settings',
+        retakeBody,
+        openGarmentQueue,
+        returnToCloset,
+      }),
+    );
+    await act(async () => {
+      flow.rerender(<StagedFlowScreen />);
+      await Promise.resolve();
+    });
 
     // Back chevron returns to Closet
     await fireEvent.press(flow.getByTestId('settings-back-btn'));

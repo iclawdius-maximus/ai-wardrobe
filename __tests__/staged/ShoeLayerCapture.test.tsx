@@ -102,6 +102,8 @@ function makeStoreMock(): WardrobeContextValue {
     openMirror: jest.fn(),
     returnToCloset: jest.fn(),
     retakeBody: jest.fn(),
+    stylePrefs: [],
+    setPostGradView: jest.fn(),
   };
 }
 

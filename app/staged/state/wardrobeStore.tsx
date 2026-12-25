@@ -17,6 +17,7 @@ import type {
   SavedOutfit,
 } from '../types';
 import { fetchExistingBodyPhotoFromSupabase } from '../utils/bodyPhoto';
+import { loadStylePrefs } from '../services/stylePreferences';
 import { traceEvent } from '../../../lib/approach2/trace';
 
 const STORAGE_KEY = '@ai_wardrobe_staged_v1';
@@ -43,7 +44,7 @@ export interface WardrobeContextValue {
   activeLayerIds: string[];
   savedOutfits: SavedOutfit[];
   graduated: boolean;
-  /** Active view when graduated: 'closet' (S6 tabs), 'reveal' (S5 compose), 'add_garment' (S3->S4->S5 loop), 'mirror' (Mirror tab), 'retake_body' (S1->S2 body update), 'settings' (User Settings), or 'garment_queue' (Garment Queue). */
+  /** Current view when graduated — see postGradView union. */
   postGradView:
     | 'closet'
     | 'reveal'
@@ -51,7 +52,8 @@ export interface WardrobeContextValue {
     | 'mirror'
     | 'retake_body'
     | 'settings'
-    | 'garment_queue';
+    | 'garment_queue'
+    | 'style_preferences';
   /** Current stage index (0..4) while in the onboarding slider. */
   stageIndex: OnboardingStageIndex;
   /** Highest unlocked stage index (0..4) for swipe gating. */
@@ -80,6 +82,10 @@ export interface WardrobeContextValue {
   keepExistingBodyPhoto?: () => void;
   openSettings?: () => void;
   openGarmentQueue?: () => void;
+  /** Selected style ids (Style Prefs v1, device-scoped). */
+  stylePrefs: string[];
+  /** Raw view setter (used for the Settings -> Style Preferences hop). */
+  setPostGradView: (view: WardrobeContextValue['postGradView']) => void;
 }
 
 const WardrobeContext = createContext<WardrobeContextValue | undefined>(undefined);
@@ -93,8 +99,14 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
   const [savedOutfits, setSavedOutfits] = useState<SavedOutfit[]>([]);
   const [graduated, setGraduated] = useState(false);
   const [postGradView, setPostGradView] = useState<
-    'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body' | 'settings' | 'garment_queue'
+    'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body' | 'settings' | 'garment_queue' | 'style_preferences'
   >('closet');
+
+  /** Device-scoped selected style ids (Style Prefs v1; source of truth is
+   * the Supabase style_preferences row via stylePreferences.ts, mirrored
+   * locally). Loaded after hydration; toggled from StylePreferencesScreen.
+   * Consumed at the outfit-generation seam via styleGrammarBridge. */
+  const [stylePrefs, setStylePrefs] = useState<string[]>([]);
 
   const [stageIndex, setStageIndexState] = useState<OnboardingStageIndex>(0);
   const [bodyDraft, setBodyDraft] = useState<BodyCaptureDraft | null>(null);
@@ -365,6 +377,20 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     setPostGradView('garment_queue');
   }, []);
 
+  // Style Prefs v1: hydrate the device-scoped selection after the store's
+  // own hydration cycle (local subject id is stable by then). Server-first
+  // with local-mirror fallback inside loadStylePrefs.
+  useEffect(() => {
+    if (!hydrated) return;
+    let mounted = true;
+    void loadStylePrefs(subjectId).then((ids) => {
+      if (mounted) setStylePrefs(ids);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [hydrated, subjectId]);
+
   const value = useMemo<WardrobeContextValue>(
     () => ({
       hydrated,
@@ -401,6 +427,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       keepExistingBodyPhoto,
       openSettings,
       openGarmentQueue,
+      stylePrefs,
+      setPostGradView,
     }),
     [
       hydrated,
@@ -435,6 +463,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       keepExistingBodyPhoto,
       openSettings,
       openGarmentQueue,
+      stylePrefs,
     ],
   );
 

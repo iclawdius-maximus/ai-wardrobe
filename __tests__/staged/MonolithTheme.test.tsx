@@ -83,6 +83,8 @@ function makeClosetMock(overrides: Partial<WardrobeContextValue> = {}): Wardrobe
     openMirror: jest.fn(),
     returnToCloset: jest.fn(),
     retakeBody: jest.fn(),
+    stylePrefs: [],
+    setPostGradView: jest.fn(),
     ...overrides,
   };
 }
