@@ -162,6 +162,25 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     );
   }
 
+  // STYLE ONBOARDING (Onboard v2): hoisted modal element shared by BOTH app
+  // shells. FIX (J 22:37): the graduated branch previously early-returned
+  // before this modal mounted, so users who already had body+garment never
+  // saw the flow. StyleOnboardingModal is an RN Modal (native overlay), so
+  // mounting it in each branch's return is enough.
+  const onboardModal = (
+    <StyleOnboardingModal
+      visible={onboarding.visible}
+      selfIds={onboardSelfDraft}
+      partnerIds={onboardPartnerDraft}
+      stage={onboardStage}
+      onSelectSelf={setOnboardSelfDraft}
+      onSelectPartner={setOnboardPartnerDraft}
+      onAdvance={() => setOnboardStage(2)}
+      onComplete={handleOnboardFinalize}
+      onSkip={handleOnboardSkip}
+    />
+  );
+
   // Graduated experience: Stage 6 Closet replaces the onboarding slider
   if (graduated) {
     if (postGradView === 'add_garment') {
@@ -245,7 +264,12 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     }
 
     // Both 'closet' and 'mirror' render inside ClosetStage so the 3-tab bar persists
-    return <ClosetStage />;
+    return (
+      <>
+        {onboardModal}
+        <ClosetStage />
+      </>
+    );
   }
 
   // First-run horizontal paginated slider (S1..S5)
@@ -305,22 +329,9 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
         </View>
       </ScrollView>
 
-        {/* STYLE ONBOARDING (Onboard v2) overlay — two-stage style modal.
-         * Rendered for BOTH the first-run slider (post-garment graduation is
-         * rare before S4 but the trigger predicate is location-independent)
-         * and the graduated views; the done-latch + persisted flag keep it
-         * a one-time experience. */}
-      <StyleOnboardingModal
-        visible={onboarding.visible}
-        selfIds={onboardSelfDraft}
-        partnerIds={onboardPartnerDraft}
-        stage={onboardStage}
-        onSelectSelf={setOnboardSelfDraft}
-        onSelectPartner={setOnboardPartnerDraft}
-        onAdvance={() => setOnboardStage(2)}
-        onComplete={handleOnboardFinalize}
-        onSkip={handleOnboardSkip}
-      />
+        {/* STYLE ONBOARDING (Onboard v2) overlay — hoisted above and shared
+         * with the graduated branch (mount-site fix, see onboardModal note). */}
+      {onboardModal}
       <View style={styles.dotsOverlay} pointerEvents="box-none">
         <StageDots
           currentStage={stageIndex}
