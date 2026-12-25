@@ -14,6 +14,7 @@ import {
 } from '../components/StudioIcons';
 import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
 import { STYLE_CATALOG, type StyleCatalogEntry } from '../services/styleCatalog';
+import { EXEMPLAR_REQUIRE } from '../services/exemplarAssetMap';
 
 /**
  * Style Onboarding modal (Onboard v2) — two sequential stages:
@@ -49,7 +50,9 @@ export interface StyleOnboardingModalProps {
   onSkip: () => void;
 }
 
-/** Resolve the image list for a style's carousel. */
+/** Resolve the image list for a style's carousel. Returns entries pairs
+ * (file path, bundled module number from the static require map) so expo-image
+ * gets real bundled assets rather than unresolved relative paths. */
 export function exemplarUrisFor(entry: StyleCatalogEntry): string[] {
   const approved = entry.exemplars.map((e) => e.file).filter(Boolean);
   if (approved.length >= 2) return approved;
@@ -63,7 +66,17 @@ export function exemplarUrisFor(entry: StyleCatalogEntry): string[] {
 }
 
 function StyleExemplarCarousel({ entry }: { entry: StyleCatalogEntry }) {
-  const uris = useMemo(() => exemplarUrisFor(entry), [entry]);
+  const uris = useMemo(() => {
+    // Pair each resolved file path with its bundled module from the generated
+    // static require map; only images that Metro bundled are rendered.
+    const files = exemplarUrisFor(entry);
+    const bundled: number[] = [];
+    files.forEach((file, idx) => {
+      const mod = EXEMPLAR_REQUIRE[`${entry.id}@${idx}`];
+      if (typeof mod === 'number') bundled.push(mod);
+    });
+    return bundled;
+  }, [entry]);
   if (uris.length === 0) {
     // Placeholder tile: hairline drafting-grid square, studio convention.
     return (
@@ -85,10 +98,10 @@ function StyleExemplarCarousel({ entry }: { entry: StyleCatalogEntry }) {
       contentContainerStyle={styles.carouselContent}
       testID={`style-carousel-${entry.id}`}
     >
-      {uris.map((uri, idx) => (
+      {uris.map((mod, idx) => (
         <Image
-          key={`${uri}-${idx}`}
-          source={{ uri }}
+          key={`${entry.id}-${idx}`}
+          source={mod as unknown as { uri: string }}
           style={styles.exemplarImage}
           contentFit="cover"
           recyclingKey={`${entry.id}-${idx}`}

@@ -9,6 +9,7 @@ import {
   StyleOnboardingModal,
   STYLE_ONBOARDING_MARKER,
 } from '../app/staged/components/StyleOnboardingModal';
+import { EXEMPLAR_REQUIRE } from '../app/staged/services/exemplarAssetMap';
 import { styleById, STYLE_CATALOG } from '../app/staged/services/styleCatalog';
 import { sanitizeRecord } from '../app/staged/services/styleOnboarding';
 import type { AvatarProfile, DigitizedGarment } from '../app/staged/types';
@@ -51,6 +52,18 @@ describe('exemplar carousel resolution', () => {
     const uris = exemplarUrisFor(entry!);
     assert.ok(uris.length >= 2);
     assert.equal(uris[0], entry!.exemplars[0].file);
+  });
+
+  it('asset map resolves bundled modules for every catalog image (device rendering)', () => {
+    for (const entry of STYLE_CATALOG) {
+      const uris = exemplarUrisFor(entry);
+      for (const [idx, file] of uris.entries()) {
+        const mod = EXEMPLAR_REQUIRE[`${entry.id}@${idx}`];
+        // In jest the require stub yields a string; in the real bundle a number.
+        // Both prove the map has an entry — a MISSING key is the only failure.
+        assert.ok(mod !== undefined, `missing require for ${entry.id}@${idx} (${file})`);
+      }
+    }
   });
 
   it('falls back to non-rejected unrated exemplars when approved < 2 and placeholder when none', () => {
