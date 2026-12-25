@@ -1,0 +1,14 @@
+{
+  "job_type": "hair_catalog_batch",
+  "version": 1,
+  "note": "ONE head-template render per catalogue row, style x all 8 natural colorways, on the GENERIC neutral head (Decision 5/6). Fire via scripts/enqueue_hair_catalog_batch.mjs when render capacity is confirmed. Output convention: hair_plates/catalog/{style_id}@{color}.png (public URL). Cards read these when they exist (templateAssetMap) and swap in instantly; until then each card shows the style's approved exemplar crop (documented swap point in HairStyleCard.tsx).",
+  "palette": ["black", "dark_brown", "chestnut", "blonde", "auburn", "gray", "silver", "platinum"],
+  "jobs": [
+    {"hairstyle_id": "buzz", "hairstyle_name": "Buzz"},
+    {"hairstyle_id": "crop_fade", "hairstyle_name": "Crop Fade"},
+    {"hairstyle_id": "curtains", "hairstyle_name": "Curtains"},
+    {"hairstyle_id": "man_bun_long", "hairstyle_name": "Man-Bun / Long Tied"},
+    {"hairstyle_id": "textured_quiff", "hairstyle_name": "Textured Quiff"},
+    {"hairstyle_id": "waves", "hairstyle_name": "Waves"}
+  ]
+}

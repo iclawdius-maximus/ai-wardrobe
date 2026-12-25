@@ -105,10 +105,10 @@ describe('Hair v1.1 gate placement (source-level invariants)', () => {
     expect(gate).not.toMatch(/import[^;]*runOutfitRenderStage/);
   });
 
-  it('marker bumped to Hair v1.1 (OTA delivery proof)', () => {
+  it('marker bumped to Hair v1.2 (OTA delivery proof)', () => {
     const src = fs.readFileSync(path.join(repoRoot, PICKER_PATH), 'utf8');
-    expect(src).toMatch(/Hair v1\.1 · Avatar Hairstyles/);
-    expect(src).toMatch(/'Hair v1\.1'/);
+    expect(src).toMatch(/Hair v1\.2 · Avatar Hairstyles/);
+    expect(src).toMatch(/'Hair v1\.2'/);
   });
 });
 

@@ -32,6 +32,52 @@ export interface HairNotificationData {
 }
 
 /**
+ * Batch-ready notification (Hairstyles v1.2): fires when ALL viewed
+ * per-user card renders land ('Your hairstyle previews are ready').
+ * Same guarded native-module probe — a NO-OP until the native build with
+ * expo-notifications installs (same as scheduleHairReadyNotification).
+ */
+export async function scheduleHairPreviewsReadyNotification(
+  count?: number,
+): Promise<string | null> {
+  const Notifications = await getNotifications();
+  if (!Notifications || Platform.OS === 'web') return null;
+  try {
+    const existing = await Notifications.getPermissionsAsync();
+    let status = existing.status;
+    if (status !== 'granted') {
+      const requested = await Notifications.requestPermissionsAsync();
+      status = requested.status;
+    }
+    if (status !== 'granted') return null;
+
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('hair-ready', {
+        name: 'Hairstyle ready',
+        importance: Notifications.AndroidImportance.HIGH,
+      });
+    }
+
+    return await Notifications.scheduleNotificationAsync({
+      content: {
+        title: 'AI Wardrobe',
+        body:
+          Number.isFinite(count) && (count as number) > 1
+            ? `Your hairstyle previews are ready (${count} styles)`
+            : 'Your hairstyle previews are ready',
+        data: {
+          kind: 'hair-ready',
+          hairstyleId: '',
+        } as unknown as Record<string, unknown>,
+      },
+      trigger: null, // fire immediately
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Schedule the hair-ready local notification. Returns its id or null
  * (no native module / no permission / scheduling failed — all non-fatal).
  */

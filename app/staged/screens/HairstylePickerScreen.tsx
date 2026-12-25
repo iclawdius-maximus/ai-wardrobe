@@ -20,6 +20,7 @@ import { hairCardAsset } from '../services/hairTemplateAssets';
 import {
   applyHairChoice,
   loadHairPrefs,
+  resolveHairUserId,
   toggleHairFavorite,
   type HairPreferencesRecord,
 } from '../services/hairPreferences';
@@ -28,15 +29,27 @@ import {
   HAIR_APPLY_OFFLINE_MESSAGE,
   HAIR_APPLY_QUEUED_MESSAGE,
 } from '../services/hairSegmentationGate';
+import {
+  resolveUserHeadshot,
+  HAIR_HEADSHOT_UPLOAD_HINT,
+  type UserHeadshot,
+} from '../services/hairHeadshot';
+import {
+  getHairCardRender,
+  hydrateHairCard,
+  settleHairCards,
+  type HairCardRender,
+} from '../services/hairCardHydration';
+import { scheduleHairPreviewsReadyNotification } from '../services/hairNotifications';
 import type { AvatarProfile } from '../types';
 
 /** Visible OTA delivery marker (Outfit Gen v1 / Style Prefs v1 convention). */
-export const HAIR_PICKER_MARKER = 'Hair v1.1 · Avatar Hairstyles';
+export const HAIR_PICKER_MARKER = 'Hair v1.2 · Avatar Hairstyles';
 
-const DECK_MARKER = 'Hair v1.1';
+const DECK_MARKER = 'Hair v1.2';
 
 type PickerPhase =
-  | 'deck' // the swipeable one-face deck (IMMEDIATE — bundled exemplars)
+  | 'deck' // the swipeable per-user headshot deck (IMMEDIATE — opens before hydration)
   | 'applying' // apply in flight (persist + enqueue)
   | 'queued'; // apply jobs queued, worker pending (visible queued state)
 
@@ -44,7 +57,7 @@ interface HairstylePickerScreenProps {
   onBack: () => void;
   /** Staged-flow subject id (hair persistence + job scope). */
   subjectId?: string | null;
-  /** Current avatar profile (plate source for segmentation + Apply job). */
+  /** Current avatar profile (headshot source + Apply job base). */
   avatar: AvatarProfile | null;
 }
 
@@ -67,10 +80,35 @@ export function HairstylePickerScreen({
   const [chipByStyle, setChipByStyle] = useState<Record<string, string>>({});
   const [applyStatus, setApplyStatus] = useState('');
   const [applyError, setApplyError] = useState<string | null>(null);
+  // v1.2 per-user deck: headshot base + per-combo hydration state map.
+  const [headshot, setHeadshot] = useState<UserHeadshot | null>(null);
+  const [cardRenders, setCardRenders] = useState<Record<string, HairCardRender>>({});
+  const [renderedCount, setRenderedCount] = useState(0);
+  const viewedKeysRef = useRef<Set<string>>(new Set());
   const flatRef = useRef<FlatList<{ id: string; name: string; definition: string }>>(null);
 
   const activeStyle = HAIRSTYLE_CATALOG[index] ?? HAIRSTYLE_CATALOG[0];
   const activeColor = chipByStyle[activeStyle?.id] ?? 'black';
+
+  // v1.2 HEADSHOT BASE (J amendment 14:43): crop the neckline-up headshot
+  // from the existing avatar photo — the SAME base for every card. This
+  // is a client-side local crop: the picker opens immediately regardless
+  // (fallback = bundled exemplar cards + upload hint while null).
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const shot = await resolveUserHeadshot(avatar);
+        if (!mounted) return;
+        setHeadshot(shot);
+      } catch (err) {
+        console.warn('[hairPicker] headshot resolve failed (fallback deck):', err);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [avatar]);
 
   // DECK-FIRST LOAD (Hair v1.1): open IMMEDIATELY on the bundled exemplars —
   // no Supabase, no network to browse. Persisted prefs are a non-blocking
@@ -100,6 +138,81 @@ export function HairstylePickerScreen({
     // one-shot per mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // v1.2 CARD HYDRATION — LAZY ENQUEUE ON VIEW. For the (style, color)
+  // combo the user is actually LOOKING at: read cached/marker state, then
+  // enqueue the head_render job ON FIRST VIEW of that combo (never all
+  // 48 at once). Completed → the card swaps in the rendered image.
+  useEffect(() => {
+    if (!activeStyle) return;
+    if (!headshot) return; // fallback deck — nothing to hydrate
+    let mounted = true;
+    const combo = `${activeStyle.id}@${activeColor}`;
+    viewedKeysRef.current.add(combo);
+    (async () => {
+      try {
+        const userRef = await resolveHairUserId(subjectId);
+        const render = await getHairCardRender(userRef, activeStyle.id, activeColor);
+        if (!mounted) return;
+        setCardRenders((prev) => ({ ...prev, [combo]: render }));
+        if (render.status !== 'completed') {
+          // Fire-and-forget enqueue (no-op when cached/queued/offline).
+          void hydrateHairCard(avatar, userRef, activeStyle.id, activeColor, headshot, () => {
+            if (!mounted) return;
+            setCardRenders((p) => ({
+              ...p,
+              [combo]: { status: 'completed', imageUri: null, error: null },
+            }));
+            void settleAll(true);
+          });
+        }
+      } catch (err) {
+        console.warn('[hairPicker] card hydrate skipped:', err);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStyle?.id, activeColor, headshot?.localUri]);
+
+  // v1.2 SETTLE SWEEP (re-focus/re-render): flip previously-queued cards
+  // when workers completed them; when ALL viewed cards have landed, fire
+  // the guarded batch-ready notification.
+  const settleAll = useCallback(async (maybeNotify: boolean) => {
+    try {
+      const viewed = Array.from(viewedKeysRef.current);
+      if (viewed.length === 0) return;
+      const userRef = await resolveHairUserId(subjectId);
+      const landed = await settleHairCards(userRef, viewed);
+      if (landed > 0) {
+        let completedAll = true;
+        const updates: Record<string, HairCardRender> = {};
+        for (const key of viewed) {
+          const [sid, color] = key.split('@');
+          const r = await getHairCardRender(userRef, sid, color, {
+            skipMarkerRow: true,
+          });
+          updates[key] = r;
+          if (r.status !== 'completed') completedAll = false;
+        }
+        setCardRenders((prev) => ({ ...prev, ...updates }));
+        setRenderedCount(
+          Object.values(updates).filter((r) => r.status === 'completed').length,
+        );
+        if (completedAll && maybeNotify) {
+          void scheduleHairPreviewsReadyNotification(viewed.length);
+        }
+      }
+    } catch {
+      // sweep is best-effort
+    }
+  }, [subjectId]);
+
+  // Re-focus settle sweep (picker re-opened / active card changed).
+  useEffect(() => {
+    void settleAll(true);
+  }, [activeStyle?.id, settleAll]);
 
   const onMomentumEnd = useCallback(
     (e: { nativeEvent: { contentOffset: { x: number } } }) => {
@@ -230,9 +343,13 @@ export function HairstylePickerScreen({
             </View>
           )}
 
-          {/* ONE-FACE DECK: same generic neutral head, only hair varies
-              (Decision 5). v1 cards = approved exemplar head-focused frames
-              (hairTemplateAssets swap point → generated head templates). */}
+          {/* PER-USER DECK (Hair v1.2 — J amendment 14:43): every card is
+              THE USER'S OWN headshot (neckline-up crop of the avatar
+              photo) with the card's hairstyle rendered onto it. Pending
+              cards keep the user base + small exemplar reference thumb +
+              'see it on you — rendering'. A failed render NEVER replaces
+              the base card (stays pending visuals + retry). No avatar →
+              documented fallback: bundled exemplar card + upload hint. */}
           <FlatList
             ref={flatRef}
             testID="hair-deck"
@@ -244,15 +361,78 @@ export function HairstylePickerScreen({
             onMomentumScrollEnd={onMomentumEnd}
             getItemLayout={(_d, i) => ({ length: cardW, offset: cardW * i, index: i })}
             renderItem={({ item: style, index: i }) => {
-              const asset = hairCardAsset(style.id, chipByStyle[style.id] ?? 'black', 0);
               const color = chipByStyle[style.id] ?? 'black';
-              const favKey = `${style.id}@${color}`;
-              const isFav = favKeys.includes(favKey);
+              const combo = `${style.id}@${color}`;
+              const reference = hairCardAsset(style.id, color, 0);
+              const isFav = favKeys.includes(`${style.id}@${color}`);
+              const render = cardRenders[combo];
+              const rendered = render?.status === 'completed' && render.imageUri;
+              const pendingVisual = !rendered;
+              const showRetry = render?.status === 'failed';
               return (
                 <View style={{ width: cardW }} testID={`hair-card-${style.id}`}>
                   <View style={[styles.card, { height: cardH }]}>
-                    {asset != null && (
-                      <Image source={asset} style={styles.cardImage} contentFit="cover" />
+                    {/* BASE: the user's own headshot (identical across cards).
+                        Fallback (no avatar): bundled style exemplar frame. */}
+                    {headshot ? (
+                      <Image
+                        source={{ uri: headshot.localUri }}
+                        style={styles.cardImage}
+                        contentFit="cover"
+                        testID={`hair-card-base-${style.id}`}
+                      />
+                    ) : (
+                      reference != null && (
+                        <Image source={reference} style={styles.cardImage} contentFit="cover" />
+                      )
+                    )}
+                    {/* COMPLETED: engine render of THIS style × color on the
+                        user's headshot — swaps over the base when present. */}
+                    {rendered && render?.imageUri != null && (
+                      <Image
+                        source={{ uri: render.imageUri }}
+                        style={styles.cardImage}
+                        contentFit="cover"
+                        testID={`hair-card-render-${style.id}`}
+                      />
+                    )}
+                    {/* PENDING overlay: calm 'see it on you — rendering'
+                        chip + small style exemplar reference thumb + retry
+                        affordance on failure (never replaces the base). */}
+                    {pendingVisual && headshot != null && (
+                      <View style={styles.cardPendingLayer} pointerEvents="box-none">
+                        {reference != null && (
+                          <Image
+                            source={reference}
+                            style={styles.cardReference}
+                            contentFit="cover"
+                            testID={`hair-card-ref-${style.id}`}
+                          />
+                        )}
+                        <View style={styles.pendingChip} testID={`hair-card-pending-${style.id}`}>
+                          {showRetry ? (
+                            <>
+                              <Text style={styles.pendingText} numberOfLines={2}>
+                                Couldn't finish this preview
+                              </Text>
+                              <Text style={styles.pendingSub} numberOfLines={2}>
+                                Swipe and check back — it keeps retrying
+                              </Text>
+                            </>
+                          ) : (
+                            <>
+                              <Text style={styles.pendingText} numberOfLines={2}>
+                                see it on you — rendering
+                              </Text>
+                              <Text style={styles.pendingSub} numberOfLines={2}>
+                                {render?.error?.startsWith('queued:')
+                                  ? 'queued — renders when the engine is available'
+                                  : 'your photo, with this hairstyle'}
+                              </Text>
+                            </>
+                          )}
+                        </View>
+                      </View>
                     )}
                     <View style={styles.cardMeta}>
                       <Text style={styles.cardName}>{style.name}</Text>
@@ -278,6 +458,19 @@ export function HairstylePickerScreen({
 
           {/* COLOR CHIPS (natural 8 only, Decision 6) + APPLY */}
           <View style={styles.bottomPanel}>
+            {/* v1.2 progress note: calm hydration accounting. */}
+            {headshot != null && (
+              <Text style={styles.progressNote} testID="hair-progress-note">
+                {renderedCount >= viewedKeysRef.current.size && renderedCount > 0
+                  ? `All ${renderedCount} viewed styles preview on you`
+                  : `${Math.max(0, viewedKeysRef.current.size - renderedCount)} of ${Math.max(viewedKeysRef.current.size, renderedCount)} styles previewing on you`}
+              </Text>
+            )}
+            {headshot == null && avatar == null && (
+              <Text style={styles.uploadHint} testID="hair-upload-hint">
+                {HAIR_HEADSHOT_UPLOAD_HINT}
+              </Text>
+            )}
             <View style={styles.chipRow} testID="hair-color-chips">
               {HAIR_COLOR_PALETTE.map((c) => {
                 const selected = c === activeColor;
@@ -322,7 +515,7 @@ export function HairstylePickerScreen({
               )}
             </TouchableOpacity>
             <Text style={styles.deckHint}>
-              Swipe for styles · {HAIR_PICKER_MARKER}
+              Swipe for styles · {DECK_MARKER}
             </Text>
           </View>
         </>
@@ -532,5 +725,57 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: STUDIO.inkMuted,
     textAlign: 'center',
+  },
+  progressNote: {
+    ...MONO_TEXT,
+    fontSize: 10,
+    letterSpacing: 0.4,
+    color: STUDIO.inkMuted,
+    textAlign: 'center',
+  },
+  uploadHint: {
+    fontSize: 11.5,
+    color: STUDIO.inkSecondary,
+    textAlign: 'center',
+  },
+  cardPendingLayer: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'flex-start',
+  },
+  cardReference: {
+    position: 'absolute',
+    top: SPACING.sm,
+    left: SPACING.sm,
+    width: 44,
+    height: 56,
+    borderRadius: RADIUS.pill,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  pendingChip: {
+    position: 'absolute',
+    left: SPACING.sm,
+    right: SPACING.sm,
+    top: SPACING.md,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.cameraGlassBg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+  },
+  pendingText: {
+    ...MONO_TEXT,
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    color: STUDIO.ink,
+    textAlign: 'center',
+  },
+  pendingSub: {
+    fontSize: 10,
+    color: STUDIO.inkMuted,
+    textAlign: 'center',
+    marginTop: 1,
   },
 });

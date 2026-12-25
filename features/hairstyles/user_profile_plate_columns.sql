@@ -1,0 +1,5 @@
+-- user_hair_preferences (Hairstyles v1, Plan B — head/body composite).
+-- NOTE: this file documents the table that ships in
+-- 20261225120000_user_hair_preferences.sql. Kept as a spec artifact;
+-- the app + DB use the real migration. See feature spec decisions 1-8 in
+-- features/hairstyles/spec.md and comments in the real migration.

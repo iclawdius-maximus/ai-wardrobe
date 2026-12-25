@@ -1,0 +1,237 @@
+{
+ "version": 2,
+ "final": true,
+ "scope": "men",
+ "palette": [
+  "black",
+  "dark_brown",
+  "chestnut",
+  "blonde",
+  "auburn",
+  "gray",
+  "silver",
+  "platinum"
+ ],
+ "rules": {
+  "gate": ">=3 approvals; NO further curation rounds (J 13:55)",
+  "excluded": "rejected images never used as style references or shipped",
+  "deck": "one-face generic head, headshots only",
+  "colorways": "natural 8"
+ },
+ "styles": [
+  {
+   "id": "buzz",
+   "name": "Buzz",
+   "definition": "uniform ~#1-#3 guard length all over, no taper artistry",
+   "exemplars": [
+    {
+     "file": "assets/extra/hairstyles_male/buzz_2.jpg",
+     "source_url": "https://www.pexels.com/photo/portrait-of-a-serious-man-with-shaved-head-22862291/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/buzz_3.jpg",
+     "source_url": "https://www.pexels.com/photo/man-with-beard-and-short-hair-16927609/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/buzz_5.jpg",
+     "source_url": "https://www.pexels.com/photo/young-man-standing-on-the-beach-and-smiling-17847025/"
+    }
+   ],
+   "excluded_files": [
+    "assets/extra/hairstyles_male/buzz_1.jpg",
+    "assets/extra/hairstyles_male/buzz_4.jpg"
+   ],
+   "colorways": [
+    "black",
+    "dark_brown",
+    "chestnut",
+    "blonde",
+    "auburn",
+    "gray",
+    "silver",
+    "platinum"
+   ]
+  },
+  {
+   "id": "crop_fade",
+   "name": "Crop Fade",
+   "definition": "skin/low fade sides + blunt textured top w/ fringe",
+   "exemplars": [
+    {
+     "file": "assets/extra/hairstyles_male/crop_fade_1.jpg",
+     "source_url": "https://www.pexels.com/photo/man-at-barber-shop-12706272/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/crop_fade_3.jpg",
+     "source_url": "https://www.pexels.com/photo/man-getting-his-hair-trimmed-at-the-barbers-19140178/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/crop_fade_4.jpg",
+     "source_url": "https://www.pexels.com/photo/man-wearing-a-black-shirt-17899457/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/crop_fade_5.jpg",
+     "source_url": "https://www.pexels.com/photo/man-with-fringe-earring-17085085/"
+    }
+   ],
+   "excluded_files": [
+    "assets/extra/hairstyles_male/crop_fade_2.jpg"
+   ],
+   "colorways": [
+    "black",
+    "dark_brown",
+    "chestnut",
+    "blonde",
+    "auburn",
+    "gray",
+    "silver",
+    "platinum"
+   ]
+  },
+  {
+   "id": "curtains",
+   "name": "Curtains",
+   "definition": "center or slight-side part, face-framing falls L+R, ear-to-chin",
+   "exemplars": [
+    {
+     "file": "assets/extra/hairstyles_male/curtains_5.jpg",
+     "source_url": "https://www.pexels.com/photo/close-up-shot-of-a-man-14404428/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/curtains_6.jpg",
+     "source_url": "https://www.pexels.com/photo/portrait-of-a-young-man-with-dark-hair-taken-outside-with-a-camera-flash-20883998/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/curtains_8.jpg",
+     "source_url": "https://www.pexels.com/photo/a-headshoot-of-a-male-model-with-hair-looking-at-camera-outdoors-10275212/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/curtains_9.jpg",
+     "source_url": "https://www.pexels.com/photo/close-up-shot-of-a-man-with-curly-hair-9604301/"
+    }
+   ],
+   "excluded_files": [
+    "assets/extra/hairstyles_male/curtains_1.jpg",
+    "assets/extra/hairstyles_male/curtains_2.jpg",
+    "assets/extra/hairstyles_male/curtains_3.jpg",
+    "assets/extra/hairstyles_male/curtains_4.jpg",
+    "assets/extra/hairstyles_male/curtains_10.jpg"
+   ],
+   "colorways": [
+    "black",
+    "dark_brown",
+    "chestnut",
+    "blonde",
+    "auburn",
+    "gray",
+    "silver",
+    "platinum"
+   ]
+  },
+  {
+   "id": "man_bun_long",
+   "name": "Man-Bun / Long Tied",
+   "definition": "chin+ length, tied (bun/topknot/pony) or past shoulder",
+   "exemplars": [
+    {
+     "file": "assets/extra/hairstyles_male/man_bun_long_1.jpg",
+     "source_url": "https://www.pexels.com/photo/man-with-long-hair-19193224/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/man_bun_long_2.jpg",
+     "source_url": "https://www.pexels.com/photo/person-with-bun-hairstyle-9977791/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/man_bun_long_4.jpg",
+     "source_url": "https://www.pexels.com/photo/topless-man-wearing-gold-necklace-5602376/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/man_bun_long_5.jpg",
+     "source_url": "https://www.pexels.com/photo/a-bearded-man-in-black-sweater-and-silver-necklace-with-a-messy-hair-11114966/"
+    }
+   ],
+   "excluded_files": [],
+   "colorways": [
+    "black",
+    "dark_brown",
+    "chestnut",
+    "blonde",
+    "auburn",
+    "gray",
+    "silver",
+    "platinum"
+   ]
+  },
+  {
+   "id": "textured_quiff",
+   "name": "Textured Quiff",
+   "definition": "volume swept up+back from forehead, tapered sides, 5-10cm top",
+   "exemplars": [
+    {
+     "file": "assets/extra/hairstyles_male/textured_quiff_2.jpg",
+     "source_url": "https://www.pexels.com/photo/side-view-of-a-young-man-with-a-trendy-haircut-15932225/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/textured_quiff_3.jpg",
+     "source_url": "https://www.pexels.com/photo/portrait-of-a-handsome-man-wearing-eyeglasses-5920491/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/textured_quiff_7.jpg",
+     "source_url": "https://www.pexels.com/photo/man-in-jean-jacket-walking-down-street-17894643/"
+    }
+   ],
+   "excluded_files": [
+    "assets/extra/hairstyles_male/textured_quiff_1.jpg",
+    "assets/extra/hairstyles_male/textured_quiff_4.jpg",
+    "assets/extra/hairstyles_male/textured_quiff_5.jpg",
+    "assets/extra/hairstyles_male/textured_quiff_6.jpg"
+   ],
+   "colorways": [
+    "black",
+    "dark_brown",
+    "chestnut",
+    "blonde",
+    "auburn",
+    "gray",
+    "silver",
+    "platinum"
+   ]
+  },
+  {
+   "id": "waves",
+   "name": "Waves",
+   "definition": "shoulder-length w/ visible S-curl/wave pattern, natural fall",
+   "exemplars": [
+    {
+     "file": "assets/extra/hairstyles_male/waves_1.jpg",
+     "source_url": "https://www.pexels.com/photo/calm-androgynous-man-with-long-hair-standing-against-white-wall-4970990/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/waves_2.jpg",
+     "source_url": "https://www.pexels.com/photo/young-man-with-long-curly-hair-in-india-33896691/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/waves_3.jpg",
+     "source_url": "https://www.pexels.com/photo/man-in-white-dress-shirt-4736680/"
+    },
+    {
+     "file": "assets/extra/hairstyles_male/waves_4.jpg",
+     "source_url": "https://www.pexels.com/photo/a-man-with-long-hair-and-white-shorts-is-laying-on-the-beach-19007324/"
+    }
+   ],
+   "excluded_files": [
+    "assets/extra/hairstyles_male/waves_5.jpg"
+   ],
+   "colorways": [
+    "black",
+    "dark_brown",
+    "chestnut",
+    "blonde",
+    "auburn",
+    "gray",
+    "silver",
+    "platinum"
+   ]
+  }
+ ]
+}
