@@ -56,7 +56,7 @@ lines = [
 ]
 for sid, uris in entries.items():
     for idx, path in enumerate(uris):
-        lines.append(f"  '{sid}@{idx}': require('../../{path}'),")
+        lines.append(f"  '{sid}@{idx}': require('../../../{path}'),")
 lines.append('};')
 lines.append('')
 open('app/staged/services/exemplarAssetMap.ts', 'w').write('\n'.join(lines))
