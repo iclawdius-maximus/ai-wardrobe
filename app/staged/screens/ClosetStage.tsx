@@ -30,6 +30,7 @@ import {
   type UiGarmentSlot,
 } from '../types';
 import { MirrorStage } from './MirrorStage';
+import { GeneratedOutfitScreen } from './GeneratedOutfitScreen';
 
 type ClosetTab = 'closet' | 'favorites' | 'mirror';
 
@@ -96,6 +97,7 @@ export function ClosetStage() {
   const [isSelecting, setIsSelecting] = useState(false);
   const [selectedGarmentIds, setSelectedGarmentIds] = useState<string[]>([]);
   const [detailOutfit, setDetailOutfit] = useState<SavedOutfit | null>(null);
+  const [generateSeedGarmentId, setGenerateSeedGarmentId] = useState<string | null>(null);
 
   // Keep active tab synced when external actions switch between Closet and Mirror
   useEffect(() => {
@@ -194,6 +196,14 @@ export function ClosetStage() {
     setSelectedGarmentIds([initialGarmentId]);
   };
 
+  const handleGenerateOutfit = (garmentId: string) => {
+    setGenerateSeedGarmentId(garmentId);
+  };
+
+  const handleCloseGenerate = () => {
+    setGenerateSeedGarmentId(null);
+  };
+
   const handleExitSelectMode = () => {
     setIsSelecting(false);
     setSelectedGarmentIds([]);
@@ -274,6 +284,19 @@ export function ClosetStage() {
 
         {isMenuOpen && !isSelecting && (
           <View testID={`garment-menu-${item.garmentId}`} style={styles.inlineMenu}>
+            <TouchableOpacity
+              testID={`garment-menu-generate-${item.garmentId}`}
+              style={styles.inlineMenuItem}
+              onPress={() => {
+                setOpenMenuGarmentId(null);
+                handleGenerateOutfit(item.garmentId);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`Generate outfit from ${displayName}`}
+            >
+              <Text style={styles.inlineMenuItemText}>Generate outfit from this garment</Text>
+            </TouchableOpacity>
+            <View style={styles.inlineMenuDivider} />
             <TouchableOpacity
               testID={`garment-menu-select-${item.garmentId}`}
               style={styles.inlineMenuItem}
@@ -706,6 +729,18 @@ export function ClosetStage() {
           })
         }
       />
+
+      {/* Generate Outfit by Garment: full-screen generator/reveal (v1) */}
+      {generateSeedGarmentId ? (
+        <GeneratedOutfitScreen
+          seedGarmentId={generateSeedGarmentId}
+          onClose={handleCloseGenerate}
+          onDeleteOutfit={(outfit) => {
+            deleteSavedOutfit(outfit.outfitId);
+            setGenerateSeedGarmentId(null);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

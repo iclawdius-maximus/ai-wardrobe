@@ -12,6 +12,22 @@ export type UiGarmentSlot =
   | 'legwear'
   | 'base_layer';
 
+/**
+ * Style grammar (style feature pending — see outfitsGen.ts
+ * STYLE INTEGRATION POINT). Shape intentionally loose until the style
+ * system lands; the catalog YAMLs under styles/catalog/styles/ define
+ * attr_rules / harmony_weights that will be projected into this contract.
+ */
+export interface StyleGrammar {
+  styleId: string;
+  /** e.g. 0..5 formality center from the style spec. */
+  formalityCenter?: number;
+  /** Slot-level attribute boosts keyed by slot id. */
+  pushIn?: Record<string, number>;
+  /** Slot-level attribute suppressions keyed by slot id. */
+  pushOut?: Record<string, number>;
+}
+
 export type GarmentPhotoSource = 'flat-lay' | 'model';
 
 export interface AvatarProfile {
