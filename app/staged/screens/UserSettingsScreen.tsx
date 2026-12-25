@@ -14,8 +14,7 @@ import {
   ICON_CHEVRON_RIGHT_INK,
   ICON_QUEUE_INK,
   ICON_SLIDERS_MUTED,
-} from '../components/StudioIcons';
-import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
+} from '../components/StudioIcons';import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
 
 export interface UserSettingsScreenProps {
   onBack: () => void;
@@ -25,6 +24,12 @@ export interface UserSettingsScreenProps {
   onOpenStylePreferences?: () => void;
   /** Live count of enabled styles for the row subtitle (0 when unset). */
   stylePrefsCount?: number;
+  /** Opens the Hairstyle picker (Hairstyles v1 — Plan B head/body plates). */
+  onOpenHairstyles?: () => void;
+  /** Current hair label for the row detail ('Buzz · Black', or '' unset). */
+  hairPrefLabel?: string;
+  /** True while the one-time plate segmentation is unavailable (retry row). */
+  hairUnavailable?: boolean;
 }
 
 /**
@@ -41,6 +46,9 @@ export function UserSettingsScreen({
   onOpenGarmentQueue,
   onOpenStylePreferences,
   stylePrefsCount = 0,
+  onOpenHairstyles,
+  hairPrefLabel = '',
+  hairUnavailable = false,
 }: UserSettingsScreenProps) {
   return (
     <View style={styles.root} testID="user-settings-screen">
@@ -161,6 +169,59 @@ export function UserSettingsScreen({
               </Text>
             </View>
             {onOpenStylePreferences ? (
+              <Image
+                source={{ uri: ICON_CHEVRON_RIGHT_INK }}
+                style={styles.chevronIcon}
+                contentFit="contain"
+              />
+            ) : (
+              <View style={styles.soonBadge}>
+                <Text style={styles.soonBadgeText}>SOON</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+
+          <View style={styles.rowDivider} />
+
+          {/* Avatar Hair styles (Hairstyles v1, Decision 1/8): detail line
+              shows the current hairstyle + color once set. On segmentation
+              failure the row stays enabled but the picker shows its retry
+              state — Settings itself is never blocked (spec rule). */}
+          <TouchableOpacity
+            testID="settings-hairstyles-row"
+            style={[styles.row, !onOpenHairstyles && styles.rowDisabled]}
+            onPress={onOpenHairstyles}
+            disabled={!onOpenHairstyles}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !onOpenHairstyles }}
+            accessibilityLabel="Avatar Hairstyles"
+          >
+            <View style={[styles.rowIconTile, !onOpenHairstyles && styles.rowIconTileDisabled]}>
+              <Image
+                source={{ uri: ICON_APPEARANCE_MUTED }}
+                style={styles.rowIcon}
+                contentFit="contain"
+              />
+            </View>
+            <View style={styles.rowBody}>
+              <Text style={[styles.rowTitle, !onOpenHairstyles && styles.rowTitleDisabled]}>
+                Avatar Hair styles
+              </Text>
+              <Text
+                style={
+                  onOpenHairstyles && !hairUnavailable
+                    ? styles.rowSubtitle
+                    : styles.rowSubtitleDisabled
+                }
+                numberOfLines={1}
+              >
+                {hairUnavailable
+                  ? 'Temporarily unavailable — tap to retry'
+                  : hairPrefLabel || 'Change your avatar\'s hairstyle and color'}
+              </Text>
+            </View>
+            {onOpenHairstyles ? (
               <Image
                 source={{ uri: ICON_CHEVRON_RIGHT_INK }}
                 style={styles.chevronIcon}

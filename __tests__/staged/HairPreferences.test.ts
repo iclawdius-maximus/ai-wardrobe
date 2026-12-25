@@ -1,0 +1,142 @@
+/**
+ * unit tests — Hairstyles v1 persistence + notification guards (jest).
+ *
+ * Mirrors the stylePreferences/outfitNotifications test approach: the
+ * Supabase client and AsyncStorage are mocked; the notification module
+ * must resolve to a no-op without expo-notifications (current OTA builds).
+ * The production-CRUD verification against the real user_hair_preferences
+ * table is run separately via supabase migration push + SQL (documented in
+ * the feature report) — unit tests here assert the client behavior.
+ */
+
+jest.mock('../../lib/supabase', () => ({
+  supabase: {
+    from: jest.fn(),
+  },
+}));
+
+jest.mock('@react-native-async-storage/async-storage', () => ({
+  getItem: jest.fn().mockResolvedValue(null),
+  setItem: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('../../lib/approach2/queue', () => ({
+  enqueueJob: jest.fn().mockResolvedValue('job-123'),
+}));
+
+import { supabase } from '../../lib/supabase';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  resolveHairUserId,
+  loadHairPrefs,
+  applyHairChoice,
+  toggleHairFavorite,
+} from '../../app/staged/services/hairPreferences';
+import { scheduleHairReadyNotification } from '../../app/staged/services/hairNotifications';
+
+type Chain = {
+  select: jest.Mock;
+  eq: jest.Mock;
+  maybeSingle: jest.Mock;
+  upsert: jest.Mock;
+};
+
+function chainResult(data: unknown, error: unknown = null): Chain {
+  const maybeSingle = jest.fn().mockResolvedValue({ data, error });
+  const eq = jest.fn().mockReturnValue({ maybeSingle });
+  const select = jest.fn().mockReturnValue({ eq });
+  const upsert = jest.fn().mockResolvedValue({ error: null });
+  (supabase.from as jest.Mock).mockReturnValue({ select, upsert });
+  return { select, eq, maybeSingle, upsert };
+}
+
+beforeEach(() => {
+  (supabase.from as jest.Mock).mockClear();
+  (AsyncStorage.getItem as jest.Mock).mockClear().mockResolvedValue(null);
+  (AsyncStorage.setItem as jest.Mock).mockClear().mockResolvedValue(undefined);
+});
+
+describe('hairPreferences (user_hair_preferences client)', () => {
+  it('resolveHairUserId uses the staged subjectId when given', async () => {
+    expect(await resolveHairUserId('subj_42')).toBe('subj_42');
+  });
+
+  it('bootstraps a stable anonymous user_ref when no subject exists', async () => {
+    let stored: string | null = null;
+    (AsyncStorage.getItem as jest.Mock).mockImplementation(async () => stored);
+    (AsyncStorage.setItem as jest.Mock).mockImplementation(async (_k, v) => {
+      stored = v;
+    });
+    const a = await resolveHairUserId(null);
+    const b = await resolveHairUserId(undefined);
+    expect(a).toBe(b);
+    expect(a).toMatch(/^anon_/);
+  });
+
+  it('loadHairPrefs maps the server row (EMPTY record when absent)', async () => {
+    const c = chainResult(null); // no row yet
+    expect(await loadHairPrefs('s1')).toEqual({ hairstyleId: '', hairColor: '', favorites: [] });
+    expect(c.select).toHaveBeenCalledWith('hairstyle_id, hair_color, favorites');
+
+    chainResult({ hairstyle_id: 'buzz', hair_color: 'blonde', favorites: ['buzz@blonde'] });
+    expect(await loadHairPrefs('s1')).toEqual({
+      hairstyleId: 'buzz',
+      hairColor: 'blonde',
+      favorites: ['buzz@blonde'],
+    });
+  });
+
+  it('applyHairChoice upserts onConflict user_ref and mirrors locally', async () => {
+    chainResult(null);
+    const c = chainResult(null);
+    const next = await applyHairChoice('crop_fade', 'silver', 's1');
+    expect(next).toEqual({ hairstyleId: 'crop_fade', hairColor: 'silver', favorites: [] });
+    expect(c.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user_ref: 's1',
+        hairstyle_id: 'crop_fade',
+        hair_color: 'silver',
+      }),
+      { onConflict: 'user_ref' },
+    );
+  });
+
+  it('toggleHairFavorite adds then removes a styleId@color key', async () => {
+    // Seed: server has buzz@black already favorited (loadHairPrefs read).
+    chainResult({ hairstyle_id: '', hair_color: '', favorites: ['buzz@black'] });
+    const cRemove = chainResult({ hairstyle_id: '', hair_color: '', favorites: ['buzz@black'] });
+    let favs = await toggleHairFavorite('buzz@black', 's1');
+    expect(favs).toEqual([]);
+    expect(cRemove.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ user_ref: 's1', favorites: [] }),
+      { onConflict: 'user_ref' },
+    );
+
+    const cAdd = chainResult(null); // no row → toggle adds fresh
+    favs = await toggleHairFavorite('buzz@black', 's1');
+    expect(favs).toEqual(['buzz@black']);
+    expect(cAdd.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ user_ref: 's1', favorites: ['buzz@black'] }),
+      { onConflict: 'user_ref' },
+    );
+  });
+
+  it('server failures fall back to the AsyncStorage mirror', async () => {
+    (supabase.from as jest.Mock).mockImplementation(() => {
+      throw new Error('network down');
+    });
+    const mirror = JSON.stringify({ hairstyleId: 'waves', hairColor: 'auburn', favorites: [] });
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValue(mirror);
+    expect(await loadHairPrefs('s1')).toEqual({
+      hairstyleId: 'waves',
+      hairColor: 'auburn',
+      favorites: [],
+    });
+  });
+});
+
+describe('hairNotifications (outfitNotifications pattern, guarded no-op)', () => {
+  it('resolves to null without the expo-notifications native module', async () => {
+    await expect(scheduleHairReadyNotification('buzz')).resolves.toBeNull();
+  });
+});

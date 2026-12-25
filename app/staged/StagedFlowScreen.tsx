@@ -18,6 +18,27 @@ import { GarmentQueueScreen } from './screens/GarmentQueueScreen';
 import { GarmentSnapStage } from './screens/GarmentSnapStage';
 import { RevealStage } from './screens/RevealStage';
 import { StylePreferencesScreen } from './screens/StylePreferencesScreen';
+import { HairstylePickerScreen } from './screens/HairstylePickerScreen';
+import { loadHairPrefs } from './services/hairPreferences';
+import { HAIRSTYLE_CATALOG } from './services/hairstyleCatalog';
+
+/** Settings-row label lookups (catalog ids → human labels; mirror of
+ * hairstyleCatalog.hairColorLabel kept inline to avoid StagedFlowScreen
+ * importing a React Native module chain it doesn't otherwise need). */
+const HAIRSTYLE_NAME_BY_ID: Record<string, string> = Object.fromEntries(
+  HAIRSTYLE_CATALOG.map((s) => [s.id, s.name]),
+);
+const HAIR_COLOR_LABELS: Record<string, string> = {
+  black: 'Black',
+  dark_brown: 'Dark Brown',
+  chestnut: 'Chestnut',
+  blonde: 'Blonde',
+  auburn: 'Auburn',
+  gray: 'Gray',
+  silver: 'Silver',
+  platinum: 'Platinum',
+};
+void HAIR_COLOR_LABELS;
 import { UserSettingsScreen } from './screens/UserSettingsScreen';
 import { useWardrobe } from './state/wardrobeStore';
 import { prewarmOnboardingPod } from './services/stagedPipeline';
@@ -114,6 +135,36 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     },
     [setStageIndex, width, stageIndex],
   );
+
+  // HAIRSTYLES v1 (Decision 1): the Settings row detail shows the current
+  // hairstyle + color once set. Loaded from user_hair_preferences on
+  // settings entry (cheap single-row read; AsyncStorage mirror fallback).
+  // hairUnavailable flips the row detail to the retry hint after the
+  // one-time lazy segmentation has failed (picker itself also offers Retry;
+  // Settings is never blocked — spec rule).
+  const [hairPrefLabel, setHairPrefLabel] = useState('');
+  const [hairUnavailable, setHairUnavailable] = useState(false);
+  useEffect(() => {
+    if (postGradView !== 'settings' || !hydrated) return;
+    let mounted = true;
+    (async () => {
+      try {
+        const prefs = await loadHairPrefs(subjectId);
+        if (mounted) {
+  const styleName = prefs.hairstyleId
+            ? HAIRSTYLE_NAME_BY_ID[prefs.hairstyleId] ?? prefs.hairstyleId
+            : '';
+          const colorLabel = prefs.hairColor ? HAIR_COLOR_LABELS[prefs.hairColor] ?? prefs.hairColor : '';
+          setHairPrefLabel([styleName, colorLabel].filter(Boolean).join(' · '));
+        }
+      } catch {
+        if (mounted) setHairUnavailable(true);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [postGradView, hydrated, subjectId]);
 
   // Keep horizontal pager synced with programmatic stage changes
   useEffect(() => {
@@ -233,6 +284,19 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
       );
     }
 
+    // Hairstyles v1 (Plan B): full-screen one-face deck launched from the
+    // Settings 'Avatar Hair styles' row. The avatar profile provides the
+    // plate source for lazy segmentation + Apply head jobs.
+    if (postGradView === 'hairstyles') {
+      return (
+        <HairstylePickerScreen
+          onBack={() => setPostGradView('settings')}
+          subjectId={subjectId}
+          avatar={avatar}
+        />
+      );
+    }
+
     if (postGradView === 'settings') {
       return (
         <UserSettingsScreen
@@ -241,6 +305,9 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
           onOpenGarmentQueue={() => openGarmentQueue?.()}
           onOpenStylePreferences={() => setPostGradView('style_preferences')}
           stylePrefsCount={stylePrefs.length}
+          onOpenHairstyles={() => setPostGradView('hairstyles')}
+          hairPrefLabel={hairPrefLabel}
+          hairUnavailable={hairUnavailable}
         />
       );
     }

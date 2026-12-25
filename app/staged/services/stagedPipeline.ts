@@ -194,7 +194,7 @@ async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function pollEngineOrSupabaseJob(
+export async function pollEngineOrSupabaseJob(
   jobId: string,
   timeoutMs: number,
   callbacks: StageJobCallbacks = {},

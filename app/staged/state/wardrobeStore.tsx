@@ -66,7 +66,8 @@ export interface WardrobeContextValue {
     | 'retake_body'
     | 'settings'
     | 'garment_queue'
-    | 'style_preferences';
+    | 'style_preferences'
+    | 'hairstyles';
   /** Current stage index (0..4) while in the onboarding slider. */
   stageIndex: OnboardingStageIndex;
   /** Highest unlocked stage index (0..4) for swipe gating. */
@@ -119,7 +120,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
   const [savedOutfits, setSavedOutfits] = useState<SavedOutfit[]>([]);
   const [graduated, setGraduated] = useState(false);
   const [postGradView, setPostGradView] = useState<
-    'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body' | 'settings' | 'garment_queue' | 'style_preferences'
+    'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body' | 'settings' | 'garment_queue' | 'style_preferences' | 'hairstyles'
   >('closet');
 
   /** Device-scoped selected style ids (Style Prefs v1; source of truth is
