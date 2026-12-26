@@ -77,6 +77,60 @@ NECK_RISE_FRACTION = 0.62  # split sits this fraction up the chin->shoulder gap
 NECK_FEATHER_FRACTION = 0.02  # soft blend band around the split line
 HEAD_PLATE_MIN_HEIGHT = 768
 HEAD_PLATE_MAX_HEIGHT = 1024
+# Per-style v105 tuning (live subj_j1220 evidence, 2026-12-26): the catalog
+# definition alone under-specifies geometry for Qwen img2img at headshot
+# scale, and the exemplar plate competes with the user's own (buzz-ish)
+# headshot for "which hair is real". Each entry tunes:
+#   prompt  — concise geometry descriptors reinforcing the catalog lane.
+#   ref_weight — reserved for future per-style exemplar weighting.
+STYLE_PROMPT_TUNING: Dict[str, Dict[str, Any]] = {
+    "buzz": {
+        # Anchor style (already passing — leave minimally touched).
+        "prompt": "",
+        "ref_weight": None,
+    },
+    "crop_fade": {
+        "prompt": (
+            "short textured crop, a few centimeters on top with a blunt natural "
+            "fringe, tightly faded sides and back blending into the skin near "
+            "the ears, crisp but realistic density"
+        ),
+        "ref_weight": None,
+    },
+    "curtains": {
+        "prompt": (
+            "hair parted at the center, falling to both sides framing the face "
+            "to ear/chin length, full coverage on top and sides, no skin "
+            "visible on the scalp through the part, length stays above the "
+            "neckline and off the neck"
+        ),
+        "ref_weight": None,
+    },
+    "man_bun_long": {
+        "prompt": (
+            "all hair drawn back into a tied bun at the crown, clean scalp "
+            "visible in a tight swept-back pattern, short natural sideburn "
+            "edges, the beard is untouched"
+        ),
+        "ref_weight": None,
+    },
+    "textured_quiff": {
+        "prompt": (
+            "top swept up and back with visible volume, tapered short sides, "
+            "natural matte texture"
+        ),
+        "ref_weight": None,
+    },
+    "waves": {
+        "prompt": (
+            "shoulder-length hair with a visible S-shaped wave pattern falling "
+            "naturally around the head, hair may reach the shoulders but the "
+            "neck skin between jaw and collar stays visible and unchanged"
+        ),
+        "ref_weight": None,
+    },
+}
+
 SEAM_MIN_IDENTITY_COSINE = 0.35  # generous: hairstyle rewrite legal, face swap not
 SEAM_MAX_NECKDELTA_MEAN = 0.16  # mean |ΔRGB| across the neck band vs base
 
@@ -240,17 +294,24 @@ def _split_plates(
 
 
 def _hair_prompt(style: Dict[str, Any], color: str) -> str:
-    """Build the Track-1 edit prompt: locked definition + colorway + preservation."""
+    """Build the Track-1 edit prompt: catalog definition + tuned per-style
+    geometry fragment + colorway + preservation lock (v105 tuning pass)."""
     lines = _definition_lines(style.get("definition", ""))
     defn = "; ".join(lines) if lines else "natural realistic men's haircut"
     color_txt = COLOR_PROMPT.get(str(color or "").strip().lower(), str(color or "natural"))
+    fragment = str(
+        STYLE_PROMPT_TUNING.get(str(style.get("id") or ""), {}).get("prompt", "")
+    ).strip()
+    fragment_txt = f" Styling detail: {fragment}." if fragment else ""
     return (
         "Edit the first reference image: give the person exactly this hairstyle "
         f"— {defn} — with {color_txt} hair color. Keep the face, skin tone, "
         "facial hair, expression, head pose, camera framing and background "
         "pixel-identical to the first reference image. Realistic photographic "
-        "hair texture (no illustration, no wig edge, no helmet shape). "
-        "Only the hair above the neckline changes."
+        "hair texture (no illustration, no wig edge, no helmet shape)."
+        f"{fragment_txt} Only the hair above the neckline changes. The neck, "
+        "jaw shadow and shoulders below the neckline must stay exactly as in "
+        "the first reference image."
     )
 
 
@@ -577,6 +638,11 @@ def run_head_render(
             # Debug aid (never shipped app-side): persist the rejected render
             # under jobs/{job_id}/ so operator review of WHY it failed is one
             # URL away (v104 tuning used these).
+            seam_vector = {
+                c.get("name"): c.get("value")
+                for c in (seam.get("checks") or [])
+                if isinstance(c, dict)
+            }
             try:
                 debug_uri = worker._save_and_upload_png_at_path(
                     out,
@@ -595,6 +661,23 @@ def run_head_render(
                     "progress_message": "SEAM_CHECK_FAILED",
                     "hairstyle_id": hairstyle_id,
                     "hair_color": hair_color,
+                    # v105 diagnostics: full seam vector in one glance —
+                    # neckline_continuity < max and identity_arcface >= min.
+                    # A mosaic-render failure shows neckline >> 0.16 with no
+                    # identity value (Qwen quantization artifact destroys the
+                    # band AND the face); a pure geometry drift shows identity
+                    # low while neckline stays tight.
+                    "seam_vector": {
+                        **seam_vector,
+                        "quant_mode": str(
+                            getattr(
+                                worker.track1_qwen,
+                                "_loaded_quant_mode",
+                                "",
+                            )
+                            or "n/a"
+                        ),
+                    },
                     **({"failed_render_debug": seam.get("checks")} if seam else {}),
                     **({"failed_render_uri": debug_uri} if debug_uri else {}),
                 },
