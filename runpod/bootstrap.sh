@@ -92,7 +92,7 @@ if [ -n "${BUNDLE_URL:-}" ]; then
 else
   BUNDLE_URL_SOURCE="default"
 fi
-BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v101.zip}"
+BUNDLE_URL="${BUNDLE_URL:-https://tmcfiscdluwwpkcaeyky.supabase.co/storage/v1/object/public/approach2-artifacts/worker/a2_worker_bundle_v103.zip}"
 export BUNDLE_URL
 if [[ "$BUNDLE_URL" =~ a2_worker_bundle_(v[0-9a-z]+)\.zip ]]; then
   BUNDLE_VERSION="${BASH_REMATCH[1]}"

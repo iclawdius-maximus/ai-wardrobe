@@ -57,6 +57,7 @@ os.environ.setdefault("USE_HUB_KERNELS", "0")
 # Defense in depth: disable hf-xet chunk reconstruction (trips RunPod mfs disk quota / os error 122).
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "0")
+from . import hair_render
 from .inter_pass_qa import cosine_similarity
 from .metric_fit_guide import filter_fit_deltas_for_layers
 from .alpha_repair import sanitize_garment_cutout
@@ -1608,7 +1609,17 @@ class Approach2Worker:
             )
             return {"stage": "complete", "result": {"vlm": parsed, "vram": self.vram.telemetry()}}
 
-        # Default: `outfit_render` (Multi-Garment Outfit-First Core)
+        # Hair v1.2 (2026-12-25): avatar_plate_segmentation + head_render.
+        # Handlers live in hair_render.py (module docstrings carry the
+        # implementation rationale + job contracts).
+        if job_type == "avatar_plate_segmentation":
+            return hair_render.run_avatar_plate_segmentation(
+                self, job_id, dict(payload or {})
+            )
+
+        if job_type == "head_render":
+            return hair_render.run_head_render(self, job_id, dict(payload or {}))
+
         avatar_uri = str(payload.get("avatar_uri") or "").strip() or None
         avatar_id = str(payload.get("avatar_id") or "").strip()
         subject_id = str(payload.get("subject_id") or "").strip() or subject_id_from_avatar_id(avatar_id)

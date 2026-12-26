@@ -64,6 +64,10 @@ from .models import (
     StackedFitReportResponse,
     SubjectJobItem,
     SubjectJobsResponse,
+    PlateSegmentationAdmission,
+    PlateSegmentationRequest,
+    HeadRenderAdmission,
+    HeadRenderRequest,
 )
 from .photogrammetry import solve_body_measurements
 from .storage import Approach2Repository, job_subject_id, subject_id_from_avatar_id
@@ -904,7 +908,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
     def post_avatar_pose(avatar_id: str, pose_id: str) -> AvatarPoseEnqueueResponse:
         aid = avatar_id.strip()
         if not aid:
-            raise HTTPException(status_code=400, detail="avatar_id is required")
+            raise HTTPException(status_code=400, detail=f"Unsupported or inactive pose_id '{pose_id}'")
         spec = get_pose_spec(pose_id)
         if spec is None or not spec.active:
             raise HTTPException(status_code=400, detail=f"Unsupported or inactive pose_id '{pose_id}'")
@@ -922,6 +926,75 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             cache_hit=bool(res.get("cache_hit")),
             image_uri=res.get("image_uri"),
             job_id=str(job["id"]) if isinstance(job, dict) and job.get("id") else None,
+        )
+
+    # 10) Hair v1.2 admission endpoints (avatar_plate_segmentation + head_render).
+    # The app POSTs here first (hairSegmentation.ts / hairJobs.ts) and falls
+    # back to a direct approach2_jobs Supabase insert on any failure — the
+    # universal admission pattern.
+    @app.post("/v2/avatar/{avatar_id}/plates")
+    def post_avatar_plates(avatar_id: str, req: PlateSegmentationRequest) -> PlateSegmentationAdmission:
+        aid = (avatar_id or req.avatar_id or "").strip()
+        if not aid:
+            raise HTTPException(status_code=400, detail="avatar_id is required")
+        if not (req.source_image_uri or "").strip():
+            raise HTTPException(status_code=422, detail="source_image_uri is required")
+        outputs = req.outputs or {}
+        job = store.enqueue_job(
+            job_type="avatar_plate_segmentation",
+            payload={
+                "avatar_id": aid,
+                **({"subject_id": req.subject_id} if req.subject_id else {}),
+                "source_image_uri": req.source_image_uri,
+                "outputs": {
+                    "head_plate_uri": outputs.get("head_plate_uri") or f"plates/{aid}/head.png",
+                    "body_plate_uri": outputs.get("body_plate_uri") or f"plates/{aid}/body.png",
+                },
+            },
+        )
+        autoscaler.nudge()
+        return PlateSegmentationAdmission(
+            avatar_id=aid,
+            job_id=str(job["id"]),
+            status=str(job.get("status") or "pending"),
+            estimated_sec=min(int(autoscaler.max_pods), 1) * 0 + 90,
+        )
+
+    @app.post("/v2/avatar/{avatar_id}/head")
+    def post_avatar_head(avatar_id: str, req: HeadRenderRequest) -> HeadRenderAdmission:
+        aid = (avatar_id or req.avatar_id or "").strip()
+        if not aid:
+            raise HTTPException(status_code=400, detail="avatar_id is required")
+        if not (req.base_head_plate_uri or "").strip():
+            raise HTTPException(status_code=422, detail="base_head_plate_uri is required")
+        if not (req.hairstyle_id or "").strip():
+            raise HTTPException(status_code=422, detail="hairstyle_id is required")
+        from approach2_worker.hair_styles import resolve_style as _resolve_hair_style
+
+        style = _resolve_hair_style(req.hairstyle_id)
+        if style is None:
+            raise HTTPException(status_code=422, detail=f"Unknown hairstyle_id '{req.hairstyle_id}'")
+        payload: Dict[str, Any] = {
+            "user_ref": req.user_ref,
+            "avatar_id": aid,
+            "base_head_plate_uri": req.base_head_plate_uri,
+            "hairstyle_id": req.hairstyle_id,
+            "hair_color": req.hair_color,
+            "seam_check": req.seam_check,
+        }
+        if req.body_plate_uri:
+            payload["body_plate_uri"] = req.body_plate_uri
+        if req.hairstyle_ref_image_url:
+            payload["hairstyle_ref_image_url"] = req.hairstyle_ref_image_url
+        job = store.enqueue_job(job_type="head_render", payload=payload)
+        autoscaler.nudge()
+        return HeadRenderAdmission(
+            avatar_id=aid,
+            job_id=str(job["id"]),
+            status=str(job.get("status") or "pending"),
+            hairstyle_id=req.hairstyle_id,
+            hair_color=req.hair_color,
+            estimated_sec=90,
         )
 
     return app

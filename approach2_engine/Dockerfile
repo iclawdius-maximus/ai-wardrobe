@@ -16,6 +16,7 @@ COPY approach2_engine /app/approach2_engine
 COPY approach2_worker/__init__.py /app/approach2_worker/__init__.py
 COPY approach2_worker/poses.py /app/approach2_worker/poses.py
 COPY approach2_worker/zindex_compiler.py /app/approach2_worker/zindex_compiler.py
+COPY approach2_worker/hair_styles.py /app/approach2_worker/hair_styles.py
 COPY runpod/bootstrap.sh /app/runpod/bootstrap.sh
 
 EXPOSE 8080

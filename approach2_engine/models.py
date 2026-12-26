@@ -374,3 +374,44 @@ class SubjectJobItem(BaseModel):
 class SubjectJobsResponse(BaseModel):
     subject_id: str
     jobs: List[SubjectJobItem] = Field(default_factory=list)
+
+
+# --- Hair v1.2 (2026-12-25): plate segmentation + head render admission ---
+
+
+class PlateSegmentationRequest(BaseModel):
+    """POST /v2/avatar/{avatar_id}/plates body (hairSegmentation.ts contract)."""
+
+    avatar_id: str = ""
+    subject_id: Optional[str] = None
+    source_image_uri: str
+    outputs: Optional[Dict[str, Any]] = None
+
+
+class PlateSegmentationAdmission(BaseModel):
+    avatar_id: str
+    job_id: str
+    status: str = "pending"
+    estimated_sec: int = 90
+
+
+class HeadRenderRequest(BaseModel):
+    """POST /v2/avatar/{avatar_id}/head body (hairJobs.ts runForRequest contract)."""
+
+    user_ref: str = ""
+    avatar_id: str = ""
+    base_head_plate_uri: str
+    body_plate_uri: Optional[str] = None
+    hairstyle_id: str
+    hair_color: str = "black"
+    seam_check: bool = True
+    hairstyle_ref_image_url: Optional[str] = None
+
+
+class HeadRenderAdmission(BaseModel):
+    avatar_id: str
+    job_id: str
+    status: str = "pending"
+    hairstyle_id: str
+    hair_color: str
+    estimated_sec: int = 90
