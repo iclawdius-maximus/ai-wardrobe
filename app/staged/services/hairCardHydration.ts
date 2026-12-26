@@ -50,6 +50,14 @@ export interface HairCardRender {
 }
 
 const CACHE_KEY = '@ai_wardrobe_hair_card_cache_v1';
+/**
+ * Catalog anchor: the canonical avatar whose full 48-combo template batch
+ * was rendered by scripts/enqueue_hair_catalog_batch.mjs (user_ref
+ * 'iclawd' keyed by AVATAR id). Plates under this ref are seam-validated
+ * batch renders available to ALL devices as pre-rendered style previews;
+ * the per-user path is always probed first so user-specific renders win.
+ */
+const CATALOG_ANCHOR_REF = 'iclawd';
 /** In-flight dedupe: one enqueue per (style@color) per session. */
 const inflight = new Set<string>();
 const cardCache = new Map<string, HairCardRender>();
@@ -144,27 +152,37 @@ export async function getHairCardRender(
   // (record_marker absent) — so the card also probes the artifact
   // directly (HEAD via signed-public-URL pattern) before giving up.
   if (cachedStatus !== 'completed') {
-    try {
-      const clean = userRef.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-      const artifactPath = `hair_plates/${clean}/${styleId}@${color}.png`;
-      const { data: signed } = await supabase.storage
-        .from('approach2-artifacts')
-        .createSignedUrl(artifactPath, 60 * 60 * 24);
-      if (signed?.signedUrl) {
+    // Artifact probe — ordered refs: the per-user plate path first (the
+    // app's own render jobs write there), then the CATALOG ANCHOR: the
+    // 48-combo batch rendered the canonical avatar's plates under
+    // hair_plates/iclawd/ (user_ref='iclawd' in
+    // scripts/enqueue_hair_catalog_batch.mjs) — keyed by AVATAR id, not
+    // the per-device user_ref. Probing it reconciles the batch renders
+    // with this device's deck (seam-validated in-batch).
+    const cleanRef = userRef.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const candidateRefs = [cleanRef, CATALOG_ANCHOR_REF].filter(
+      (v, i, a) => a.indexOf(v) === i,
+    );
+    for (const ref of candidateRefs) {
+      try {
+        const artifactPath = `hair_plates/${ref}/${styleId}@${color}.png`;
+        const { data: signed } = await supabase.storage
+          .from('approach2-artifacts')
+          .createSignedUrl(artifactPath, 60 * 60 * 24);
+        if (!signed?.signedUrl) continue;
         const head = await fetch(signed.signedUrl, { method: 'HEAD' });
-        if (head.ok) {
-          const done: HairCardRender = {
-            status: 'completed',
-            imageUri: signed.signedUrl,
-            error: null,
-          };
-          cardCache.set(cardKey(styleId, color), done);
-          void persistDiskCache();
-          return done;
-        }
+        if (!head.ok) continue;
+        const done: HairCardRender = {
+          status: 'completed',
+          imageUri: signed.signedUrl,
+          error: null,
+        };
+        cardCache.set(cardKey(styleId, color), done);
+        void persistDiskCache();
+        return done;
+      } catch {
+        // try next ref
       }
-    } catch {
-      // artifact not there (yet) — stay pending
     }
   }
   return cached ?? { status: 'pending', imageUri: null, error: null };
