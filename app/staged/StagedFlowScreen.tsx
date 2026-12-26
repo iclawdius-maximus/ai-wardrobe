@@ -19,6 +19,9 @@ import { GarmentSnapStage } from './screens/GarmentSnapStage';
 import { RevealStage } from './screens/RevealStage';
 import { StylePreferencesScreen } from './screens/StylePreferencesScreen';
 import { HairstylePickerScreen } from './screens/HairstylePickerScreen';
+import LoginScreen from '../auth/LoginScreen';
+import SignUpScreen from '../auth/SignUpScreen';
+import { useOptionalAuth } from '../../lib/authContext';
 import { loadHairPrefs } from './services/hairPreferences';
 import { HAIRSTYLE_CATALOG } from './services/hairstyleCatalog';
 
@@ -142,6 +145,17 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
   // Load failure never changes the row — the picker opens unconditionally
   // (apply-time segmentation owns render readiness now).
   const [hairPrefLabel, setHairPrefLabel] = useState('');
+  const [accountMode, setAccountMode] = useState<'login' | 'signup'>('login');
+  const [accountReturnView, setAccountReturnView] = useState<'settings' | 'hairstyles'>('settings');
+  const { user: authUser } = useOptionalAuth();
+  const openAccountFrom = useCallback(
+    (from: 'settings' | 'hairstyles') => {
+      setAccountReturnView(from);
+      setAccountMode('login');
+      setPostGradView('account');
+    },
+    [setPostGradView],
+  );
   useEffect(() => {
     if (postGradView !== 'settings' || !hydrated) return;
     let mounted = true;
@@ -162,7 +176,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     return () => {
       mounted = false;
     };
-  }, [postGradView, hydrated, subjectId]);
+  }, [postGradView, hydrated, subjectId, authUser?.id]);
 
   // Keep horizontal pager synced with programmatic stage changes
   useEffect(() => {
@@ -282,6 +296,24 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
       );
     }
 
+    if (postGradView === 'account') {
+      if (accountMode === 'signup') {
+        return (
+          <SignUpScreen
+            onBack={() => setPostGradView(accountReturnView)}
+            onSwitchToLogin={() => setAccountMode('login')}
+          />
+        );
+      }
+      return (
+        <LoginScreen
+          onBack={() => setPostGradView(accountReturnView)}
+          onSuccess={() => setPostGradView(accountReturnView)}
+          onSwitchToSignUp={() => setAccountMode('signup')}
+        />
+      );
+    }
+
     // Hairstyles v1 (Plan B): full-screen one-face deck launched from the
     // Settings 'Avatar Hair styles' row. The avatar profile provides the
     // plate source for lazy segmentation + Apply head jobs.
@@ -289,6 +321,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
       return (
         <HairstylePickerScreen
           onBack={() => setPostGradView('settings')}
+          onOpenAccount={() => openAccountFrom('hairstyles')}
           subjectId={subjectId}
           avatar={avatar}
         />
@@ -305,6 +338,8 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
           stylePrefsCount={stylePrefs.length}
           onOpenHairstyles={() => setPostGradView('hairstyles')}
           hairPrefLabel={hairPrefLabel}
+          onOpenAccount={() => openAccountFrom('settings')}
+          accountEmail={authUser?.email ?? null}
         />
       );
     }

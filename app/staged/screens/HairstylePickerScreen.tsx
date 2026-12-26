@@ -41,6 +41,7 @@ import {
   type HairCardRender,
 } from '../services/hairCardHydration';
 import { scheduleHairPreviewsReadyNotification } from '../services/hairNotifications';
+import { useOptionalAuth } from '../../../lib/authContext';
 import type { AvatarProfile } from '../types';
 
 /** Visible OTA delivery marker (Outfit Gen v1 / Style Prefs v1 convention). */
@@ -55,6 +56,8 @@ type PickerPhase =
 
 interface HairstylePickerScreenProps {
   onBack: () => void;
+  /** Optional navigation to Account sign-in when unauthenticated. */
+  onOpenAccount?: () => void;
   /** Staged-flow subject id (hair persistence + job scope). */
   subjectId?: string | null;
   /** Current avatar profile (headshot source + Apply job base). */
@@ -63,12 +66,15 @@ interface HairstylePickerScreenProps {
 
 export function HairstylePickerScreen({
   onBack,
+  onOpenAccount,
   subjectId,
   avatar,
 }: HairstylePickerScreenProps) {
   const { width } = useWindowDimensions();
   const cardW = width;
   const cardH = Math.round(width * 1.22); // head-focused portrait frames
+  const { session, loading: authLoading } = useOptionalAuth();
+  const authUid = session?.user?.id ?? null;
 
   const [phase, setPhase] = useState<PickerPhase>('deck');
   const [prefs, setPrefs] = useState<HairPreferencesRecord>({
@@ -83,9 +89,21 @@ export function HairstylePickerScreen({
   // v1.2 per-user deck: headshot base + per-combo hydration state map.
   const [headshot, setHeadshot] = useState<UserHeadshot | null>(null);
   const [cardRenders, setCardRenders] = useState<Record<string, HairCardRender>>({});
-  const [renderedCount, setRenderedCount] = useState(0);
   const viewedKeysRef = useRef<Set<string>>(new Set());
   const flatRef = useRef<FlatList<{ id: string; name: string; definition: string }>>(null);
+
+  const renderedCount = useMemo(
+    () =>
+      Object.values(cardRenders).filter(
+        (r) => r?.status === 'completed' && Boolean(r.imageUri),
+      ).length,
+    [cardRenders],
+  );
+
+  // Reset in-screen render map if the signed-in account changes.
+  useEffect(() => {
+    setCardRenders({});
+  }, [authUid]);
 
   const activeStyle = HAIRSTYLE_CATALOG[index] ?? HAIRSTYLE_CATALOG[0];
   const activeColor = chipByStyle[activeStyle?.id] ?? 'black';
@@ -140,12 +158,14 @@ export function HairstylePickerScreen({
   }, []);
 
   // v1.2 CARD HYDRATION — LAZY ENQUEUE ON VIEW. For the (style, color)
-  // combo the user is actually LOOKING at: read cached/marker state, then
+  // combo the user is actually LOOKING at: wait until auth session
+  // restoration finishes, read cached/marker/signed-storage state, then
   // enqueue the head_render job ON FIRST VIEW of that combo (never all
   // 48 at once). Completed → the card swaps in the rendered image.
   useEffect(() => {
     if (!activeStyle) return;
     if (!headshot) return; // fallback deck — nothing to hydrate
+    if (authLoading) return; // wait for Supabase session restore before probing
     let mounted = true;
     const combo = `${activeStyle.id}@${activeColor}`;
     viewedKeysRef.current.add(combo);
@@ -157,12 +177,15 @@ export function HairstylePickerScreen({
         setCardRenders((prev) => ({ ...prev, [combo]: render }));
         if (render.status !== 'completed') {
           // Fire-and-forget enqueue (no-op when cached/queued/offline).
-          void hydrateHairCard(avatar, userRef, activeStyle.id, activeColor, headshot, () => {
+          void hydrateHairCard(avatar, userRef, activeStyle.id, activeColor, headshot, async (sid, clr) => {
             if (!mounted) return;
-            setCardRenders((p) => ({
-              ...p,
-              [combo]: { status: 'completed', imageUri: null, error: null },
-            }));
+            const settled = await getHairCardRender(userRef, sid, clr, {
+              skipMarkerRow: true,
+            });
+            if (!mounted) return;
+            if (settled.status === 'completed' && settled.imageUri) {
+              setCardRenders((p) => ({ ...p, [`${sid}@${clr}`]: settled }));
+            }
             void settleAll(true);
           });
         }
@@ -174,13 +197,14 @@ export function HairstylePickerScreen({
       mounted = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeStyle?.id, activeColor, headshot?.localUri]);
+  }, [activeStyle?.id, activeColor, headshot?.localUri, authLoading, authUid]);
 
   // v1.2 SETTLE SWEEP (re-focus/re-render): flip previously-queued cards
   // when workers completed them; when ALL viewed cards have landed, fire
   // the guarded batch-ready notification.
   const settleAll = useCallback(async (maybeNotify: boolean) => {
     try {
+      if (authLoading) return;
       const viewed = Array.from(viewedKeysRef.current);
       if (viewed.length === 0) return;
       const userRef = await resolveHairUserId(subjectId);
@@ -197,9 +221,6 @@ export function HairstylePickerScreen({
           if (r.status !== 'completed') completedAll = false;
         }
         setCardRenders((prev) => ({ ...prev, ...updates }));
-        setRenderedCount(
-          Object.values(updates).filter((r) => r.status === 'completed').length,
-        );
         if (completedAll && maybeNotify) {
           void scheduleHairPreviewsReadyNotification(viewed.length);
         }
@@ -207,7 +228,7 @@ export function HairstylePickerScreen({
     } catch {
       // sweep is best-effort
     }
-  }, [subjectId]);
+  }, [subjectId, authLoading]);
 
   // Re-focus settle sweep (picker re-opened / active card changed).
   useEffect(() => {
@@ -269,7 +290,6 @@ export function HairstylePickerScreen({
     }
     setApplyStatus(HAIR_APPLY_QUEUED_MESSAGE);
     try {
-      const { resolveHairUserId } = await import('../services/hairPreferences');
       const userRef = await resolveHairUserId(subjectId);
       await enqueueHairApplyJobs(avatar, activeStyle.id, activeColor, userRef);
       setApplyStatus(HAIR_APPLY_QUEUED_MESSAGE);
@@ -458,6 +478,20 @@ export function HairstylePickerScreen({
 
           {/* COLOR CHIPS (natural 8 only, Decision 6) + APPLY */}
           <View style={styles.bottomPanel}>
+            {!authLoading && !authUid && onOpenAccount && (
+              <TouchableOpacity
+                testID="hair-signin-cta"
+                style={styles.signInBanner}
+                onPress={onOpenAccount}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Sign in to view your hairstyle previews"
+              >
+                <Text style={styles.signInBannerText}>
+                  Sign in to load your private hairstyle previews →
+                </Text>
+              </TouchableOpacity>
+            )}
             {/* v1.2 progress note: calm hydration accounting. */}
             {headshot != null && (
               <Text style={styles.progressNote} testID="hair-progress-note">
@@ -731,6 +765,21 @@ const styles = StyleSheet.create({
     fontSize: 10,
     letterSpacing: 0.4,
     color: STUDIO.inkMuted,
+    textAlign: 'center',
+  },
+  signInBanner: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.accentSoft,
+    borderWidth: 1,
+    borderColor: STUDIO.accentLime,
+    alignItems: 'center',
+  },
+  signInBannerText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: STUDIO.ink,
     textAlign: 'center',
   },
   uploadHint: {

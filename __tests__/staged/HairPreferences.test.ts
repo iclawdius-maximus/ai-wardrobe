@@ -11,6 +11,10 @@
 
 jest.mock('../../lib/supabase', () => ({
   supabase: {
+    auth: {
+      getSession: jest.fn().mockResolvedValue({ data: { session: null }, error: null }),
+      getUser: jest.fn().mockResolvedValue({ data: { user: null }, error: null }),
+    },
     from: jest.fn(),
   },
 }));
@@ -52,11 +56,21 @@ function chainResult(data: unknown, error: unknown = null): Chain {
 
 beforeEach(() => {
   (supabase.from as jest.Mock).mockClear();
+  (supabase.auth.getSession as jest.Mock).mockClear().mockResolvedValue({ data: { session: null }, error: null });
+  (supabase.auth.getUser as jest.Mock).mockClear().mockResolvedValue({ data: { user: null }, error: null });
   (AsyncStorage.getItem as jest.Mock).mockClear().mockResolvedValue(null);
   (AsyncStorage.setItem as jest.Mock).mockClear().mockResolvedValue(undefined);
 });
 
 describe('hairPreferences (user_hair_preferences client)', () => {
+  it('resolveHairUserId prefers auth_<uid> from active Supabase session over subjectId', async () => {
+    (supabase.auth.getSession as jest.Mock).mockResolvedValueOnce({
+      data: { session: { user: { id: 'uid-abc-123' } } },
+      error: null,
+    });
+    expect(await resolveHairUserId('subj_42')).toBe('auth_uid-abc-123');
+  });
+
   it('resolveHairUserId uses the staged subjectId when given', async () => {
     expect(await resolveHairUserId('subj_42')).toBe('subj_42');
   });

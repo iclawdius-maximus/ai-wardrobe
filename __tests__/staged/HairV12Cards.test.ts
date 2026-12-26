@@ -23,7 +23,30 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 jest.mock('../../lib/supabase', () => ({
-  supabase: { from: jest.fn(), storage: { from: jest.fn() } },
+  supabase: {
+    auth: {
+      getSession: jest.fn().mockResolvedValue({ data: { session: null }, error: null }),
+      getUser: jest.fn().mockResolvedValue({ data: { user: null }, error: null }),
+    },
+    from: jest.fn(),
+    storage: { from: jest.fn() },
+  },
+}));
+
+jest.mock('expo-file-system', () => ({
+  Paths: { cache: 'file:///tmp/cache' },
+  File: Object.assign(
+    jest.fn().mockImplementation((_dir: string, name: string) => ({
+      uri: `file:///tmp/cache/${name}`,
+      exists: false,
+      delete: jest.fn(),
+    })),
+    {
+      downloadFileAsync: jest.fn(async (_url: string, target: { uri: string }) => ({
+        uri: target.uri,
+      })),
+    },
+  ),
 }));
 
 jest.mock('../../lib/approach2/queue', () => ({
@@ -42,16 +65,18 @@ jest.mock('@react-native-async-storage/async-storage', () => {
     setItem: jest.fn(async (k: string, v: string) => {
       store[k] = v;
     }),
+    removeItem: jest.fn(async (k: string) => {
+      delete store[k];
+    }),
     __resetStore: () => {
       store = {};
     },
   };
 });
 
-jest.mock('expo-image-manipulator', () => ({
-  ImageManipulator: {
-    SaveFormat: { JPEG: 0, PNG: 1 },
-    manipulateAsync: jest.fn(async (uri: string, actions: Array<Record<string, unknown>>) => {
+jest.mock('expo-image-manipulator', () => {
+  const manipulate = jest.fn(
+    async (uri: string, actions: Array<Record<string, unknown>>) => {
       const last = actions[actions.length - 1] ?? {};
       const crop = (last as { crop?: { width: number; height: number } }).crop;
       return {
@@ -60,9 +85,17 @@ jest.mock('expo-image-manipulator', () => ({
         height: crop ? crop.height : 512,
         base64: null,
       };
-    }),
-  },
-}));
+    },
+  );
+  return {
+    SaveFormat: { JPEG: 'jpeg', PNG: 'png' },
+    manipulateAsync: manipulate,
+    ImageManipulator: {
+      SaveFormat: { JPEG: 'jpeg', PNG: 'png' },
+      manipulateAsync: manipulate,
+    },
+  };
+});
 
 import { enqueueJob } from '../../lib/approach2/queue';
 import { supabase } from '../../lib/supabase';
@@ -254,6 +287,27 @@ describe('Hair v1.2 card state machine', () => {
       skipMarkerRow: true,
     });
     expect(r.status).toBe('completed');
+  });
+
+  it('signed-in auth_<uid> probe awaits session restore, signs auth path first, and scopes cache by userRef', async () => {
+    markerRow(false);
+    const createSignedUrl = jest.fn(async (p: string) => {
+      if (p === 'hair_plates/auth_user-123/buzz@black.png') {
+        return { data: { signedUrl: 'https://signed.test/auth_user-123/buzz@black.png' }, error: null };
+      }
+      return { data: null, error: { message: 'Object not found' } };
+    });
+    (supabase.storage.from as jest.Mock).mockReturnValue({ createSignedUrl });
+
+    const rAuth = await getHairCardRender('auth_user-123', 'buzz', 'black');
+    expect(rAuth.status).toBe('completed');
+    expect(rAuth.imageUri).toBe('https://signed.test/auth_user-123/buzz@black.png');
+    expect((supabase.auth.getSession as jest.Mock)).toHaveBeenCalled();
+
+    // Different userRef must NOT receive auth_user-123's cached URL.
+    const rOther = await getHairCardRender('auth_other-999', 'buzz', 'black');
+    expect(rOther.status).toBe('pending');
+    expect(rOther.imageUri).toBeNull();
   });
 });
 

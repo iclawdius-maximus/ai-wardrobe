@@ -2,7 +2,17 @@ import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { supabase } from '../../lib/supabase';
 
-export default function SignUpScreen({ navigation }: { navigation: any }) {
+export interface SignUpScreenProps {
+  navigation?: { navigate: (screen: string) => void };
+  onBack?: () => void;
+  onSwitchToLogin?: () => void;
+}
+
+export default function SignUpScreen({
+  navigation,
+  onBack,
+  onSwitchToLogin,
+}: SignUpScreenProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -11,7 +21,7 @@ export default function SignUpScreen({ navigation }: { navigation: any }) {
     setLoading(true);
     try {
       const { error } = await supabase.auth.signUp({
-        email,
+        email: email.trim(),
         password,
       });
 
@@ -19,7 +29,11 @@ export default function SignUpScreen({ navigation }: { navigation: any }) {
         Alert.alert('Sign up failed', error.message);
       } else {
         Alert.alert('Success', 'Account created successfully! Please check your email for verification.');
-        navigation.navigate('Login');
+        if (onSwitchToLogin) {
+          onSwitchToLogin();
+        } else {
+          navigation?.navigate('Login');
+        }
       }
     } catch (error: any) {
       Alert.alert('Sign up failed', error.message);
@@ -29,13 +43,29 @@ export default function SignUpScreen({ navigation }: { navigation: any }) {
   };
 
   const handleLogin = () => {
-    navigation.navigate('Login');
+    if (onSwitchToLogin) {
+      onSwitchToLogin();
+    } else {
+      navigation?.navigate('Login');
+    }
   };
 
   return (
-    <View style={styles.container}>
+    <View style={styles.container} testID="signup-screen">
+      {onBack && (
+        <TouchableOpacity
+          testID="auth-back-btn"
+          style={styles.backBtn}
+          onPress={onBack}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+        >
+          <Text style={styles.backBtnText}>← Back</Text>
+        </TouchableOpacity>
+      )}
       <Text style={styles.title}>Sign Up</Text>
       <TextInput
+        testID="auth-email-input"
         style={styles.input}
         placeholder="Email"
         value={email}
@@ -45,6 +75,7 @@ export default function SignUpScreen({ navigation }: { navigation: any }) {
         autoCorrect={false}
       />
       <TextInput
+        testID="auth-password-input"
         style={styles.input}
         placeholder="Password"
         value={password}
@@ -67,38 +98,56 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     justifyContent: 'center',
-    padding: 20,
+    padding: 24,
+    backgroundColor: '#F6F5F1',
+  },
+  backBtn: {
+    position: 'absolute',
+    top: 60,
+    left: 20,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  backBtnText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#171717',
   },
   title: {
-    fontSize: 24,
-    fontWeight: 'bold',
+    fontSize: 26,
+    fontWeight: '700',
     marginBottom: 20,
     textAlign: 'center',
+    color: '#171717',
   },
   input: {
     borderWidth: 1,
-    borderColor: '#ccc',
-    padding: 10,
-    marginBottom: 10,
-    borderRadius: 5,
+    borderColor: '#D6D3CB',
+    backgroundColor: '#FFFFFF',
+    padding: 12,
+    marginBottom: 12,
+    borderRadius: 10,
+    fontSize: 15,
+    color: '#171717',
   },
   button: {
-    backgroundColor: '#007AFF',
+    backgroundColor: '#171717',
     padding: 15,
-    borderRadius: 5,
+    borderRadius: 999,
     alignItems: 'center',
     marginTop: 10,
   },
   buttonText: {
     color: 'white',
-    fontWeight: 'bold',
+    fontWeight: '700',
+    fontSize: 15,
   },
   linkButton: {
-    marginTop: 15,
+    marginTop: 16,
     alignItems: 'center',
   },
   linkButtonText: {
-    color: '#007AFF',
-    fontWeight: 'bold',
+    color: '#171717',
+    fontWeight: '600',
   },
 });

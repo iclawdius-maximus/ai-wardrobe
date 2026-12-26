@@ -99,6 +99,7 @@ export async function saveAvatarPlates(avatarId: string, plates: AvatarPlates): 
  */
 export async function queueAvatarPlateSegmentation(
   avatar: AvatarProfile,
+  userRef?: string | null,
 ): Promise<{ alreadySegmented: boolean; jobId: string | null }> {
   const cached = await loadAvatarPlates(avatar.avatarId);
   if (cached.platesSegmented && cached.headPlateUri && cached.bodyPlateUri) {
@@ -108,14 +109,18 @@ export async function queueAvatarPlateSegmentation(
   // Source image: the avatar's front capture (the full-body reference the
   // original build used); the worker splits neck-up/neck-down from it.
   const sourceUri = avatar.localFrontUri || avatar.frontImageUrl || avatar.avatarUri;
+  const plateScope = (userRef?.trim() || avatar.avatarId)
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 64);
 
   const payload = {
     avatar_id: avatar.avatarId,
     subject_id: avatar.subjectId,
+    user_ref: plateScope,
     source_image_uri: sourceUri,
     outputs: {
-      head_plate_uri: `plates/${avatar.avatarId}/head.png`,
-      body_plate_uri: `plates/${avatar.avatarId}/body.png`,
+      head_plate_uri: `plates/${plateScope}/head.png`,
+      body_plate_uri: `plates/${plateScope}/body.png`,
     },
   };
 

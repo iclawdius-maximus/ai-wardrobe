@@ -31,16 +31,41 @@ const EMPTY: HairPreferencesRecord = { hairstyleId: '', hairColor: '', favorites
 
 /** Resolve the user scope id: SIGNED-IN ACCOUNT FIRST (auth bridge —
  * stable across devices/reinstalls), then the staged-flow subjectId, else
- * a stable bootstrapped anonymous id (created on first hair use). The
- * supabase session is persisted by authContext, so this resolves to the
- * same auth ref on every launch while logged in. */
+ * a stable bootstrapped anonymous id (created on first hair use).
+ *
+ * Awaits `supabase.auth.getSession()` first so AsyncStorage session
+ * restoration (and expired access-token refresh) completes before we ever
+ * decide to fall back to a device/anon ref. Auth lookup errors are logged
+ * explicitly rather than silently swallowed. */
 export async function resolveHairUserId(subjectId?: string | null): Promise<string> {
-  try {
-    const { data } = await supabase.auth.getUser();
-    const uid = data?.user?.id?.trim();
-    if (uid) return `auth_${uid}`;
-  } catch {
-    // not signed in / offline — fall through to legacy scoping
+  const auth = supabase.auth;
+  if (auth) {
+    try {
+      if (typeof auth.getSession === 'function') {
+        const { data: sessionData, error: sessionErr } = await auth.getSession();
+        if (sessionErr) {
+          console.warn(
+            '[hairPreferences] getSession error:',
+            sessionErr.message,
+          );
+        }
+        const sessionUid = sessionData?.session?.user?.id?.trim();
+        if (sessionUid) return `auth_${sessionUid}`;
+      }
+      if (typeof auth.getUser === 'function') {
+        const { data, error } = await auth.getUser();
+        if (error && !/Auth session missing/i.test(error.message ?? '')) {
+          console.warn('[hairPreferences] getUser error:', error.message);
+        }
+        const uid = data?.user?.id?.trim();
+        if (uid) return `auth_${uid}`;
+      }
+    } catch (err) {
+      console.warn(
+        '[hairPreferences] auth lookup threw; falling back to device scope:',
+        String((err as Error)?.message ?? err),
+      );
+    }
   }
   const trimmed = subjectId?.trim();
   if (trimmed) return trimmed;

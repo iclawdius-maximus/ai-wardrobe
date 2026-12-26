@@ -32,6 +32,7 @@ import {
   manipulateAsync,
 } from 'expo-image-manipulator';
 import { supabase } from '../../../lib/supabase';
+import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
 import { Platform } from 'react-native';
 import type { AvatarProfile } from '../types';
 
@@ -146,13 +147,25 @@ export async function resolveUserHeadshot(
     // expo-image-manipulator (v14 context API) reads LOCAL files only —
     // fetch remote sources (Supabase storage avatar twin) to a local
     // file first; the cropped copy is cached below so this runs once.
+    // Upgrade legacy /object/public/approach2-artifacts/ URLs to signed URLs
+    // because approach2-artifacts is non-public post-privacy-lockdown.
     try {
+      const downloadableUri = await resolveApproach2StorageUri(sourceUri);
       const { File, Paths } = require('expo-file-system');
       const localTarget = new File(
         Paths.cache,
         `hair_headshot_src_${avatar.avatarId}.jpg`,
       );
-      const dl = await File.downloadFileAsync(sourceUri, localTarget);
+      if (localTarget.exists) {
+        try {
+          localTarget.delete();
+        } catch {
+          // overwrite below
+        }
+      }
+      const dl = await File.downloadFileAsync(downloadableUri, localTarget, {
+        idempotent: true,
+      });
       sourceUri = dl.uri;
     } catch (err) {
       console.warn('[hairHeadshot] remote source download failed:', err);

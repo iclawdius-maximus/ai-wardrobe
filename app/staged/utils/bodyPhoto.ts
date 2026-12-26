@@ -9,6 +9,7 @@
  */
 
 import { supabase } from '../../../lib/supabase';
+import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
 import type { AvatarProfile } from '../types';
 
 export type BodyPhotoSource = 'camera' | 'gallery';
@@ -300,6 +301,27 @@ async function querySupabaseForExistingAvatar(
  * AsyncStorage is empty or missing an avatar. Always fails open (returns `null`)
  * on network/RLS errors or timeout so offline startup is never blocked.
  */
+async function hydrateSignedAvatarUris(
+  profile: AvatarProfile | null,
+): Promise<AvatarProfile | null> {
+  if (!profile) return null;
+  const [signedAvatarUri, signedFrontUri] = await Promise.all([
+    resolveApproach2StorageUri(profile.avatarUri),
+    resolveApproach2StorageUri(profile.frontImageUrl),
+  ]);
+  if (
+    signedAvatarUri === profile.avatarUri &&
+    signedFrontUri === profile.frontImageUrl
+  ) {
+    return profile;
+  }
+  return {
+    ...profile,
+    avatarUri: signedAvatarUri,
+    frontImageUrl: signedFrontUri,
+  };
+}
+
 export async function fetchExistingBodyPhotoFromSupabase(
   preferredSubjectId?: string,
   options: { timeoutMs?: number } = {},
@@ -310,10 +332,11 @@ export async function fetchExistingBodyPhotoFromSupabase(
     const timeoutPromise = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), timeoutMs);
     });
-    return await Promise.race([
+    const raw = await Promise.race([
       querySupabaseForExistingAvatar(preferredSubjectId),
       timeoutPromise,
     ]);
+    return await hydrateSignedAvatarUris(raw);
   } catch {
     return null;
   } finally {

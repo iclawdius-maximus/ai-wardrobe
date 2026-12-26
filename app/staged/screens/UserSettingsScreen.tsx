@@ -28,6 +28,10 @@ export interface UserSettingsScreenProps {
   onOpenHairstyles?: () => void;
   /** Current hair label for the row detail ('Buzz · Black', or '' unset). */
   hairPrefLabel?: string;
+  /** Opens Account sign-in / sign-out screen. */
+  onOpenAccount?: () => void;
+  /** Signed-in Supabase account email (null when signed out). */
+  accountEmail?: string | null;
 }
 
 /**
@@ -46,6 +50,8 @@ export function UserSettingsScreen({
   stylePrefsCount = 0,
   onOpenHairstyles,
   hairPrefLabel = '',
+  onOpenAccount,
+  accountEmail = null,
 }: UserSettingsScreenProps) {
   return (
     <View style={styles.root} testID="user-settings-screen">
@@ -73,6 +79,45 @@ export function UserSettingsScreen({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {onOpenAccount && (
+          <>
+            <Text style={styles.sectionLabel}>ACCOUNT</Text>
+            <View style={styles.cardGroup}>
+              <TouchableOpacity
+                testID="settings-account-row"
+                style={styles.row}
+                onPress={onOpenAccount}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel={accountEmail ? `Account ${accountEmail}` : 'Sign in to Account'}
+              >
+                <View style={styles.rowIconTile}>
+                  <Image
+                    source={{ uri: ICON_BODY_INK }}
+                    style={styles.rowIcon}
+                    contentFit="contain"
+                  />
+                </View>
+                <View style={styles.rowBody}>
+                  <Text style={styles.rowTitle}>
+                    {accountEmail ? 'Account' : 'Sign In'}
+                  </Text>
+                  <Text style={styles.rowSubtitle} numberOfLines={1}>
+                    {accountEmail
+                      ? `Signed in · ${accountEmail}`
+                      : 'Sign in to unlock your private hairstyle previews'}
+                  </Text>
+                </View>
+                <Image
+                  source={{ uri: ICON_CHEVRON_RIGHT_INK }}
+                  style={styles.chevronIcon}
+                  contentFit="contain"
+                />
+              </TouchableOpacity>
+            </View>
+          </>
+        )}
+
         {/* Studio & Processing */}
         <Text style={styles.sectionLabel}>STUDIO</Text>
         <View style={styles.cardGroup}>

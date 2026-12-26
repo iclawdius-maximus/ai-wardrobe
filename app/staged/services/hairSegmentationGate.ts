@@ -71,7 +71,7 @@ export async function enqueueHairApplyJobs(
   }
 
   // Unsegmented: queue the one-time plate split + the head render together.
-  const seg = await queueAvatarPlateSegmentation(avatar);
+  const seg = await queueAvatarPlateSegmentation(avatar, userRef);
   if (seg.alreadySegmented) {
     // Race: plates landed between the read and the queue call — head job
     // can already reference the produced plate (worker ordering not

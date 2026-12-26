@@ -13,15 +13,17 @@ import { STUDIO } from './staged/theme';
 import AutoUpdateOverlay from '../lib/ota/AutoUpdateOverlay';
 import { traceEvent } from '../lib/approach2/trace';
 import {
+  ENGINE_BASE_URL,
   KEEP_ALIVE_INTERVAL_MS,
   releasePodKeepAlive,
   sendPodKeepAlive,
 } from './staged/services/stagedPipeline';
 
-// --- PARKED AUTH IMPORTS (uncomment to re-enable login/signup flow) ---
+import { AuthProvider } from '../lib/authContext';
+import { waitForAuthSession } from '../lib/supabase';
+// --- PARKED BOOT AUTH GATE IMPORTS (LoginScreen/SignUpScreen are wired inside Settings -> Account) ---
 // import LoginScreen from './auth/LoginScreen';
 // import SignUpScreen from './auth/SignUpScreen';
-// import { AuthProvider, useAuth } from '../lib/authContext';
 
 const Stack = createNativeStackNavigator();
 
@@ -87,15 +89,38 @@ function RootNavigator() {
   // verification — J incident 2026-12-24: two OTA publishes silently missed the
   // phone because channel routing was wrong; zero trace events made that provable).
   useEffect(() => {
-    void import('./staged/services/stagedPipeline').then(({ ENGINE_BASE_URL }) => {
-      traceEvent(subjectIdRef.current || 'unknown', 'app_boot', {
+    void (async () => {
+      const session = await waitForAuthSession();
+      let updateId = 'embedded';
+      let channel = __DEV__ ? 'dev' : 'embedded-or-ota';
+      let runtimeVersion: string | null = null;
+      let isEmbeddedLaunch: boolean | null = null;
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const Updates = require('expo-updates') as {
+          updateId?: string | null;
+          channel?: string | null;
+          runtimeVersion?: string | null;
+          isEmbeddedLaunch?: boolean;
+        };
+        if (Updates?.updateId) updateId = Updates.updateId;
+        if (Updates?.channel) channel = Updates.channel;
+        if (Updates?.runtimeVersion) runtimeVersion = Updates.runtimeVersion;
+        if (typeof Updates?.isEmbeddedLaunch === 'boolean') {
+          isEmbeddedLaunch = Updates.isEmbeddedLaunch;
+        }
+      } catch {
+        // expo-updates unavailable in Jest/dev
+      }
+      void traceEvent(subjectIdRef.current || 'unknown', 'app_boot', {
         engine_url: ENGINE_BASE_URL,
-        ota_channel: __DEV__ ? 'dev' : 'embedded-or-ota',
-        update_id: (globalThis as Record<string, unknown>)?.expoUpdatesManifest
-          ? 'ota-present'
-          : 'embedded',
+        ota_channel: channel,
+        update_id: updateId,
+        runtime_version: runtimeVersion,
+        is_embedded_launch: isEmbeddedLaunch,
+        has_auth_session: Boolean(session?.user?.id),
       });
-    });
+    })();
   }, []);
 
   // --- PARKED AUTH GATE (uncomment to re-enable session check) ---
@@ -125,10 +150,11 @@ function RootNavigator() {
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
-      {/* --- PARKED AUTH PROVIDER (wrap WardrobeProvider in <AuthProvider> to re-enable) --- */}
-      <WardrobeProvider>
-        <RootNavigator />
-      </WardrobeProvider>
+      <AuthProvider>
+        <WardrobeProvider>
+          <RootNavigator />
+        </WardrobeProvider>
+      </AuthProvider>
     </SafeAreaProvider>
   );
 }
