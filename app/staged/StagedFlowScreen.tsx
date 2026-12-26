@@ -362,6 +362,41 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     );
   }
 
+  // Hairstyles & Settings work in BOTH graduated and pre-graduation flows so
+  // returning/newly signed-in accounts without an avatar yet can reach Settings
+  // and verify their Hairstyles deck cleanly.
+  if (!graduated && postGradView === 'hairstyles') {
+    return (
+      <HairstylePickerScreen
+        onBack={() => setPostGradView('settings')}
+        onOpenAccount={() => openAccountFrom('hairstyles')}
+        subjectId={subjectId}
+        avatar={avatar}
+      />
+    );
+  }
+
+  if (!graduated && postGradView === 'settings') {
+    return (
+      <UserSettingsScreen
+        onBack={() => setPostGradView('closet')}
+        onAvatarUpload={() => setPostGradView('closet')}
+        onOpenGarmentQueue={() => openGarmentQueue?.()}
+        onOpenStylePreferences={() => setPostGradView('style_preferences')}
+        stylePrefsCount={stylePrefs.length}
+        onOpenHairstyles={() => setPostGradView('hairstyles')}
+        hairPrefLabel={hairPrefLabel}
+        onOpenBodyMeasurements={() => setPostGradView('body_measurements')}
+        bodyMeasurementsLabel={
+          bodyMeasurementsLabel ||
+          (bodyMeasurements ? formatBodyMeasurementsSummary(bodyMeasurements) : '')
+        }
+        onOpenAccount={() => openAccountFrom('settings')}
+        accountEmail={authUser?.email ?? null}
+      />
+    );
+  }
+
   // Graduated experience: Stage 6 Closet replaces the onboarding slider
   if (graduated) {
     if (postGradView === 'add_garment') {
@@ -547,6 +582,9 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
             onCaptureReady={() => goToStage(1)}
             onBack={canGoBackFromOnboarding ? () => navigation?.goBack?.() : undefined}
             onKeepExistingPhoto={() => goToStage(2)}
+            onOpenAccount={() => openAccountFrom('closet', 'login')}
+            onOpenSettings={() => setPostGradView('settings')}
+            isAuthenticated={Boolean(authUser)}
           />
         </View>
 

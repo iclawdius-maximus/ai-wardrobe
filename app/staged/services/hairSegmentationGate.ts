@@ -23,7 +23,8 @@
  */
 
 import type { AvatarProfile } from '../types';
-import { enqueueHeadRenderJob } from './hairJobs';
+import { AUTH_REQUIRED_FOR_HEAD_RENDER, enqueueHeadRenderJob } from './hairJobs';
+import { isAuthenticatedHairRef } from './hairPreferences';
 import {
   loadAvatarPlates,
   queueAvatarPlateSegmentation,
@@ -57,6 +58,13 @@ export async function enqueueHairApplyJobs(
   hairColor: string,
   userRef: string,
 ): Promise<HairQueuedResult> {
+  if (!isAuthenticatedHairRef(userRef)) {
+    console.warn(
+      '[hairSegmentationGate] blocked apply-time hair jobs for non-auth user_ref:',
+      userRef || '(empty)',
+    );
+    throw new Error(AUTH_REQUIRED_FOR_HEAD_RENDER);
+  }
   const plates = await loadAvatarPlates(avatar.avatarId);
   if (plates.platesSegmented && plates.headPlateUri) {
     const headJobId = await enqueueHeadRenderJob({

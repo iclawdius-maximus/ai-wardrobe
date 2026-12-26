@@ -24,9 +24,11 @@
  */
 
 import { enqueueJob } from '../../../lib/approach2/queue';
+import { isAuthenticatedHairRef } from './hairPreferences';
 import { ENGINE_BASE_URL, pollEngineOrSupabaseJob } from './stagedPipeline';
 
 export const HEAD_RENDER_JOB_TYPE = 'head_render';
+export const AUTH_REQUIRED_FOR_HEAD_RENDER = 'AUTH_REQUIRED_FOR_HEAD_RENDER';
 const HEAD_RENDER_TIMEOUT_MS = 480_000; // small job; avatar-build-class budget
 
 /** Hermes/RN lacks AbortSignal.timeout — timer-based engine POST timeout
@@ -65,8 +67,16 @@ function runForRequest(req: HeadRenderRequest): Record<string, unknown> {
   };
 }
 
-/** One admission attempt (engine POST → Supabase direct enqueue fallback). */
+/** One admission attempt (engine POST → Supabase direct enqueue fallback).
+ * Hard-blocks non-auth identities (`userRef` must start with `auth_`). */
 export async function enqueueHeadRenderJob(req: HeadRenderRequest): Promise<string> {
+  if (!isAuthenticatedHairRef(req.userRef)) {
+    console.warn(
+      '[hairJobs] blocked head_render enqueue for non-auth user_ref:',
+      req.userRef || '(empty)',
+    );
+    throw new Error(AUTH_REQUIRED_FOR_HEAD_RENDER);
+  }
   let jobId: string | null = null;
   try {
     const res = await fetch(`${ENGINE_BASE_URL}/v2/avatar/${encodeURIComponent(req.avatarId)}/head`, {
@@ -175,7 +185,13 @@ export async function renderHeadWithSeamFallback(
  * mid-batch (collected in the report).
  */
 export async function runHeadCatalogBatch(
-  items: Array<{ hairstyleId: string; hairColor: string; genericHeadPlateUri: string; avatarId: string }>,
+  items: Array<{
+    userRef: string;
+    hairstyleId: string;
+    hairColor: string;
+    genericHeadPlateUri: string;
+    avatarId: string;
+  }>,
   onItemDone?: (index: number, status: 'complete' | 'failed', uri: string | null) => void,
 ): Promise<Array<{ hairstyleId: string; hairColor: string; status: string; headPlateUri: string | null }>> {
   const results: Array<{
@@ -187,7 +203,7 @@ export async function runHeadCatalogBatch(
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     const req: HeadRenderRequest = {
-      userRef: 'catalog_generic',
+      userRef: item.userRef,
       avatarId: item.avatarId,
       headPlateUri: item.genericHeadPlateUri,
       bodyPlateUri: null,

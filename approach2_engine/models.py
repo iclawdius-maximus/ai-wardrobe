@@ -382,6 +382,7 @@ class SubjectJobsResponse(BaseModel):
 class PlateSegmentationRequest(BaseModel):
     """POST /v2/avatar/{avatar_id}/plates body (hairSegmentation.ts contract)."""
 
+    user_ref: str = ""
     avatar_id: str = ""
     subject_id: Optional[str] = None
     source_image_uri: str
@@ -396,7 +397,8 @@ class PlateSegmentationAdmission(BaseModel):
 
 
 class HeadRenderRequest(BaseModel):
-    """POST /v2/avatar/{avatar_id}/head body (hairJobs.ts runForRequest contract)."""
+    """POST /v2/avatar/{avatar_id}/head body (hairJobs.ts runForRequest contract).
+    Headshot-only conditioning (exemplar style references removed)."""
 
     user_ref: str = ""
     avatar_id: str = ""
@@ -405,7 +407,6 @@ class HeadRenderRequest(BaseModel):
     hairstyle_id: str
     hair_color: str = "black"
     seam_check: bool = True
-    hairstyle_ref_image_url: Optional[str] = None
 
 
 class HeadRenderAdmission(BaseModel):

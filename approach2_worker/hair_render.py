@@ -38,12 +38,14 @@ head_render method (documented choice): Track-1 Qwen-Image-Edit-2511
 img2img edit — the repo's proven identity-preserving editor (mode3b
 studio normalize, v79 polish, v68 de-occlusion all run through it; NOT
 FASHN v1.5, which is a garment-vton specialist with no hair/edit path —
-see module docstring rationale in hair_render docs). One pass:
-  base headshot (+ exemplar style reference) -> Qwen edit with the
-  hairstyle's locked definition + colorway -> seam gate (ArcFace
+see module docstring rationale in hair_render docs). One pass,
+HEADSHOT-ONLY conditioning (zero exemplar style reference images):
+  user base headshot -> Qwen edit with the hairstyle's locked definition
+  + v105 per-style prompt tuning + colorway -> seam gate (ArcFace
   identity preserved + neck-band color continuity vs the base) ->
-  marker-row cache upsert `hair_<userRef>_<style>_<color>` ->
-  head_plate_uri.
+  auth-scoped `hair_plates/auth_<uid>/<style>@<color>.png`.
+Hard privacy gate: both `avatar_plate_segmentation` and `head_render`
+reject payloads whose `user_ref` does not start with `'auth_'`.
 Failure semantics per spec: seam gate fail = job `failed` with
 error "SEAM_CHECK_FAILED" (app keeps the previous head + retries once).
 """
@@ -133,6 +135,12 @@ STYLE_PROMPT_TUNING: Dict[str, Dict[str, Any]] = {
 
 SEAM_MIN_IDENTITY_COSINE = 0.35  # generous: hairstyle rewrite legal, face swap not
 SEAM_MAX_NECKDELTA_MEAN = 0.16  # mean |ΔRGB| across the neck band vs base
+
+
+def is_auth_user_ref(user_ref: Any) -> bool:
+    """True iff `user_ref` is an authenticated account ref (`auth_<uid>`)."""
+    s = str(user_ref or "").strip()
+    return s.startswith("auth_") and len(s) > len("auth_")
 
 
 def _tokenize(s: str) -> str:
@@ -294,8 +302,9 @@ def _split_plates(
 
 
 def _hair_prompt(style: Dict[str, Any], color: str) -> str:
-    """Build the Track-1 edit prompt: catalog definition + tuned per-style
-    geometry fragment + colorway + preservation lock (v105 tuning pass)."""
+    """Build the Track-1 headshot-only edit prompt: catalog definition + tuned
+    per-style geometry fragment + colorway + preservation lock (v105 tuning
+    pass, zero exemplar style references)."""
     lines = _definition_lines(style.get("definition", ""))
     defn = "; ".join(lines) if lines else "natural realistic men's haircut"
     color_txt = COLOR_PROMPT.get(str(color or "").strip().lower(), str(color or "natural"))
@@ -304,14 +313,14 @@ def _hair_prompt(style: Dict[str, Any], color: str) -> str:
     ).strip()
     fragment_txt = f" Styling detail: {fragment}." if fragment else ""
     return (
-        "Edit the first reference image: give the person exactly this hairstyle "
+        "Edit this portrait photo: give the person exactly this hairstyle "
         f"— {defn} — with {color_txt} hair color. Keep the face, skin tone, "
         "facial hair, expression, head pose, camera framing and background "
-        "pixel-identical to the first reference image. Realistic photographic "
+        "pixel-identical to the input photo. Realistic photographic "
         "hair texture (no illustration, no wig edge, no helmet shape)."
         f"{fragment_txt} Only the hair above the neckline changes. The neck, "
         "jaw shadow and shoulders below the neckline must stay exactly as in "
-        "the first reference image."
+        "the input photo."
     )
 
 
@@ -414,6 +423,18 @@ def run_avatar_plate_segmentation(
     payload: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Split the avatar photo into head + body plates (contract above)."""
+    user_ref = str(payload.get("user_ref") or "").strip()
+    if not is_auth_user_ref(user_ref):
+        return {
+            "status": "failed",
+            "stage": "failed",
+            "render_uri": None,
+            "result": {
+                "progress_message": "SEGMENT_AUTH_REQUIRED: user_ref must start with 'auth_'",
+                "user_ref": user_ref,
+            },
+            "error": "SEGMENT_AUTH_REQUIRED",
+        }
     avatar_id = str(payload.get("avatar_id") or "").strip()
     source_uri = str(
         payload.get("source_image_uri")
@@ -421,8 +442,9 @@ def run_avatar_plate_segmentation(
         or ""
     ).strip()
     outputs = payload.get("outputs") if isinstance(payload.get("outputs"), dict) else {}
-    out_head = str(outputs.get("head_plate_uri") or f"plates/{avatar_id or 'unknown'}/head.png").strip()
-    out_body = str(outputs.get("body_plate_uri") or f"plates/{avatar_id or 'unknown'}/body.png").strip()
+    safe_user = re.sub(r"[^A-Za-z0-9_-]", "_", user_ref)[:64]
+    out_head = str(outputs.get("head_plate_uri") or f"plates/{safe_user}/head.png").strip()
+    out_body = str(outputs.get("body_plate_uri") or f"plates/{safe_user}/body.png").strip()
     if not avatar_id:
         return {
             "status": "failed",
@@ -506,16 +528,30 @@ def run_head_render(
     job_id: str,
     payload: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Render one head plate: user headshot x hairstyle x colorway."""
+    """Render one head plate: user headshot x hairstyle x colorway.
+
+    Headshot-only conditioning (zero exemplar reference images) and strict
+    authenticated `auth_<uid>` user_ref enforcement.
+    """
     from .hair_styles import resolve_style
 
     user_ref = str(payload.get("user_ref") or "").strip()
+    if not is_auth_user_ref(user_ref):
+        return {
+            "status": "failed",
+            "stage": "failed",
+            "render_uri": None,
+            "result": {
+                "progress_message": "HEAD_RENDER_AUTH_REQUIRED: user_ref must start with 'auth_'",
+                "user_ref": user_ref,
+            },
+            "error": "HEAD_RENDER_AUTH_REQUIRED",
+        }
     avatar_id = str(payload.get("avatar_id") or "").strip()
     base_uri = str(payload.get("base_head_plate_uri") or "").strip()
     hairstyle_id = str(payload.get("hairstyle_id") or "").strip()
     hair_color = str(payload.get("hair_color") or "").strip()
     seam_check = bool(payload.get("seam_check", True))
-    ref_uri = str(payload.get("hairstyle_ref_image_url") or "").strip()
 
     if not base_uri:
         return {
@@ -558,28 +594,17 @@ def run_head_render(
             base_rgb[:, :, :3].astype(np.float32) * a + white * (1.0 - a), 0, 255
         ).astype(np.uint8)
 
+    # Headshot-only conditioning: strictly the user's own head plate / headshot.
+    # Hairstyle exemplar style references are removed (prompt-conditioned only).
     refs = [base_rgb]
-    if ref_uri:
-        ref_rgb = _load_image_rgb(ref_uri, worker.supa)
-        if ref_rgb.ndim == 3 and ref_rgb.shape[2] == 4:
-            a = ref_rgb[:, :, 3:4].astype(np.float32) / 255.0
-            white = np.full_like(ref_rgb[:, :, :3].astype(np.float32), 255.0)
-            ref_rgb = np.clip(
-                ref_rgb[:, :, :3].astype(np.float32) * a + white * (1.0 - a), 0, 255
-            ).astype(np.uint8)
-        if ref_rgb.size > 3 * 64 * 64:
-            refs.append(ref_rgb)
 
     worker._emit_job_stage(job_id, "rendering")
     prompt = _hair_prompt(style, hair_color)
     neg = _hair_neg_prompt()
     seed = int(payload.get("seed") or 42)
     try:
-        # ref_mode='indices' (repo's verified Track-1 multi-ref recipe, v29):
-        # ALL references are encoded through the VLM into prompt embeds, the
-        # VAE edit target is ONLY the first image (the user's headshot) —
-        # avoids the Qwen multi-image VAE latent concat (4-channel input fail
-        # when base and exemplar differ in aspect/channel layout).
+        # Headshot-only conditioning (`ref_mode='single'`, `len(refs) == 1`):
+        # user headshot + v105 per-style prompt conditioning, zero exemplar refs.
         #
         # quant_mode='int8' (mosaic-free steering, POSE_TRACK1 evidence
         # 2026-12-02 attempt 34b): plain NF4 produces full-frame Van-Gogh
@@ -587,11 +612,11 @@ def run_head_render(
         # 20261226_033145: head_render @1024x768 NF4 → pebbled mosaic over
         # the whole frame → neckline gate correctly rejected 0.20). int8 +
         # BF16 sensitive skip-modules + Lightning 8-step is the proven
-        # mosaic-free config on the 24GB 4090 fleet.
+        # mosaic-free config on the 24GB 4090 / L40 fleet.
         prev_flags = dict(getattr(worker.track1_qwen, "debug_flags", None) or {})
         worker.track1_qwen.debug_flags = {
             **prev_flags,
-            "ref_mode": "indices",
+            "ref_mode": "single",
             **(
                 {"quant_mode": "int8", "lightning_scheduler": True}
                 if not str(prev_flags.get("quant_mode") or "").strip()
@@ -648,7 +673,7 @@ def run_head_render(
                     out,
                     job_id,
                     f"seam_failed_{hairstyle_id}@{hair_color}.png".replace("@", "_at_"),
-                    f"hair_plates/_seam_debug/{job_id[:8]}_{hairstyle_id}_{hair_color}.png",
+                    f"jobs/{job_id}/seam_failed_{hairstyle_id}_{hair_color}.png",
                 )
             except Exception:
                 debug_uri = None

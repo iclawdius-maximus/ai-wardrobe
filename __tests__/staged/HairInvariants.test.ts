@@ -41,9 +41,20 @@ describe('Hairstyles v1 catalog integrity', () => {
     ]);
   });
 
-  it('every style has >=3 approved exemplars (J gate)', () => {
+  it('catalog contains ZERO hairstyle exemplar image references', () => {
     for (const style of HAIRSTYLE_CATALOG) {
-      expect(style.exemplars.length).toBeGreaterThanOrEqual(3);
+      expect((style as unknown as Record<string, unknown>).exemplars).toBeUndefined();
+      expect((style as unknown as Record<string, unknown>).excluded_files).toBeUndefined();
+    }
+    const source = JSON.parse(
+      fs.readFileSync(
+        path.join(repoRoot, 'features', 'hairstyles', 'hairstyle_catalog.json'),
+        'utf8',
+      ),
+    ) as { styles: Array<Record<string, unknown>> };
+    for (const style of source.styles) {
+      expect(style.exemplars).toBeUndefined();
+      expect(style.excluded_files).toBeUndefined();
     }
   });
 
@@ -63,43 +74,15 @@ describe('Hairstyles v1 catalog integrity', () => {
     }
   });
 
-  it('bundled exemplars include NO excluded (rejected) files', () => {
-    const source = JSON.parse(
-      fs.readFileSync(
-        path.join(repoRoot, 'features', 'hairstyles', 'hairstyle_catalog.json'),
-        'utf8',
-      ),
-    ) as { styles: Array<{ id: string; exemplars: Array<{ file: string }>; excluded_files: string[] }> };
-    for (const style of source.styles) {
-      const approved = new Set(style.exemplars.map((e) => e.file.split('/').pop()));
-      for (const excluded of style.excluded_files) {
-        const excludedName = excluded.split('/').pop() ?? '';
-        expect(approved.has(excludedName)).toBe(false);
-        // excluded files are never bundled in the app asset map entries
-        expect(
-          Object.keys(HAIRSTYLE_EXEMPLAR_REQUIRE).some((k) =>
-            (HAIRSTYLE_EXEMPLAR_REQUIRE[k] as unknown as string).includes?.(excludedName) ?? false,
-          ),
-        ).toBe(false);
-      }
-    }
-  });
-
-  it('every approved exemplar has a bundled asset entry (22 total)', () => {
-    let total = 0;
+  it('ZERO hairstyle exemplar images are bundled in the app or on disk', () => {
+    expect(HAIRSTYLE_EXEMPLAR_REQUIRE).toEqual({});
+    expect(HAIR_TEMPLATE_REQUIRE).toEqual({});
+    expect(fs.existsSync(path.join(repoRoot, 'assets', 'extra', 'hairstyles_male'))).toBe(false);
     for (const style of HAIRSTYLE_CATALOG) {
-      for (let i = 0; i < style.exemplars.length; i++) {
-        expect(hairstyleAssetOrNull(style.id, i)).not.toBeNull();
-        total++;
-      }
+      expect(hairCardAsset(style.id, 'black', 0)).toBeNull();
     }
-    expect(total).toBe(22);
   });
 });
-
-function hairstyleAssetOrNull(styleId: string, index: number): number | null {
-  return hairCardAsset(styleId, 'black', index);
-}
 
 describe('Hairstyles v1 job invariants', () => {
   it('head render job type is `head_render` — never an outfit/vton type', () => {
@@ -173,22 +156,20 @@ describe('head-template batch manifest', () => {
   });
 });
 
-describe('deck card source / template swap point', () => {
-  it('v1 defaults to exemplar sources (templates not generated yet)', () => {
+describe('deck card source — zero exemplars / templates', () => {
+  it('returns null for all exemplar/template lookups (strictly per-user headshot rendering)', () => {
     expect(HAIR_TEMPLATE_REQUIRE).toEqual({});
-    expect(hairCardAsset('buzz', 'black', 0)).not.toBeNull();
+    expect(hairCardAsset('buzz', 'black', 0)).toBeNull();
+    expect(hairCardAsset('waves', 'platinum', 0)).toBeNull();
   });
 
-  it('with a template entry present the card resolves it when enabled flag set', () => {
-    // hairTemplateAssets is a plain module; the CARDS_USE_TEMPLATES flag is
-    // read at call time via the module state — the documented swap is a
-    // two-line change (add require + flip flag) with zero card-code changes.
+  it('hairTemplateAssets does not require hairstyleAssetMap or any exemplar jpg', () => {
     const src = fs.readFileSync(
       path.join(repoRoot, 'app/staged/services/hairTemplateAssets.ts'),
       'utf8',
     );
-    expect(src).toMatch(/CARDS_USE_TEMPLATES = false/);
-    expect(src).toMatch(/HAIR_TEMPLATE_REQUIRE/);
+    expect(src).not.toMatch(/hairstyleAssetMap/);
+    expect(src).not.toMatch(/hairstyles_male/);
   });
 
   it('seam-fail fallback: one auto-retry, never a second', () => {

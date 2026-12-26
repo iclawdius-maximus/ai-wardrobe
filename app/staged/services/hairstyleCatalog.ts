@@ -1,12 +1,11 @@
 /**
- * Hairstyle catalog service (Hairstyles v1, Plan B).
+ * Hairstyle catalog service (Hairstyles v1.2 — headshot-only per-user deck).
  *
  * Loads the curated men hairstyle catalog (copy of
- * features/hairstyles/hairstyle_catalog.json into app assets, mirroring the
- * style_catalog convention). Rules baked into the catalog by J:
- *   - >=3 curator-approved exemplars per lane (excluded images never ship)
- *   - deck = ONE-FACE design: every card is the same generic neutral head,
- *     front-facing, neck-up; the only variable across cards is hair
+ * features/hairstyles/hairstyle_catalog.json into app assets).
+ * Zero hairstyle exemplar photos are bundled or referenced — every deck card
+ * renders strictly the signed-in user's own headshot + per-style prompt
+ * conditioning.
  *   - colorways = the natural 8 (black..platinum; fantasy lane deferred)
  */
 
@@ -29,7 +28,6 @@ export interface HairstyleCatalogEntry {
   id: string;
   name: string;
   definition: string;
-  exemplars: Array<{ file: string; source_url: string }>;
   colorways: string[];
 }
 

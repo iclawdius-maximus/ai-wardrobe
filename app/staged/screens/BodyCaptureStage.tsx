@@ -29,6 +29,9 @@ interface BodyCaptureStageProps {
   onCaptureReady: () => void;
   onBack?: () => void;
   onKeepExistingPhoto?: () => void;
+  onOpenAccount?: () => void;
+  onOpenSettings?: () => void;
+  isAuthenticated?: boolean;
 }
 
 /**
@@ -43,6 +46,9 @@ export function BodyCaptureStage({
   onCaptureReady,
   onBack,
   onKeepExistingPhoto,
+  onOpenAccount,
+  onOpenSettings,
+  isAuthenticated = false,
 }: BodyCaptureStageProps) {
   const {
     subjectId,
@@ -288,7 +294,31 @@ export function BodyCaptureStage({
             uppercase
           />
 
-          <View style={styles.backSpacer} />
+          {!graduated && !isAuthenticated && onOpenAccount ? (
+            <TouchableOpacity
+              testID="body-capture-signin"
+              style={styles.hudActionBtn}
+              onPress={onOpenAccount}
+              accessibilityRole="button"
+              accessibilityLabel="Sign in"
+              hitSlop={{ top: 8, right: 8, bottom: 8, left: 8 }}
+            >
+              <Text style={styles.hudActionText}>Sign in</Text>
+            </TouchableOpacity>
+          ) : !graduated && isAuthenticated && onOpenSettings ? (
+            <TouchableOpacity
+              testID="body-capture-settings"
+              style={styles.hudActionBtn}
+              onPress={onOpenSettings}
+              accessibilityRole="button"
+              accessibilityLabel="Settings"
+              hitSlop={{ top: 8, right: 8, bottom: 8, left: 8 }}
+            >
+              <Text style={styles.hudActionText}>Settings</Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={styles.backSpacer} />
+          )}
         </View>
         <Text style={styles.instruction}>
           Stand 6–8 ft back. Whole body in frame.
@@ -464,6 +494,21 @@ const styles = StyleSheet.create({
   },
   backSpacer: {
     width: 38,
+  },
+  hudActionBtn: {
+    paddingHorizontal: 12,
+    height: 34,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.cameraGlassBg,
+    borderWidth: 1,
+    borderColor: STUDIO.borderHairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hudActionText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: STUDIO.ink,
   },
   instruction: {
     color: STUDIO.cameraInk,

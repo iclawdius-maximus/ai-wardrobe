@@ -33,6 +33,7 @@ import {
 } from 'expo-image-manipulator';
 import { supabase } from '../../../lib/supabase';
 import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
+import { isAuthenticatedHairRef } from './hairPreferences';
 import { Platform } from 'react-native';
 import type { AvatarProfile } from '../types';
 
@@ -235,13 +236,19 @@ export async function uploadUserHeadshot(
   userRef: string,
   headshot: UserHeadshot,
 ): Promise<string | null> {
+  if (!isAuthenticatedHairRef(userRef)) {
+    console.warn(
+      '[hairHeadshot] blocked headshot upload for non-auth user_ref:',
+      userRef || '(empty)',
+    );
+    return null;
+  }
   if (headshot.remoteUri) return headshot.remoteUri;
   try {
-    const clean = userRef.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-    // captures/ prefix is the ONLY anon-writable scope on this bucket
-    // (policy "staged_anon_insert_captures": name like 'captures/%') —
-    // same convention uploadCaptureImage uses for body/garment captures.
-    const path = `captures/hair/${clean}/headshot_${headshot.avatarId}.jpg`;
+    const clean = userRef.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    // Auth-scoped captures prefix (matches authenticated SELECT RLS
+    // `captures/auth_<uid>/%`).
+    const path = `captures/${clean}/hair_headshot_${headshot.avatarId}.jpg`;
     const resp = await fetch(headshot.localUri);
     const bytes = await resp.arrayBuffer();
     const { error } = await supabase.storage

@@ -929,26 +929,37 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         )
 
     # 10) Hair v1.2 admission endpoints (avatar_plate_segmentation + head_render).
-    # The app POSTs here first (hairSegmentation.ts / hairJobs.ts) and falls
-    # back to a direct approach2_jobs Supabase insert on any failure — the
-    # universal admission pattern.
+    # Hard privacy gate: BOTH endpoints require an authenticated `auth_<uid>`
+    # user_ref — anonymous / subject-scoped / generic enqueues are rejected
+    # fast with 403. Headshot-only conditioning (no exemplar style refs).
+    def _is_auth_user_ref(raw: Any) -> bool:
+        s = str(raw or "").strip()
+        return s.startswith("auth_") and len(s) > len("auth_")
+
     @app.post("/v2/avatar/{avatar_id}/plates")
     def post_avatar_plates(avatar_id: str, req: PlateSegmentationRequest) -> PlateSegmentationAdmission:
         aid = (avatar_id or req.avatar_id or "").strip()
         if not aid:
             raise HTTPException(status_code=400, detail="avatar_id is required")
+        user_ref = str(req.user_ref or "").strip()
+        if not _is_auth_user_ref(user_ref):
+            raise HTTPException(
+                status_code=403,
+                detail="SEGMENT_AUTH_REQUIRED: user_ref must start with 'auth_'",
+            )
         if not (req.source_image_uri or "").strip():
             raise HTTPException(status_code=422, detail="source_image_uri is required")
         outputs = req.outputs or {}
         job = store.enqueue_job(
             job_type="avatar_plate_segmentation",
             payload={
+                "user_ref": user_ref,
                 "avatar_id": aid,
                 **({"subject_id": req.subject_id} if req.subject_id else {}),
                 "source_image_uri": req.source_image_uri,
                 "outputs": {
-                    "head_plate_uri": outputs.get("head_plate_uri") or f"plates/{aid}/head.png",
-                    "body_plate_uri": outputs.get("body_plate_uri") or f"plates/{aid}/body.png",
+                    "head_plate_uri": outputs.get("head_plate_uri") or f"plates/{user_ref}/head.png",
+                    "body_plate_uri": outputs.get("body_plate_uri") or f"plates/{user_ref}/body.png",
                 },
             },
         )
@@ -965,6 +976,12 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         aid = (avatar_id or req.avatar_id or "").strip()
         if not aid:
             raise HTTPException(status_code=400, detail="avatar_id is required")
+        user_ref = str(req.user_ref or "").strip()
+        if not _is_auth_user_ref(user_ref):
+            raise HTTPException(
+                status_code=403,
+                detail="HEAD_RENDER_AUTH_REQUIRED: user_ref must start with 'auth_'",
+            )
         if not (req.base_head_plate_uri or "").strip():
             raise HTTPException(status_code=422, detail="base_head_plate_uri is required")
         if not (req.hairstyle_id or "").strip():
@@ -975,7 +992,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         if style is None:
             raise HTTPException(status_code=422, detail=f"Unknown hairstyle_id '{req.hairstyle_id}'")
         payload: Dict[str, Any] = {
-            "user_ref": req.user_ref,
+            "user_ref": user_ref,
             "avatar_id": aid,
             "base_head_plate_uri": req.base_head_plate_uri,
             "hairstyle_id": req.hairstyle_id,
@@ -984,8 +1001,6 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         }
         if req.body_plate_uri:
             payload["body_plate_uri"] = req.body_plate_uri
-        if req.hairstyle_ref_image_url:
-            payload["hairstyle_ref_image_url"] = req.hairstyle_ref_image_url
         job = store.enqueue_job(job_type="head_render", payload=payload)
         autoscaler.nudge()
         return HeadRenderAdmission(

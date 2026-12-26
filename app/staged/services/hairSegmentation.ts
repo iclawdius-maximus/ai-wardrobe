@@ -25,7 +25,11 @@ import { supabase } from '../../../lib/supabase';
 import { enqueueJob } from '../../../lib/approach2/queue';
 import { ENGINE_BASE_URL, pollEngineOrSupabaseJob } from './stagedPipeline';
 import { withEnginePostTimeout } from './hairJobs';
+import { isAuthenticatedHairRef } from './hairPreferences';
 import type { AvatarProfile } from '../types';
+
+export const AUTH_REQUIRED_FOR_PLATE_SEGMENTATION =
+  'AUTH_REQUIRED_FOR_PLATE_SEGMENTATION';
 
 /** Profile record extension (columns via 20261225120001 migration). */
 export interface AvatarPlates {
@@ -101,6 +105,13 @@ export async function queueAvatarPlateSegmentation(
   avatar: AvatarProfile,
   userRef?: string | null,
 ): Promise<{ alreadySegmented: boolean; jobId: string | null }> {
+  if (!isAuthenticatedHairRef(userRef)) {
+    console.warn(
+      '[hairSegmentation] blocked avatar_plate_segmentation enqueue for non-auth user_ref:',
+      userRef || '(empty)',
+    );
+    throw new Error(AUTH_REQUIRED_FOR_PLATE_SEGMENTATION);
+  }
   const cached = await loadAvatarPlates(avatar.avatarId);
   if (cached.platesSegmented && cached.headPlateUri && cached.bodyPlateUri) {
     return { alreadySegmented: true, jobId: null };
@@ -109,7 +120,8 @@ export async function queueAvatarPlateSegmentation(
   // Source image: the avatar's front capture (the full-body reference the
   // original build used); the worker splits neck-up/neck-down from it.
   const sourceUri = avatar.localFrontUri || avatar.frontImageUrl || avatar.avatarUri;
-  const plateScope = (userRef?.trim() || avatar.avatarId)
+  const plateScope = userRef!
+    .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .slice(0, 64);
 
@@ -158,6 +170,7 @@ export async function queueAvatarPlateSegmentation(
 export async function ensureAvatarSegmented(
   avatar: AvatarProfile,
   onStage?: (stage: string) => void,
+  userRef?: string | null,
 ): Promise<AvatarPlates> {
   void avatar.subjectId;
   const cached = await loadAvatarPlates(avatar.avatarId);
@@ -165,7 +178,7 @@ export async function ensureAvatarSegmented(
     return cached;
   }
 
-  const { alreadySegmented, jobId } = await queueAvatarPlateSegmentation(avatar);
+  const { alreadySegmented, jobId } = await queueAvatarPlateSegmentation(avatar, userRef);
   const queuedJobId = alreadySegmented ? null : jobId;
   if (alreadySegmented) return cached;
   if (!queuedJobId) throw new Error('SEGMENT_ENQUEUE_FAILED');

@@ -84,15 +84,13 @@ describe('Hair v1.1 gate placement (source-level invariants)', () => {
     expect(settings).toMatch(/'Not set'/);
   });
 
-  it('the picker opens with NO Supabase dependency (bundled exemplars only)', () => {
+  it('the picker opens with NO Supabase dependency and ZERO exemplar asset imports', () => {
     const src = fs.readFileSync(path.join(repoRoot, PICKER_PATH), 'utf8');
-    // The module chain must not import the Supabase client or the queue
-    // (hairCardAsset is a Metro literal require — zero network to browse).
     expect(src).not.toMatch(/from\s+['"].*lib\/supabase/);
     expect(src).not.toMatch(/from\s+['"].*approach2\/queue/);
-    // Apply-time enqueue arrives via the gate module + dynamic prefs import.
     expect(src).toMatch(/enqueueHairApplyJobs/);
-    expect(src).toMatch(/hairCardAsset/);
+    expect(src).not.toMatch(/hairCardAsset/);
+    expect(src).not.toMatch(/hairstyleAssetMap/);
   });
 
   it('apply-time module NEVER enqueues an outfit job type', () => {
@@ -125,9 +123,9 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
     }));
   }
 
-  it('unsegmented avatar enqueues segmentation + head_render TOGETHER', async () => {
+  it('unsegmented avatar enqueues segmentation + head_render TOGETHER for auth_<uid>', async () => {
     supabaseEmpty(); // no cached plates
-    const result = await enqueueHairApplyJobs(avatar, 'buzz', 'black', 'subj-1');
+    const result = await enqueueHairApplyJobs(avatar, 'buzz', 'black', 'auth_user-1');
     expect(result.outcome).toBe('queued');
     expect(result.segmentJobId).toBe('job-seg-1');
     expect(result.headJobId).toBe('job-seg-1');
@@ -138,11 +136,11 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
     expect(types).toEqual(['avatar_plate_segmentation', 'head_render']);
   });
 
-  it('already-segmented avatar enqueues ONLY the head_render job', async () => {
+  it('already-segmented avatar enqueues ONLY the head_render job for auth_<uid>', async () => {
     const maybeSingle = jest.fn().mockResolvedValue({
       data: {
-        head_plate_uri: 'plates/av-1/head.png',
-        body_plate_uri: 'plates/av-1/body.png',
+        head_plate_uri: 'plates/auth_user-1/head.png',
+        body_plate_uri: 'plates/auth_user-1/body.png',
         plates_segmented: true,
       },
       error: null,
@@ -150,7 +148,7 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
     (supabase.from as jest.Mock).mockImplementation(() => ({
       select: () => ({ eq: () => ({ maybeSingle }) }),
     }));
-    const result = await enqueueHairApplyJobs(avatar, 'waves', 'gray', 'subj-1');
+    const result = await enqueueHairApplyJobs(avatar, 'waves', 'gray', 'auth_user-1');
     expect(result.outcome).toBe('queued');
     expect(result.segmentJobId).toBeNull();
     expect(result.headJobId).toBe('job-seg-1');
@@ -158,11 +156,22 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
     expect((enqueueJob as jest.Mock).mock.calls[0][0]).toBe('head_render');
   });
 
+  it('blocks anonymous/non-auth user_ref from enqueueing apply-time hair jobs', async () => {
+    supabaseEmpty();
+    await expect(
+      enqueueHairApplyJobs(avatar, 'buzz', 'black', 'subj-1'),
+    ).rejects.toThrow('AUTH_REQUIRED_FOR_HEAD_RENDER');
+    await expect(
+      enqueueHairApplyJobs(avatar, 'buzz', 'black', 'anon_abc'),
+    ).rejects.toThrow('AUTH_REQUIRED_FOR_HEAD_RENDER');
+    expect(enqueueJob).not.toHaveBeenCalled();
+  });
+
   it('offline (both admission endpoints unreachable) → throws; caller keeps the saved preference', async () => {
     supabaseEmpty();
     (enqueueJob as jest.Mock).mockRejectedValue(new Error('network down'));
     await expect(
-      enqueueHairApplyJobs(avatar, 'buzz', 'black', 'subj-1'),
+      enqueueHairApplyJobs(avatar, 'buzz', 'black', 'auth_user-1'),
     ).rejects.toThrow();
     // Preference path stays functional — the choice persists regardless.
     const c = jest.fn().mockResolvedValue({ error: null });
@@ -170,7 +179,7 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
       select: () => ({ eq: () => ({ maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }) }) }),
       upsert: c,
     }));
-    const saved = await applyHairChoice('buzz', 'black', 'subj-1');
+    const saved = await applyHairChoice('buzz', 'black', 'auth_user-1');
     expect(saved.hairstyleId).toBe('buzz');
     expect(c).toHaveBeenCalled();
   });

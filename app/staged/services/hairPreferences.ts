@@ -29,6 +29,15 @@ export interface HairPreferencesRecord {
 
 const EMPTY: HairPreferencesRecord = { hairstyleId: '', hairColor: '', favorites: [] };
 
+/** True iff `userRef` is a real signed-in Supabase account scope (`auth_<uid>`).
+ * All hair headshot uploads, plate segmentation, head renders, and private plate
+ * probes are strictly gated behind an authenticated `auth_` identity. */
+export function isAuthenticatedHairRef(userRef: string | null | undefined): boolean {
+  if (typeof userRef !== 'string') return false;
+  const trimmed = userRef.trim();
+  return trimmed.startsWith('auth_') && trimmed.length > 'auth_'.length;
+}
+
 /** Resolve the user scope id: SIGNED-IN ACCOUNT FIRST (auth bridge —
  * stable across devices/reinstalls), then the staged-flow subjectId, else
  * a stable bootstrapped anonymous id (created on first hair use).

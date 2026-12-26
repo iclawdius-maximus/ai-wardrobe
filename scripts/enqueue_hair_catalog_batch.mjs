@@ -26,9 +26,10 @@ const manifest = JSON.parse(
   readFileSync(path.join(repoRoot, 'features/hairstyles/head_template_batch_manifest.json'), 'utf8'),
 );
 
-const GENERIC_AVATAR_ID = process.env.HAIR_GENERIC_AVATAR_ID ?? 'catalog_generic_head';
-const GENERIC_HEAD_PLATE_URI =
-  process.env.HAIR_GENERIC_HEAD_PLATE_URI ?? 'plates/catalog/generic_head.png';
+const USER_REF = (process.env.HAIR_USER_REF ?? '').trim();
+const AVATAR_ID = process.env.HAIR_AVATAR_ID ?? process.env.HAIR_GENERIC_AVATAR_ID ?? '';
+const BASE_HEAD_PLATE_URI =
+  process.env.HAIR_BASE_HEAD_PLATE_URI ?? process.env.HAIR_GENERIC_HEAD_PLATE_URI ?? '';
 const ENGINE_BASE_URL =
   process.env.EXPO_PUBLIC_APPROACH2_ENGINE_URL ??
   'https://ai-wardrobe-approach2-engine.fly.dev';
@@ -36,11 +37,16 @@ const ENGINE_BASE_URL =
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
 
+if (!USER_REF.startsWith('auth_') || USER_REF.length <= 'auth_'.length) {
+  console.error('ERROR: HAIR_USER_REF must be an authenticated auth_<uid> identity.');
+  process.exit(1);
+}
+
 function jobPayload(styleId, color) {
   return {
-    user_ref: 'catalog_generic',
-    avatar_id: GENERIC_AVATAR_ID,
-    base_head_plate_uri: GENERIC_HEAD_PLATE_URI,
+    user_ref: USER_REF,
+    avatar_id: AVATAR_ID || `av_${USER_REF}`,
+    base_head_plate_uri: BASE_HEAD_PLATE_URI || `plates/${USER_REF}/head.png`,
     hairstyle_id: styleId,
     hair_color: color,
     seam_check: true,
@@ -60,7 +66,7 @@ for (const style of manifest.jobs) {
     let jobId = null;
     try {
       const res = await fetch(
-        `${ENGINE_BASE_URL}/v2/avatar/${encodeURIComponent(GENERIC_AVATAR_ID)}/head`,
+        `${ENGINE_BASE_URL}/v2/avatar/${encodeURIComponent(payload.avatar_id)}/head`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

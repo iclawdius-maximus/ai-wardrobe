@@ -6,10 +6,9 @@
  * the selected hairstyle rendered ON IT by an engine `head_render` job.
  * Card state per (user, style, color-chip the user actually views):
  *
- *   PENDING   → user headshot base + small style exemplar reference thumb
- *               + 'see it on you — rendering' (queued until a worker
- *               exists — the same graceful no-false-success pattern as
- *               v1.1 Apply).
+ *   PENDING   → user headshot base + 'see it on you — rendering' text
+ *               chip (zero exemplar photos; queued until a worker exists —
+ *               the same graceful no-false-success pattern as v1.1 Apply).
  *   COMPLETED → engine-rendered user-headshot-with-hairstyle image
  *               (cached per (user, style, color) — instant on return).
  *   FAILED    → stays in the PENDING visuals with a retry affordance
@@ -35,6 +34,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../../../lib/supabase';
 import { HEAD_RENDER_JOB_TYPE, enqueueHeadRenderJob } from './hairJobs';
+import { isAuthenticatedHairRef } from './hairPreferences';
 import { uploadUserHeadshot, type UserHeadshot } from './hairHeadshot';
 import { loadAvatarPlates } from './hairSegmentation';
 import type { AvatarProfile } from '../types';
@@ -56,14 +56,6 @@ const LEGACY_CACHE_KEY = '@ai_wardrobe_hair_card_cache_v1';
 const SIGNED_URL_SECONDS = 60 * 60 * 24;
 /** Refresh cached signed URLs 4h before actual 24h expiry. */
 const SIGNED_URL_CACHE_TTL_MS = 20 * 60 * 60 * 1000;
-/**
- * Catalog anchor: the canonical avatar whose full 48-combo template batch
- * was rendered by scripts/enqueue_hair_catalog_batch.mjs (user_ref
- * 'iclawd' keyed by AVATAR id). Plates under this ref are seam-validated
- * batch renders available to ALL devices as pre-rendered style previews;
- * the per-user path is always probed first so user-specific renders win.
- */
-const CATALOG_ANCHOR_REF = 'iclawd';
 /** In-flight dedupe: one enqueue per (userRef|style@color) per session. */
 const inflight = new Set<string>();
 const cardCache = new Map<string, HairCardRender>();
@@ -148,6 +140,9 @@ export async function getHairCardRender(
   color: string,
   opts: { skipMarkerRow?: boolean } = {},
 ): Promise<HairCardRender> {
+  if (!isAuthenticatedHairRef(userRef)) {
+    return { status: 'pending', imageUri: null, error: null };
+  }
   await loadDiskCache();
   const key = scopedCardKey(userRef, styleId, color);
   const cached: HairCardRender | undefined = cardCache.get(key);
@@ -177,14 +172,11 @@ export async function getHairCardRender(
   }
   const hasFreshCache = isFreshCompleted(cached);
   // Worker output-contract fallback: the engine writes
-  // hair_plates/<userRef>/<styleId>@<color>.png to the approach2-artifacts
-  // bucket. Prod worker's profiles marker upsert is best-effort
-  // (record_marker absent) — so the card also probes the artifact
-  // directly (createSignedUrl) before giving up.
+  // hair_plates/auth_<uid>/<styleId>@<color>.png to the private
+  // approach2-artifacts bucket. Probe strictly the signed-in user's own
+  // auth-scoped prefix (never any shared/legacy anchor).
   if (!hasFreshCache) {
-    // Ensure supabase-js has restored any persisted JWT session before
-    // firing an authenticated storage.createSignedUrl call.
-    if (userRef.startsWith('auth_') && typeof supabase.auth?.getSession === 'function') {
+    if (typeof supabase.auth?.getSession === 'function') {
       try {
         await supabase.auth.getSession();
       } catch (err) {
@@ -194,54 +186,40 @@ export async function getHairCardRender(
         );
       }
     }
-    // Probe order: AUTH-scoped per-user path first (post-privacy-lockdown
-    // the iclawd anchor path is denied to clients — the 48 catalog renders
-    // were copied server-side to hair_plates/auth_<uid>/ matching the
-    // authenticated policy), anchor last as legacy fallback.
-    const cleanRef = userRef.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-    const candidateRefs = [cleanRef, CATALOG_ANCHOR_REF].filter(
-      (v, i, a) => a.indexOf(v) === i,
-    );
+    const cleanRef = userRef.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
     const storageFrom = supabase.storage?.from?.('approach2-artifacts');
-    for (const ref of candidateRefs) {
-      if (!storageFrom?.createSignedUrl) break;
-      const artifactPath = `hair_plates/${ref}/${styleId}@${color}.png`;
+    if (storageFrom?.createSignedUrl) {
+      const artifactPath = `hair_plates/${cleanRef}/${styleId}@${color}.png`;
       try {
         // NOTE: createSignedUrl VALIDATES key existence (errors
         // 'Object not found' for missing keys — verified). Do NOT add a
-        // HEAD fetch here: RN fetch mishandles HEAD, which broke the
-        // anchor probe on-device while node tests passed.
+        // HEAD fetch here: RN fetch mishandles HEAD.
         const { data: signed, error: signedErr } = await storageFrom.createSignedUrl(
           artifactPath,
           SIGNED_URL_SECONDS,
         );
-        if (signedErr || !signed?.signedUrl) {
-          if (ref === cleanRef) {
-            console.warn(
-              '[hairCardHydration] createSignedUrl miss:',
-              artifactPath,
-              signedErr?.message ?? 'no signedUrl',
-            );
-          }
-          continue;
+        if (!signedErr && signed?.signedUrl) {
+          const done: HairCardRender = {
+            status: 'completed',
+            imageUri: signed.signedUrl,
+            error: null,
+            expiresAt: Date.now() + SIGNED_URL_CACHE_TTL_MS,
+          };
+          cardCache.set(key, done);
+          void persistDiskCache();
+          return done;
         }
-        const done: HairCardRender = {
-          status: 'completed',
-          imageUri: signed.signedUrl,
-          error: null,
-          expiresAt: Date.now() + SIGNED_URL_CACHE_TTL_MS,
-        };
-        cardCache.set(key, done);
-        void persistDiskCache();
-        return done;
+        console.warn(
+          '[hairCardHydration] createSignedUrl miss:',
+          artifactPath,
+          signedErr?.message ?? 'no signedUrl',
+        );
       } catch (err) {
-        if (ref === cleanRef) {
-          console.warn(
-            '[hairCardHydration] createSignedUrl threw:',
-            artifactPath,
-            String((err as Error)?.message ?? err),
-          );
-        }
+        console.warn(
+          '[hairCardHydration] createSignedUrl threw:',
+          artifactPath,
+          String((err as Error)?.message ?? err),
+        );
       }
     }
   }
@@ -269,7 +247,14 @@ export async function hydrateHairCard(
   headshot: UserHeadshot | null,
   onSettled?: (styleId: string, color: string) => void,
 ): Promise<void> {
-  if (!avatar || !headshot) return; // fallback deck: nothing to hydrate
+  if (!avatar || !headshot) return; // no avatar: nothing to hydrate
+  if (!isAuthenticatedHairRef(userRef)) {
+    console.warn(
+      '[hairCardHydration] blocked anonymous head_render enqueue (auth required):',
+      userRef || '(empty)',
+    );
+    return;
+  }
   const key = scopedCardKey(userRef, styleId, color);
   await loadDiskCache();
   const cached = cardCache.get(key);
@@ -362,6 +347,7 @@ export async function settleHairCards(
   userRef: string,
   viewed: string[], // card keys 'style@color'
 ): Promise<number> {
+  if (!isAuthenticatedHairRef(userRef)) return 0;
   await loadDiskCache();
   let landed = 0;
   for (const combo of viewed) {

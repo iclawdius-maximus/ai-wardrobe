@@ -107,6 +107,7 @@ def test_catalog_resolver_matches_app_locked_ids():
     for sid in app_locked_ids:
         style = hair_styles.resolve_style(sid)
         assert style is not None and style.get("definition")
+        assert "primary_exemplar" not in style
     assert hair_styles.resolve_style("nonexistent_lane") is None
 
 
@@ -143,28 +144,46 @@ def test_segmentation_job_success_contract():
         worker,
         "job-1",
         {
+            "user_ref": "auth_u1",
             "avatar_id": "av_u1_mode3a",
             "subject_id": "u1",
             "source_image_uri": "https://cdn.test/me.jpg",
             "outputs": {
-                "head_plate_uri": "plates/av_u1_mode3a/head.png",
-                "body_plate_uri": "plates/av_u1_mode3a/body.png",
+                "head_plate_uri": "plates/auth_u1/head.png",
+                "body_plate_uri": "plates/auth_u1/body.png",
             },
         },
     )
     assert outcome["status"] == "complete"
     plates = outcome["result"]["plates"]
     # app hairSegmentation reads these two keys
-    assert "https://cdn.test/plates/av_u1_mode3a/head.png" == plates["head_plate_uri"]
-    assert "https://cdn.test/plates/av_u1_mode3a/body.png" == plates["body_plate_uri"]
-    assert "plates/av_u1_mode3a/head.png" in saved
-    assert "plates/av_u1_mode3a/body.png" in saved
+    assert "https://cdn.test/plates/auth_u1/head.png" == plates["head_plate_uri"]
+    assert "https://cdn.test/plates/auth_u1/body.png" == plates["body_plate_uri"]
+    assert "plates/auth_u1/head.png" in saved
+    assert "plates/auth_u1/body.png" in saved
+
+
+def test_segmentation_job_rejects_non_auth_user_ref():
+    worker = FakeWorker()
+    for bad_ref in ("", "u1", "subj_123", "iclawd", "anon_xyz", "auth_"):
+        outcome = hair_render.run_avatar_plate_segmentation(
+            worker,
+            "job-anon-seg",
+            {
+                "user_ref": bad_ref,
+                "avatar_id": "av_x",
+                "subject_id": "subj_123",
+                "source_image_uri": "https://cdn.test/me.jpg",
+            },
+        )
+        assert outcome["status"] == "failed"
+        assert outcome["error"] == "SEGMENT_AUTH_REQUIRED"
 
 
 def test_segmentation_job_missing_source_fails_clean():
     worker = FakeWorker()
     outcome = hair_render.run_avatar_plate_segmentation(
-        worker, "job-2", {"avatar_id": "av_x", "subject_id": "", "source_image_uri": ""}
+        worker, "job-2", {"user_ref": "auth_u1", "avatar_id": "av_x", "subject_id": "", "source_image_uri": ""}
     )
     assert outcome["status"] == "failed"
     assert outcome["error"] == "SEGMENT_MISSING_SOURCE_IMAGE"
@@ -173,28 +192,48 @@ def test_segmentation_job_missing_source_fails_clean():
 # --- head_render ---------------------------------------------------------
 
 
-def test_head_render_prompt_and_seam_pass():
+def test_head_render_rejects_non_auth_user_ref():
+    worker = FakeWorker()
+    for bad_ref in ("", "u1", "subj_123", "iclawd", "anon_xyz", "auth_"):
+        outcome = hair_render.run_head_render(
+            worker,
+            "job-anon-head",
+            {
+                "user_ref": bad_ref,
+                "avatar_id": "av_u1_mode3a",
+                "base_head_plate_uri": "https://cdn.test/base.png",
+                "hairstyle_id": "buzz",
+                "hair_color": "black",
+            },
+        )
+        assert outcome["status"] == "failed"
+        assert outcome["error"] == "HEAD_RENDER_AUTH_REQUIRED"
+
+
+def test_head_render_prompt_and_seam_pass_headshot_only():
     rgb = _person_rgb()
-    worker = FakeWorker(images={"https://cdn.test/base.png": rgb})
+    worker = FakeWorker(images={"https://cdn.test/base.png": rgb, "https://cdn.test/exemplar.jpg": rgb})
     worker.perception = _person_perc()
     calls = {}
 
     def fake_edit(images, prompt, *, seed=42, width=1024, height=1024):
         calls["prompt"] = prompt
         calls["refs"] = len(images)
+        calls["ref_mode"] = worker.track1_qwen.debug_flags.get("ref_mode")
         # return the base itself -> identity cos 1.0 (mocked path below)
         return np.array(images[0], dtype=np.uint8)
 
-    worker.track1_qwen = type("T", (), {"_run_multiref_edit": staticmethod(fake_edit)})()
+    worker.track1_qwen = type("T", (), {"_run_multiref_edit": staticmethod(fake_edit), "debug_flags": {}})()
     saved: dict = {}
     worker._save_and_upload_png_at_path = lambda arr, job_id, fname, remote_path: _stub_upload(saved, remote_path)
     outcome = hair_render.run_head_render(
         worker,
         "job-3",
         {
-            "user_ref": "u1",
+            "user_ref": "auth_u1",
             "avatar_id": "av_u1_mode3a",
             "base_head_plate_uri": "https://cdn.test/base.png",
+            "hairstyle_ref_image_url": "https://cdn.test/exemplar.jpg",  # ignored (exemplars removed)
             "hairstyle_id": "buzz",
             "hair_color": "platinum",
             "seam_check": True,
@@ -202,10 +241,11 @@ def test_head_render_prompt_and_seam_pass():
     )
     assert outcome["status"] == "complete"
     assert "guard length" in calls["prompt"]  # buzz's locked definition
-    assert calls["refs"] == 1
+    assert calls["refs"] == 1  # headshot-only conditioning (exemplar ignored)
+    assert calls["ref_mode"] == "single"
     res = outcome["result"]
     assert res["seam_check"] is True
-    assert res["head_plate_uri"].endswith(".png")
+    assert res["head_plate_uri"].endswith("hair_plates/auth_u1/buzz@platinum.png")
     assert outcome["render_uri"] == res["head_plate_uri"]
 
 
@@ -228,11 +268,13 @@ def test_head_render_seam_fail_semantics():
         return bad
 
     worker.track1_qwen = type("T", (), {"_run_multiref_edit": staticmethod(fake_edit)})()
+    saved: dict = {}
+    worker._save_and_upload_png_at_path = lambda arr, job_id, fname, remote_path: _stub_upload(saved, remote_path)
     outcome = hair_render.run_head_render(
         worker,
         "job-4",
         {
-            "user_ref": "u1",
+            "user_ref": "auth_u1",
             "avatar_id": "av_u1_mode3a",
             "base_head_plate_uri": "https://cdn.test/base.png",
             "hairstyle_id": "waves",
@@ -242,6 +284,8 @@ def test_head_render_seam_fail_semantics():
     )
     assert outcome["status"] == "failed"
     assert outcome["error"] == "SEAM_CHECK_FAILED"
+    # Debug output must never create a non-auth hair_plates/_seam_debug/ prefix
+    assert not any(k.startswith("hair_plates/_seam_debug/") for k in saved)
 
 
 def test_head_render_unknown_style_fails_clean():
@@ -250,7 +294,7 @@ def test_head_render_unknown_style_fails_clean():
         worker,
         "job-5",
         {
-            "user_ref": "u1",
+            "user_ref": "auth_u1",
             "avatar_id": "av_u1_mode3a",
             "base_head_plate_uri": "https://cdn.test/base.png",
             "hairstyle_id": "mohawk_v9",
@@ -287,7 +331,7 @@ def test_head_render_marker_row_written():
         worker,
         "job-6",
         {
-            "user_ref": "user 9",
+            "user_ref": "auth_user9",
             "avatar_id": "av_u1_mode3a",
             "base_head_plate_uri": "https://cdn.test/base.png",
             "hairstyle_id": "crop_fade",
@@ -297,4 +341,35 @@ def test_head_render_marker_row_written():
     )
     assert outcome["status"] == "complete"
     keys = [m[0] for m in worker.supa.markers]
-    assert keys and keys[0].startswith("hair_user 9_crop_fade_chestnut")
+    assert keys and keys[0].startswith("hair_auth_user9_crop_fade_chestnut")
+
+
+def test_engine_admission_rejects_non_auth_hair_enqueues():
+    from fastapi.testclient import TestClient
+    from approach2_engine.app import create_app
+
+    client = TestClient(create_app())
+    for bad_ref in ("", "subj_123", "iclawd", "anon_1", "auth_"):
+        r_head = client.post(
+            "/v2/avatar/av_1/head",
+            json={
+                "user_ref": bad_ref,
+                "avatar_id": "av_1",
+                "base_head_plate_uri": "https://cdn.test/base.png",
+                "hairstyle_id": "buzz",
+                "hair_color": "black",
+            },
+        )
+        assert r_head.status_code == 403
+        assert "HEAD_RENDER_AUTH_REQUIRED" in r_head.text
+
+        r_plates = client.post(
+            "/v2/avatar/av_1/plates",
+            json={
+                "user_ref": bad_ref,
+                "avatar_id": "av_1",
+                "source_image_uri": "https://cdn.test/front.jpg",
+            },
+        )
+        assert r_plates.status_code == 403
+        assert "SEGMENT_AUTH_REQUIRED" in r_plates.text

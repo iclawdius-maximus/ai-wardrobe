@@ -23,8 +23,12 @@
 import { supabase } from '../../../lib/supabase';
 import type { AvatarProfile } from '../types';
 import { loadAvatarPlates, saveAvatarPlates, type AvatarPlates } from './hairSegmentation';
-import { renderHeadWithSeamFallback, type HeadRenderResult } from './hairJobs';
-import { resolveHairUserId } from './hairPreferences';
+import {
+  AUTH_REQUIRED_FOR_HEAD_RENDER,
+  renderHeadWithSeamFallback,
+  type HeadRenderResult,
+} from './hairJobs';
+import { isAuthenticatedHairRef, resolveHairUserId } from './hairPreferences';
 import { scheduleHairReadyNotification } from './hairNotifications';
 
 const HEAD_RENDER_JOB_TYPE = 'head_render';
@@ -70,6 +74,9 @@ export async function applyHairChoiceWithRender(
   if (!avatar) throw new Error('NO_AVATAR');
 
   const userRef = await resolveHairUserId(subjectId);
+  if (!isAuthenticatedHairRef(userRef)) {
+    throw new Error(AUTH_REQUIRED_FOR_HEAD_RENDER);
+  }
   const plates = await loadAvatarPlates(avatar.avatarId);
   if (!plates.platesSegmented || !plates.headPlateUri) {
     throw new Error('AVATAR_NOT_SEGMENTED');
