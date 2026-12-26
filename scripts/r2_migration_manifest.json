@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "started_at": "2026-12-26T23:37:30.986Z",
+  "completed_at": "2026-12-26T23:38:12.510Z",
+  "source": {
+    "provider": "supabase",
+    "project_ref": "tmcfiscdluwwpkcaeyky",
+    "bucket": "approach2-artifacts",
+    "source_deleted": false
+  },
+  "destination": {
+    "provider": "cloudflare_r2",
+    "bucket": "ai-wardrobe",
+    "public_access": false
+  },
+  "scope": {
+    "included_prefixes": [
+      "hair_plates",
+      "plates",
+      "captures",
+      "jobs",
+      "renders"
+    ],
+    "excluded_prefixes": {
+      "runpod-logs": {
+        "count": 282,
+        "bytes": 5535401,
+        "reason": "Non-user operational prefix excluded from user image migration"
+      },
+      "worker": {
+        "count": 7,
+        "bytes": 1451225,
+        "reason": "Worker deploy bundles stay on Supabase per migration scope"
+      }
+    }
+  },
+  "totals": {
+    "enumerated_objects": 1148,
+    "migrated_objects": 1148,
+    "total_bytes": 36947327,
+    "failures": 0
+  },
+  "prefixes": {
+    "hair_plates": {
+      "count": 48,
+      "bytes": 31461600,
+      "verified_md5_source": 48,
+      "verified_md5_r2": 48,
+      "verified_size": 48,
+      "errors": 0
+    },
+    "plates": {
+      "count": 0,
+      "bytes": 0,
+      "verified_md5_source": 0,
+      "verified_md5_r2": 0,
+      "verified_size": 0,
+      "errors": 0
+    },
+    "captures": {
+      "count": 1095,
+      "bytes": 1813695,
+      "verified_md5_source": 1095,
+      "verified_md5_r2": 1095,
+      "verified_size": 1095,
+      "errors": 0
+    },
+    "jobs": {
+      "count": 5,
+      "bytes": 3672032,
+      "verified_md5_source": 5,
+      "verified_md5_r2": 5,
+      "verified_size": 5,
+      "errors": 0
+    },
+    "renders": {
+      "count": 0,
+      "bytes": 0,
+      "verified_md5_source": 0,
+      "verified_md5_r2": 0,
+      "verified_size": 0,
+      "errors": 0
+    }
+  },
+  "failure_details": []
+}

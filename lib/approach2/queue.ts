@@ -10,7 +10,8 @@
  * No service-role key ever lives in the app.
  */
 
-import { supabase } from '../supabase';
+import { supabase, waitForAuthSession } from '../supabase';
+import { uploadBytesToR2 } from './r2Storage';
 import type { CaptureBundle, CaptureSlotId } from './types';
 import { Platform } from 'react-native';
 
@@ -41,7 +42,7 @@ async function readImageBytes(uri: string): Promise<ArrayBuffer> {
   return resp.arrayBuffer();
 }
 
-/** Upload one capture image and return its public URL. */
+/** Upload one capture image to private R2 (primary) with temporary Supabase fallback. */
 export async function uploadCaptureImage(
   subjectId: string,
   slot: string,
@@ -49,6 +50,38 @@ export async function uploadCaptureImage(
 ): Promise<string> {
   const path = storagePath(subjectId, 'captures', slot);
   const bytes = await readImageBytes(localUri);
+
+  // 1. Primary path: presigned PUT to private R2 bucket `ai-wardrobe`
+  //    via JWT-verified `r2-signed-url` Edge Function.
+  const r2Up = await uploadBytesToR2({
+    key: path,
+    bytes,
+    contentType: 'image/jpeg',
+  });
+  if (r2Up.ok) {
+    return r2Up.canonicalUri;
+  }
+
+  // If the signed-in user's local subjectId isn't registered in approach2_subjects
+  // yet (e.g. very first capture before DB upsert), retry under their own auth_<uid>
+  // scope so the upload still lands privately in R2.
+  if (r2Up.status === 'forbidden') {
+    const session = await waitForAuthSession();
+    const uid = session?.user?.id;
+    if (uid) {
+      const authPath = storagePath(`auth_${uid}`, 'captures', slot);
+      const r2AuthUp = await uploadBytesToR2({
+        key: authPath,
+        bytes,
+        contentType: 'image/jpeg',
+      });
+      if (r2AuthUp.ok) {
+        return r2AuthUp.canonicalUri;
+      }
+    }
+  }
+
+  // 2. Temporary transition fallback: Supabase Storage upload
   const { error } = await supabase.storage
     .from(BUCKET)
     .upload(path, bytes, { contentType: 'image/jpeg', upsert: false });

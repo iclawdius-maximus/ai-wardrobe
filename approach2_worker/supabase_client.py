@@ -14,7 +14,8 @@ from urllib.parse import quote
 
 import requests
 
-from .config import DEFAULT_STORAGE_BUCKET
+from .config import DEFAULT_R2_BUCKET, DEFAULT_STORAGE_BUCKET
+from .r2_client import R2Client, extract_r2_key, is_r2_managed_key
 
 CONTENT_TYPES = {
     ".png": "image/png",
@@ -56,11 +57,13 @@ class Approach2SupabaseClient:
         service_role_key: str,
         bucket: str = DEFAULT_STORAGE_BUCKET,
         timeout: int = 60,
+        r2_client: Optional[R2Client] = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.api_key = service_role_key
         self.bucket = bucket
         self.timeout = timeout
+        self.r2: R2Client = r2_client if r2_client is not None else R2Client.from_env(timeout=timeout)
         self.session = requests.Session()
         self.session.headers.update(
             {
@@ -223,9 +226,13 @@ class Approach2SupabaseClient:
         resp.raise_for_status()
 
     def upload_file(self, local_path: Path, remote_path: str) -> str:
+        clean_key = remote_path.lstrip("/")
+        if self.r2.is_configured and is_r2_managed_key(clean_key):
+            return self.r2.put_file(local_path, clean_key)
+
         ext = local_path.suffix.lower()
         content_type = CONTENT_TYPES.get(ext, "application/octet-stream")
-        encoded = quote(remote_path.lstrip("/"), safe="/")
+        encoded = quote(clean_key, safe="/")
         upload_url = f"{self.url}/storage/v1/object/{self.bucket}/{encoded}"
         with local_path.open("rb") as fh:
             resp = self.session.post(
@@ -241,14 +248,19 @@ class Approach2SupabaseClient:
         return f"{self.url}/storage/v1/object/public/{self.bucket}/{encoded}"
 
     def delete_object_from_public_url(self, public_url: str) -> Optional[str]:
-        """Delete a storage object given its public URL (v101, J directive 2026-12-23).
+        """Delete a storage object given its R2 canonical URI or legacy public URL (v101).
 
-        Returns the deleted bucket path, or None when the URL is not a public
-        object URL of this bucket (e.g. external URI — nothing deleted).
+        Returns the deleted object key, or None when the URL is not a managed
+        object URI of this bucket (e.g. external URI — nothing deleted).
         Best-effort contract: a missing object (404) counts as deleted.
         """
         if not isinstance(public_url, str):
             return None
+        if self.r2.is_configured:
+            r2_key = extract_r2_key(public_url, include_legacy_supabase=False)
+            if r2_key:
+                self.r2.delete_object(r2_key)
+                return r2_key
         marker = f"/storage/v1/object/public/{self.bucket}/"
         idx = public_url.find(marker)
         if idx < 0:
@@ -256,6 +268,8 @@ class Approach2SupabaseClient:
         tail = public_url[idx + len(marker):].split("?")[0]
         if not tail:
             return None
+        if self.r2.is_configured and is_r2_managed_key(tail):
+            self.r2.delete_object(tail)
         path = quote(tail, safe="/")
         resp = self.session.delete(
             f"{self.url}/storage/v1/object/{self.bucket}/{path}",
@@ -293,7 +307,30 @@ class Approach2SupabaseClient:
         resp.raise_for_status()
 
     def download_bytes(self, url: str) -> bytes:
-        resp = self.session.get(url, timeout=self.timeout)
+        # 1. R2 canonical URI or R2 HTTPS URL -> always fetch directly via SigV4
+        direct_r2_key = extract_r2_key(url, include_legacy_supabase=False)
+        if direct_r2_key is not None:
+            if not self.r2.is_configured:
+                raise RuntimeError(f"Cannot fetch R2 URI {url!r}: R2 credentials not configured")
+            return self.r2.get_bytes(direct_r2_key)
+
+        # 2. Migrated legacy Supabase artifact URL -> prefer R2 first, fallback to Supabase
+        if self.r2.is_configured:
+            migrated_key = extract_r2_key(url, include_legacy_supabase=True)
+            if migrated_key is not None:
+                try:
+                    return self.r2.get_bytes(migrated_key)
+                except requests.HTTPError as exc:
+                    if exc.response is None or exc.response.status_code != 404:
+                        raise
+                    # Not in R2 yet -> fall back to authenticated Supabase fetch below
+
+        # 3. Direct HTTP fetch (authenticated Supabase / external URLs / presigned URLs)
+        #    Note: for non-Supabase presigned URLs, avoid leaking Supabase auth headers.
+        if self.url and url.startswith(self.url):
+            resp = self.session.get(url, timeout=self.timeout)
+        else:
+            resp = requests.get(url, timeout=self.timeout)
         resp.raise_for_status()
         return resp.content
 

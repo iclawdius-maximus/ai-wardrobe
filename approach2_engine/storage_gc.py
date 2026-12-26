@@ -40,12 +40,19 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
+from approach2_worker.r2_client import DEFAULT_R2_BUCKET, R2Client, extract_r2_key
+
 STORAGE_URL_RE = re.compile(
-    r"storage/v1/object/public/([a-z0-9-]+)/([^\s\"'\)\}]+)"
+    r"storage/v1/object/(?:public|sign|authenticated)/([a-z0-9-]+)/([^\s\"'\)\}]+)"
+)
+R2_URI_RE = re.compile(
+    r"(?:r2://|https://[a-z0-9-]+\.r2\.cloudflarestorage\.com/)([a-z0-9-]+)/([^\s\"'\)\}?]+)",
+    re.IGNORECASE,
 )
 
 # Never swept by the generic orphan rule (rule 4).
-PROTECTED_PREFIXES = ("worker/",)
+# `hair_plates/` and `plates/` are path-probed by uid and may not have DB marker rows.
+PROTECTED_PREFIXES = ("worker/", "hair_plates/", "plates/")
 
 # KNOWN_BUGS evidence window: the newest N pod logs are always kept.
 POD_LOG_KEEP_NEWEST = 24
@@ -100,21 +107,25 @@ class StorageGC:
         service_role_key: str,
         *,
         pod_log_retention_days: int = 7,
+        terminal_job_retention_days: int = 14,
         terminal_job_retention_sec: int = 1800,
         orphan_grace_sec: int = 48 * 3600,
         render_cache_ttl_days: int = 30,
         max_deletes_per_sweep: int = 2000,
         dry_run: bool = False,
+        r2_client: Optional[R2Client] = None,
     ) -> None:
         self.base = supabase_url.rstrip("/")
         self.key = service_role_key
         self.pod_log_retention_days = pod_log_retention_days
+        self.terminal_job_retention_days = terminal_job_retention_days
         self.terminal_job_retention_sec = terminal_job_retention_sec
         self.orphan_grace_sec = orphan_grace_sec
         self.render_cache_ttl_days = render_cache_ttl_days
         self.max_deletes_per_sweep = max_deletes_per_sweep
         self.dry_run = dry_run
         self._auth = {"apikey": self.key, "Authorization": f"Bearer {self.key}"}
+        self.r2: R2Client = r2_client if r2_client is not None else R2Client.from_env()
 
     # ---------------- low-level helpers ----------------
 
@@ -163,8 +174,31 @@ class StorageGC:
         _walk(prefix)
         return out
 
+    def _list_r2(self, prefix: str = "", dirs: bool = False) -> List[Dict[str, Any]]:
+        """List objects (or top-level subdirs under `prefix`) in private R2 bucket."""
+        if not self.r2.is_configured:
+            return []
+        objs = self.r2.list_objects(prefix=prefix)
+        if not dirs:
+            return objs
+        seen: Dict[str, Dict[str, Any]] = {}
+        clean_prefix = prefix.lstrip("/")
+        for o in objs:
+            tail = o["path"][len(clean_prefix):] if o["path"].startswith(clean_prefix) else o["path"]
+            if "/" in tail:
+                top = clean_prefix + tail.split("/", 1)[0] + "/"
+                if top not in seen:
+                    seen[top] = {"path": top, "size": 0, "updated": o.get("updated", "")}
+        return list(seen.values())
+
     def _delete_object(self, bucket: str, path: str) -> Optional[str]:
-        """Single-object DELETE. None on success (incl. already-gone), error text otherwise."""
+        """Single-object DELETE (routes R2 bucket to R2 S3 API, Supabase buckets to Storage API)."""
+        if self.r2.is_configured and bucket == self.r2.bucket:
+            try:
+                self.r2.delete_object(path)
+                return None
+            except Exception as e:  # noqa: BLE001
+                return f"R2 EXC: {e}"
         url = f"{self.base}/storage/v1/object/{bucket}/{quote(path)}"
         r = urllib.request.Request(url, headers=self._auth, method="DELETE")
         try:
@@ -179,6 +213,31 @@ class StorageGC:
         except Exception as e:  # noqa: BLE001
             return f"EXC: {e}"
 
+    def _uri_dead(self, uri: str) -> bool:
+        """Check whether an R2 or HTTP render URI is definitively missing (404)."""
+        if not uri:
+            return False
+        r2_key = extract_r2_key(uri, include_legacy_supabase=False)
+        if r2_key is not None:
+            if not self.r2.is_configured:
+                return False  # never delete when we cannot verify
+            try:
+                return self.r2.head_object(r2_key) is None
+            except Exception:
+                return False
+        if uri.startswith("http"):
+            # If this is a migrated Supabase artifact URL and R2 holds it, it is alive
+            if self.r2.is_configured:
+                migrated_key = extract_r2_key(uri, include_legacy_supabase=True)
+                if migrated_key is not None:
+                    try:
+                        if self.r2.head_object(migrated_key) is not None:
+                            return False
+                    except Exception:
+                        return False
+            return _public_url_dead(uri)
+        return False
+
     # ---------------- reference harvesting ----------------
 
     def _harvest_db_refs(self) -> Set[Tuple[str, str]]:
@@ -188,7 +247,14 @@ class StorageGC:
         def harvest(obj: Any) -> None:
             if isinstance(obj, str):
                 for m in STORAGE_URL_RE.finditer(obj):
-                    refs.add((m.group(1), m.group(2).split("?")[0]))
+                    key = m.group(2).split("?")[0]
+                    refs.add((m.group(1), key))
+                    if m.group(1) == "approach2-artifacts":
+                        refs.add((self.r2.bucket or DEFAULT_R2_BUCKET, key))
+                for m in R2_URI_RE.finditer(obj):
+                    key = m.group(2).split("?")[0]
+                    refs.add((m.group(1), key))
+                    refs.add(("approach2-artifacts", key))
             elif isinstance(obj, dict):
                 for v in obj.values():
                     harvest(v)
@@ -368,7 +434,7 @@ class StorageGC:
             updated = _parse_ts(str(r.get("updated_at") or ""))
             if updated is not None and now - updated > ttl:
                 drop.append((str(r["cache_key"]), str(r["engine"])))
-            elif uri.startswith("http") and _public_url_dead(uri):
+            elif self._uri_dead(uri):
                 drop.append((str(r["cache_key"]), str(r["engine"])))
         deleted = 0
         for cache_key, engine in drop:
@@ -393,8 +459,12 @@ class StorageGC:
         now_ts = time.time()
         targets: List[Tuple[str, str]] = []
         kept = 0
-        for bucket in ("approach2-artifacts", "garments", "body-scans", "spike-artifacts"):
-            for o in self._list_bucket(bucket):
+        buckets_to_scan = ["approach2-artifacts", "garments", "body-scans", "spike-artifacts"]
+        if self.r2.is_configured and self.r2.bucket not in buckets_to_scan:
+            buckets_to_scan.append(self.r2.bucket)
+        for bucket in buckets_to_scan:
+            objs = self._list_r2() if (self.r2.is_configured and bucket == self.r2.bucket) else self._list_bucket(bucket)
+            for o in objs:
                 if (bucket, o["path"]) in refs:
                     kept += 1
                     continue

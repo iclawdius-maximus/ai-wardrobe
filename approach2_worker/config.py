@@ -16,6 +16,7 @@ DEFAULT_DRIVE_CACHE_DIR = "/content/drive/MyDrive/ai-wardrobe-a2-cache"
 
 WORKER_BUNDLE_VERSION = "v106"
 DEFAULT_STORAGE_BUCKET = "approach2-artifacts"
+DEFAULT_R2_BUCKET = "ai-wardrobe"
 DEFAULT_ENGINE_URL = "https://ai-wardrobe-approach2-engine.fly.dev"
 FLATLAY_SKIP_NORMALIZE_CONFIDENCE: float = 0.90
 
@@ -99,6 +100,10 @@ class WorkerConfig:
     peak_vram_limit_gb: float = PEAK_VRAM_LIMIT_GB
     synthetic_mode: bool = False
     vlm_provider: str = "local_qwen25vl"
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket: str = DEFAULT_R2_BUCKET
 
 
 def is_colab() -> bool:
@@ -175,6 +180,10 @@ def load_worker_config(
         or DEFAULT_ENGINE_URL
     )
     vlm_provider = os.environ.get("VLM_PROVIDER", "local_qwen25vl").strip()
+    r2_account_id = os.environ.get("R2_ACCOUNT_ID", "").strip().strip('"').strip("'")
+    r2_access_key_id = os.environ.get("R2_ACCESS_KEY_ID", "").strip().strip('"').strip("'")
+    r2_secret_access_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip().strip('"').strip("'")
+    r2_bucket = (os.environ.get("R2_BUCKET", DEFAULT_R2_BUCKET).strip().strip('"').strip("'") or DEFAULT_R2_BUCKET)
     return WorkerConfig(
         cache_dir=resolved_cache,
         supabase_url=supabase_url,
@@ -186,4 +195,8 @@ def load_worker_config(
         post_job_exit_sec=post_job_exit_sec,
         synthetic_mode=synthetic_mode,
         vlm_provider=vlm_provider,
+        r2_account_id=r2_account_id,
+        r2_access_key_id=r2_access_key_id,
+        r2_secret_access_key=r2_secret_access_key,
+        r2_bucket=r2_bucket,
     )

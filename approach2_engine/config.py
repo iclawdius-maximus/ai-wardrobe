@@ -18,6 +18,7 @@ DEFAULT_WORKER_BUNDLE_URL: str = (
 # re-download penalty. Volume lives in EU-RO-1 (where 4090s have been spawning).
 DEFAULT_NETWORK_VOLUME_ID: str = "z1h1yodfa4"
 DEFAULT_ENGINE_PUBLIC_URL: str = "https://ai-wardrobe-approach2-engine.fly.dev"
+DEFAULT_R2_BUCKET: str = "ai-wardrobe"
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,11 @@ class EngineConfig:
     gc_orphan_grace_sec: int = 48 * 3600
     gc_render_cache_ttl_days: int = 30
     gc_max_deletes_per_sweep: int = 2000
+    # Cloudflare R2 object storage (private bucket `ai-wardrobe`; DB stays on Supabase).
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket: str = DEFAULT_R2_BUCKET
 
 
 def load_engine_config() -> EngineConfig:
@@ -103,4 +109,8 @@ def load_engine_config() -> EngineConfig:
         gc_orphan_grace_sec=max(3600, int(os.environ.get("APPROACH2_GC_ORPHAN_GRACE_SEC", str(48 * 3600)))),
         gc_render_cache_ttl_days=max(1, int(os.environ.get("APPROACH2_GC_RENDER_CACHE_TTL_DAYS", "30"))),
         gc_max_deletes_per_sweep=max(100, int(os.environ.get("APPROACH2_GC_MAX_DELETES", "2000"))),
+        r2_account_id=os.environ.get("R2_ACCOUNT_ID", "").strip().strip('"').strip("'"),
+        r2_access_key_id=os.environ.get("R2_ACCESS_KEY_ID", "").strip().strip('"').strip("'"),
+        r2_secret_access_key=os.environ.get("R2_SECRET_ACCESS_KEY", "").strip().strip('"').strip("'"),
+        r2_bucket=(os.environ.get("R2_BUCKET", DEFAULT_R2_BUCKET).strip().strip('"').strip("'") or DEFAULT_R2_BUCKET),
     )

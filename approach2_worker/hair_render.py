@@ -175,7 +175,7 @@ def _load_image_rgb(
             return im
 
     try:
-        if str(uri).startswith(("http://", "https://")) and supa is not None:
+        if str(uri).startswith(("http://", "https://", "r2://")) and supa is not None:
             raw = supa.download_bytes(uri)
             img = _exif_fix(Image.open(io.BytesIO(raw)))
             if img.mode == "RGBA":

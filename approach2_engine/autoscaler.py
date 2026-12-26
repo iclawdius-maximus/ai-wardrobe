@@ -298,6 +298,19 @@ def _spawn_runpod_worker(
             if getattr(cfg, "engine_public_url", "")
             else []
         ),
+        # Private Cloudflare R2 object-storage credentials for worker reads/writes
+        *(
+            [
+                {"key": "R2_ACCOUNT_ID", "value": cfg.r2_account_id},
+                {"key": "R2_ACCESS_KEY_ID", "value": cfg.r2_access_key_id},
+                {"key": "R2_SECRET_ACCESS_KEY", "value": cfg.r2_secret_access_key},
+                {"key": "R2_BUCKET", "value": getattr(cfg, "r2_bucket", "ai-wardrobe") or "ai-wardrobe"},
+            ]
+            if getattr(cfg, "r2_account_id", "")
+            and getattr(cfg, "r2_access_key_id", "")
+            and getattr(cfg, "r2_secret_access_key", "")
+            else []
+        ),
     ]
     gpu_label = gpu_label_for_type(gpu_id)
     stack_env = dict(WORKER_STACK_ENV)

@@ -115,6 +115,10 @@ def create_pod(
             {"key": "APPROACH2_PEAK_VRAM_GB", "value": os.environ.get("APPROACH2_PEAK_VRAM_GB", "21.5")},
             {"key": "APPROACH2_TOTAL_VRAM_GB", "value": os.environ.get("APPROACH2_TOTAL_VRAM_GB", "24.0")},
             {"key": "APPROACH2_QWEN_PRECISION", "value": os.environ.get("APPROACH2_QWEN_PRECISION", "nf4")},
+            {"key": "R2_ACCOUNT_ID", "value": os.environ.get("R2_ACCOUNT_ID", "").strip().strip('"').strip("'")},
+            {"key": "R2_ACCESS_KEY_ID", "value": os.environ.get("R2_ACCESS_KEY_ID", "").strip().strip('"').strip("'")},
+            {"key": "R2_SECRET_ACCESS_KEY", "value": os.environ.get("R2_SECRET_ACCESS_KEY", "").strip().strip('"').strip("'")},
+            {"key": "R2_BUCKET", "value": os.environ.get("R2_BUCKET", "ai-wardrobe").strip().strip('"').strip("'") or "ai-wardrobe"},
             {"key": "BOOTSTRAP_B64", "value": bootstrap_b64},
         ],
     }

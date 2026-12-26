@@ -22,6 +22,7 @@ export TMPDIR="/tmp"
 mkdir -p /tmp
 export USE_HUB_KERNELS=0
 export APPROACH2_QWEN_CFG="${APPROACH2_QWEN_CFG:-1.0}"
+export R2_BUCKET="${R2_BUCKET:-ai-wardrobe}"
 
 upload_log_once() {
   if [ -n "${SUPABASE_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ] && [ -n "${RUNPOD_RUN_ID:-}" ]; then

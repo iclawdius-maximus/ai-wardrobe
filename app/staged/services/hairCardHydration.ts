@@ -33,6 +33,8 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../../../lib/supabase';
+import { requestR2SignedUrl, R2_DEFAULT_TTL_SECONDS } from '../../../lib/approach2/r2Storage';
+import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
 import { HEAD_RENDER_JOB_TYPE, enqueueHeadRenderJob } from './hairJobs';
 import { isAuthenticatedHairRef } from './hairPreferences';
 import { uploadUserHeadshot, type UserHeadshot } from './hairHeadshot';
@@ -157,10 +159,12 @@ export async function getHairCardRender(
         .maybeSingle();
       const data = res.data as { head_plate_uri?: string | null } | null;
       if (!res.error && data?.head_plate_uri) {
+        const resolvedUri = await resolveApproach2StorageUri(data.head_plate_uri);
         const done: HairCardRender = {
           status: 'completed',
-          imageUri: data.head_plate_uri,
+          imageUri: resolvedUri,
           error: null,
+          expiresAt: Date.now() + (R2_DEFAULT_TTL_SECONDS - 60) * 1000,
         };
         cardCache.set(key, done);
         void persistDiskCache();
@@ -187,9 +191,33 @@ export async function getHairCardRender(
       }
     }
     const cleanRef = userRef.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const artifactPath = `hair_plates/${cleanRef}/${styleId}@${color}.png`;
+
+    // 1. Primary path: R2 presigned GET via JWT-verified `r2-signed-url` Edge Function
+    //    (with server-side HEAD existence check — no RN HEAD fetch).
+    const r2Res = await requestR2SignedUrl({
+      key: artifactPath,
+      method: 'GET',
+      expiresIn: R2_DEFAULT_TTL_SECONDS,
+      checkExists: true,
+    });
+    if (r2Res.status === 'ok') {
+      console.log('[hairCardHydration] R2 presign hit:', artifactPath);
+      const done: HairCardRender = {
+        status: 'completed',
+        imageUri: r2Res.url,
+        error: null,
+        expiresAt: Math.max(Date.now() + 30_000, r2Res.expiresAt - 60_000),
+      };
+      cardCache.set(key, done);
+      void persistDiskCache();
+      return done;
+    }
+
+    // 2. Temporary Supabase Storage fallback (probe R2 first, Supabase second
+    //    during transition until owner approves source cut-over).
     const storageFrom = supabase.storage?.from?.('approach2-artifacts');
     if (storageFrom?.createSignedUrl) {
-      const artifactPath = `hair_plates/${cleanRef}/${styleId}@${color}.png`;
       try {
         // NOTE: createSignedUrl VALIDATES key existence (errors
         // 'Object not found' for missing keys — verified). Do NOT add a

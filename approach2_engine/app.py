@@ -127,6 +127,10 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
     store = repo or Approach2Repository(
         supabase_url=cfg.supabase_url,
         service_role_key=cfg.supabase_service_key,
+        r2_account_id=cfg.r2_account_id,
+        r2_access_key_id=cfg.r2_access_key_id,
+        r2_secret_access_key=cfg.r2_secret_access_key,
+        r2_bucket=cfg.r2_bucket,
     )
 
     autoscaler = RunPodAutoscaler(cfg=cfg, store=store)
@@ -136,10 +140,12 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         cfg.supabase_url,
         cfg.supabase_service_key,
         pod_log_retention_days=cfg.gc_pod_log_retention_days,
+        terminal_job_retention_days=cfg.gc_terminal_job_retention_days,
         terminal_job_retention_sec=cfg.gc_terminal_job_retention_sec,
         orphan_grace_sec=cfg.gc_orphan_grace_sec,
         render_cache_ttl_days=cfg.gc_render_cache_ttl_days,
         max_deletes_per_sweep=cfg.gc_max_deletes_per_sweep,
+        r2_client=store.r2,
     )
     gc_task: Optional[asyncio.Task] = None
 
@@ -207,6 +213,8 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             "ok": True,
             "engine_version": cfg.engine_version,
             "supabase_connected": store.use_supabase,
+            "r2_connected": store.r2_connected,
+            "r2_bucket": cfg.r2_bucket,
             "gc_enabled": cfg.gc_enabled,
             "gc_interval_sec": cfg.gc_interval_sec,
             "vlm_provider": cfg.vlm_provider,

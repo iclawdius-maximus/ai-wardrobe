@@ -28,6 +28,7 @@ from approach2_worker.poses import (
     is_neutral_pose,
     normalize_pose_id,
 )
+from approach2_worker.r2_client import DEFAULT_R2_BUCKET, R2Client, extract_r2_key
 
 from .cache_key import (
     compute_avatar_hash,
@@ -75,13 +76,38 @@ def _extract_avatar_job_uri(job: Dict[str, Any]) -> Optional[str]:
 
 
 class Approach2Repository:
-    """Supabase PostgREST persistence with transparent in-memory fallback."""
+    """Supabase PostgREST persistence with transparent in-memory fallback,
+    paired with Cloudflare R2 object storage (`ai-wardrobe` private bucket)."""
 
-    def __init__(self, supabase_url: str = "", service_role_key: str = "", timeout: int = 30) -> None:
+    def __init__(
+        self,
+        supabase_url: str = "",
+        service_role_key: str = "",
+        timeout: int = 30,
+        *,
+        r2_account_id: str = "",
+        r2_access_key_id: str = "",
+        r2_secret_access_key: str = "",
+        r2_bucket: str = DEFAULT_R2_BUCKET,
+        r2_client: Optional[R2Client] = None,
+    ) -> None:
         self.url = supabase_url.rstrip("/")
         self.api_key = service_role_key
         self.timeout = timeout
         self.use_supabase = bool(self.url and self.api_key)
+
+        if r2_client is not None:
+            self.r2: R2Client = r2_client
+        elif r2_account_id or r2_access_key_id or r2_secret_access_key:
+            self.r2 = R2Client(
+                account_id=r2_account_id,
+                access_key_id=r2_access_key_id,
+                secret_access_key=r2_secret_access_key,
+                bucket=r2_bucket or DEFAULT_R2_BUCKET,
+                timeout=timeout,
+            )
+        else:
+            self.r2 = R2Client.from_env(timeout=timeout)
 
         self.session: Optional[requests.Session] = None
         if self.use_supabase:
@@ -100,6 +126,35 @@ class Approach2Repository:
         self._outfits: Dict[str, Dict[str, Any]] = {}
         self._jobs: Dict[str, Dict[str, Any]] = {}
         self._render_cache: Dict[str, Dict[str, Any]] = {}
+
+    @property
+    def r2_connected(self) -> bool:
+        return bool(self.r2 and self.r2.is_configured)
+
+    def write_object_bytes(
+        self,
+        key: str,
+        data: bytes,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """Write an artifact object directly to the private R2 bucket."""
+        return self.r2.put_bytes(key, data, content_type=content_type)
+
+    def read_object_bytes(self, uri_or_key: str) -> bytes:
+        """Read an artifact object from R2 (accepts `r2://`, R2 HTTPS, legacy Supabase URL, or raw key)."""
+        key = extract_r2_key(uri_or_key) or uri_or_key.lstrip("/")
+        return self.r2.get_bytes(key)
+
+    def head_r2_object(self, uri_or_key: str) -> Optional[Dict[str, Any]]:
+        key = extract_r2_key(uri_or_key) or uri_or_key.lstrip("/")
+        return self.r2.head_object(key)
+
+    def list_r2_objects(self, prefix: str = "") -> List[Dict[str, Any]]:
+        return self.r2.list_objects(prefix=prefix)
+
+    def delete_r2_object(self, uri_or_key: str) -> bool:
+        key = extract_r2_key(uri_or_key) or uri_or_key.lstrip("/")
+        return self.r2.delete_object(key)
 
     def _rest(self, table: str) -> str:
         return f"{self.url}/rest/v1/{table}"

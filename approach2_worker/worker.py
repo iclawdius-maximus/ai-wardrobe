@@ -307,7 +307,7 @@ def _load_image_rgb_strict(
     if not uri or not str(uri).strip():
         return None
     clean_uri = str(uri).strip()
-    if clean_uri.startswith(("http://", "https://")):
+    if clean_uri.startswith(("http://", "https://", "r2://")):
         if supa is None:
             return None
         raw = supa.download_bytes(clean_uri)
@@ -416,7 +416,7 @@ def _load_image_rgb(
         except Exception:
             return im
 
-    if uri.startswith(("http://", "https://")) and supa is not None:
+    if uri.startswith(("http://", "https://", "r2://")) and supa is not None:
         raw = supa.download_bytes(uri)
         img = _exif_fix(Image.open(io.BytesIO(raw)))
         # PRESERVE RGBA: garment cutouts carry alpha that _flatten_rgba_on_white

@@ -19,6 +19,8 @@ import {
   uploadCaptureImage,
   type QueuedJob,
 } from '../../../lib/approach2/queue';
+import { isCanonicalR2Uri } from '../../../lib/approach2/r2Storage';
+import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
 import {
   NEUTRAL_POSE_ID,
   SLOT_DISPLAY_LABEL,
@@ -746,17 +748,23 @@ export async function runAvatarBuildStage(
     }
 
     const resObj = (done.result || {}) as Record<string, unknown>;
-    const avatarUri =
+    const rawAvatarUri =
       (typeof done.render_uri === 'string' && done.render_uri) ||
       (typeof resObj.preview_uri === 'string' && resObj.preview_uri) ||
       frontImageUrl;
+    const avatarUri = isCanonicalR2Uri(rawAvatarUri)
+      ? await resolveApproach2StorageUri(rawAvatarUri)
+      : rawAvatarUri;
+    const displayFrontImageUrl = isCanonicalR2Uri(frontImageUrl)
+      ? await resolveApproach2StorageUri(frontImageUrl)
+      : frontImageUrl;
     const bodyHeightPx =
       typeof resObj.body_height_px === 'number' ? resObj.body_height_px : undefined;
 
     return {
       avatarId,
       subjectId,
-      frontImageUrl,
+      frontImageUrl: displayFrontImageUrl,
       localFrontUri,
       avatarUri,
       pxPerCm,
@@ -914,18 +922,24 @@ export async function runGarmentDigitizeStage(
     }
 
     const resObj = (done.result || {}) as Record<string, unknown>;
-    const cutoutUri =
+    const rawCutoutUri =
       (typeof done.render_uri === 'string' && done.render_uri) ||
       (typeof done.cutout_uri === 'string' && done.cutout_uri) ||
       (typeof resObj.cutout_uri === 'string' && resObj.cutout_uri) ||
       garmentImageUri;
+    const cutoutUri = isCanonicalR2Uri(rawCutoutUri)
+      ? await resolveApproach2StorageUri(rawCutoutUri)
+      : rawCutoutUri;
     const garmentPhotoType = sanitizeGarmentPhotoSource(
       resObj.garment_photo_type,
       garmentPhotoTypeInput,
     );
-    const originalImageUri =
+    const rawOriginalImageUri =
       (typeof resObj.original_image_uri === 'string' && resObj.original_image_uri.trim()) ||
       garmentImageUri;
+    const originalImageUri = isCanonicalR2Uri(rawOriginalImageUri)
+      ? await resolveApproach2StorageUri(rawOriginalImageUri)
+      : rawOriginalImageUri;
     const finalCategory =
       (typeof resObj.category === 'string' && resObj.category.trim().toLowerCase()) ||
       resolvedCategory;

@@ -1,43 +1,55 @@
 /**
- * Approach2 storage URL resolver.
+ * Approach2 storage URL resolver — R2 primary with temporary Supabase fallback.
  *
- * Since privacy lockdown (migration 20261226143000_privacy_scoping.sql), the
- * `approach2-artifacts` bucket is non-public (`public = false`) so anon
- * clients cannot bypass storage.objects RLS via `/object/public/`.
+ * User image objects live in the private Cloudflare R2 bucket `ai-wardrobe`
+ * (mirroring the `approach2-artifacts` path layout). This helper extracts the
+ * bucket-relative key from canonical `r2://ai-wardrobe/...` URIs, presigned R2
+ * URLs, or legacy Supabase `/object/(public|sign|authenticated)/approach2-artifacts/`
+ * URLs and mints a fresh short-TTL R2 presigned GET via the JWT-verified
+ * `r2-signed-url` Edge Function.
  *
- * Pipeline paths (`captures/`, `jobs/`, `renders/`, `worker/`, `runpod-logs/`)
- * still have a public SELECT RLS policy, and user likeness plates
- * (`hair_plates/auth_<uid>/`, `plates/auth_<uid>/`) have an authenticated
- * own-uid SELECT RLS policy — BOTH work via `createSignedUrl(...)`, whereas
- * `/storage/v1/object/public/approach2-artifacts/...` returns HTTP 400.
- *
- * This helper transparently upgrades legacy `/object/public/approach2-artifacts/`
- * URLs into fresh signed URLs using the single shared Supabase client (carrying
- * the active user's JWT when signed in).
+ * Temporary transition fallback: if R2 presigning is unavailable or returns a
+ * miss during cut-over, falls back to Supabase `createSignedUrl(...)`.
  */
 import { supabase } from '../supabase';
+import {
+  extractR2OrArtifactKey,
+  requestR2SignedUrl,
+  R2_DEFAULT_TTL_SECONDS,
+} from './r2Storage';
 
 const BUCKET = 'approach2-artifacts';
-const STORAGE_PREFIX_RE =
-  /\/storage\/v1\/object\/(?:public|sign|authenticated)\/approach2-artifacts\/(.+?)(?:\?.*)?$/;
 
 export function extractApproach2ArtifactPath(uri: string): string | null {
-  if (!uri || typeof uri !== 'string') return null;
-  const m = uri.match(STORAGE_PREFIX_RE);
-  if (!m?.[1]) return null;
-  try {
-    return decodeURIComponent(m[1]);
-  } catch {
-    return m[1];
-  }
+  return extractR2OrArtifactKey(uri);
 }
 
 export async function resolveApproach2StorageUri(
   uri: string,
-  expiresInSeconds = 60 * 60 * 24,
+  expiresInSeconds = R2_DEFAULT_TTL_SECONDS,
 ): Promise<string> {
   const objectPath = extractApproach2ArtifactPath(uri);
   if (!objectPath) return uri;
+
+  // 1. Primary path: R2 presigned GET via JWT-verified Edge Function
+  try {
+    const r2 = await requestR2SignedUrl({
+      key: objectPath,
+      method: 'GET',
+      expiresIn: Math.min(3600, Math.max(60, expiresInSeconds)),
+    });
+    if (r2.status === 'ok') {
+      return r2.url;
+    }
+  } catch (err) {
+    console.warn(
+      '[storageUrls] R2 presign threw for',
+      objectPath,
+      String((err as Error)?.message ?? err),
+    );
+  }
+
+  // 2. Temporary Supabase fallback (retained until owner approves source cut-over)
   try {
     const storageFrom = supabase.storage?.from?.(BUCKET);
     if (!storageFrom?.createSignedUrl) return uri;

@@ -32,6 +32,7 @@ import {
   manipulateAsync,
 } from 'expo-image-manipulator';
 import { supabase } from '../../../lib/supabase';
+import { uploadBytesToR2 } from '../../../lib/approach2/r2Storage';
 import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
 import { isAuthenticatedHairRef } from './hairPreferences';
 import { Platform } from 'react-native';
@@ -251,6 +252,19 @@ export async function uploadUserHeadshot(
     const path = `captures/${clean}/hair_headshot_${headshot.avatarId}.jpg`;
     const resp = await fetch(headshot.localUri);
     const bytes = await resp.arrayBuffer();
+
+    // 1. Primary path: presigned PUT to private R2 bucket `ai-wardrobe`
+    const r2Up = await uploadBytesToR2({
+      key: path,
+      bytes,
+      contentType: 'image/jpeg',
+    });
+    if (r2Up.ok) {
+      await mergeRemoteHeadshotUri(headshotAvatarRef(headshot), r2Up.canonicalUri);
+      return r2Up.canonicalUri;
+    }
+
+    // 2. Temporary transition fallback: Supabase Storage upload
     const { error } = await supabase.storage
       .from('approach2-artifacts')
       .upload(path, bytes, { contentType: 'image/jpeg', upsert: true });
