@@ -29,9 +29,19 @@ export interface HairPreferencesRecord {
 
 const EMPTY: HairPreferencesRecord = { hairstyleId: '', hairColor: '', favorites: [] };
 
-/** Resolve the user scope id: staged-flow subjectId when known, else a
- * stable bootstrapped anonymous id (created on first hair use). */
+/** Resolve the user scope id: SIGNED-IN ACCOUNT FIRST (auth bridge —
+ * stable across devices/reinstalls), then the staged-flow subjectId, else
+ * a stable bootstrapped anonymous id (created on first hair use). The
+ * supabase session is persisted by authContext, so this resolves to the
+ * same auth ref on every launch while logged in. */
 export async function resolveHairUserId(subjectId?: string | null): Promise<string> {
+  try {
+    const { data } = await supabase.auth.getUser();
+    const uid = data?.user?.id?.trim();
+    if (uid) return `auth_${uid}`;
+  } catch {
+    // not signed in / offline — fall through to legacy scoping
+  }
   const trimmed = subjectId?.trim();
   if (trimmed) return trimmed;
   try {
