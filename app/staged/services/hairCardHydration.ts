@@ -159,8 +159,12 @@ export async function getHairCardRender(
     // scripts/enqueue_hair_catalog_batch.mjs) — keyed by AVATAR id, not
     // the per-device user_ref. Probing it reconciles the batch renders
     // with this device's deck (seam-validated in-batch).
+    // Probe order: CATALOG ANCHOR first for the canonical avatar's
+    // batch-rendered plates (all 48 combos seam-validated), per-user path
+    // as the secondary. Both point to the SAME base avatar for the
+    // account owner; anchor-first guarantees batch coverage on any device.
     const cleanRef = userRef.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-    const candidateRefs = [cleanRef, CATALOG_ANCHOR_REF].filter(
+    const candidateRefs = [CATALOG_ANCHOR_REF, cleanRef].filter(
       (v, i, a) => a.indexOf(v) === i,
     );
     for (const ref of candidateRefs) {
