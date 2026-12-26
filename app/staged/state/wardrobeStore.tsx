@@ -23,6 +23,11 @@ import {
   readLocalOnboardingMirror,
   type StyleOnboardingRecord,
 } from '../services/styleOnboarding';
+import {
+  EMPTY_BODY_MEASUREMENTS,
+  loadBodyMeasurements,
+  type BodyMeasurementsRecord,
+} from '../services/bodyMeasurements';
 import { traceEvent } from '../../../lib/approach2/trace';
 
 const STORAGE_KEY = '@ai_wardrobe_staged_v1';
@@ -68,6 +73,7 @@ export interface WardrobeContextValue {
     | 'garment_queue'
     | 'style_preferences'
     | 'hairstyles'
+    | 'body_measurements'
     | 'account';
   /** Current stage index (0..4) while in the onboarding slider. */
   stageIndex: OnboardingStageIndex;
@@ -106,6 +112,10 @@ export interface WardrobeContextValue {
   onboardingStyleRecord: StyleOnboardingRecord;
   /** Write-through when the modal finishes/skips (mirrors the user record). */
   setOnboardingStyleRecord: (record: StyleOnboardingRecord) => void;
+  /** Body Measurements v1 — persisted user measurements (optional for test mocks). */
+  bodyMeasurements?: BodyMeasurementsRecord;
+  /** Write-through when BodyMeasurementsScreen saves. */
+  setBodyMeasurements?: (record: BodyMeasurementsRecord) => void;
   /** Raw view setter (used for the Settings -> Style Preferences hop). */
   setPostGradView: (view: WardrobeContextValue['postGradView']) => void;
 }
@@ -121,7 +131,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
   const [savedOutfits, setSavedOutfits] = useState<SavedOutfit[]>([]);
   const [graduated, setGraduated] = useState(false);
   const [postGradView, setPostGradView] = useState<
-    'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body' | 'settings' | 'garment_queue' | 'style_preferences' | 'hairstyles' | 'account'
+    'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body' | 'settings' | 'garment_queue' | 'style_preferences' | 'hairstyles' | 'body_measurements' | 'account'
   >('closet');
 
   /** Device-scoped selected style ids (Style Prefs v1; source of truth is
@@ -135,6 +145,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
    * store's own hydration; modal writes go through setOnboardingStyleRecord. */
   const [onboardingStyleRecord, setOnboardingStyleRecordState] =
     useState<StyleOnboardingRecord>(readLocalOnboardingMirrorSync);
+  const [bodyMeasurements, setBodyMeasurementsState] =
+    useState<BodyMeasurementsRecord>(EMPTY_BODY_MEASUREMENTS);
 
   const [stageIndex, setStageIndexState] = useState<OnboardingStageIndex>(0);
   const [bodyDraft, setBodyDraft] = useState<BodyCaptureDraft | null>(null);
@@ -443,6 +455,28 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     setOnboardingStyleRecordState(record);
   }, []);
 
+  // Body Measurements v1: hydrate persisted measurements post-hydration
+  // (server-first via user_body_measurements, AsyncStorage mirror fallback).
+  useEffect(() => {
+    if (!hydrated) return;
+    let mounted = true;
+    (async () => {
+      try {
+        const record = await loadBodyMeasurements(subjectId);
+        if (mounted) setBodyMeasurementsState(record);
+      } catch {
+        // keep default empty state on failure
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [hydrated, subjectId]);
+
+  const setBodyMeasurements = useCallback((record: BodyMeasurementsRecord) => {
+    setBodyMeasurementsState(record);
+  }, []);
+
   const value = useMemo<WardrobeContextValue>(
     () => ({
       hydrated,
@@ -482,6 +516,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       stylePrefs,
       onboardingStyleRecord,
       setOnboardingStyleRecord,
+      bodyMeasurements,
+      setBodyMeasurements,
       setPostGradView,
     }),
     [
@@ -520,6 +556,8 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       stylePrefs,
       onboardingStyleRecord,
       setOnboardingStyleRecord,
+      bodyMeasurements,
+      setBodyMeasurements,
     ],
   );
 

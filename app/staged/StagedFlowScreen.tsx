@@ -19,10 +19,15 @@ import { GarmentSnapStage } from './screens/GarmentSnapStage';
 import { RevealStage } from './screens/RevealStage';
 import { StylePreferencesScreen } from './screens/StylePreferencesScreen';
 import { HairstylePickerScreen } from './screens/HairstylePickerScreen';
+import { BodyMeasurementsScreen } from './screens/BodyMeasurementsScreen';
 import LoginScreen from '../auth/LoginScreen';
 import SignUpScreen from '../auth/SignUpScreen';
 import { useOptionalAuth } from '../../lib/authContext';
 import { loadHairPrefs } from './services/hairPreferences';
+import {
+  formatBodyMeasurementsSummary,
+  loadBodyMeasurements,
+} from './services/bodyMeasurements';
 import { HAIRSTYLE_CATALOG } from './services/hairstyleCatalog';
 
 /** Settings-row label lookups (catalog ids → human labels; mirror of
@@ -89,6 +94,8 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     stylePrefs,
     onboardingStyleRecord,
     setOnboardingStyleRecord,
+    bodyMeasurements,
+    setBodyMeasurements,
   } = useWardrobe();
 
   // STYLE ONBOARDING (Onboard v2): two-stage style-preferences overlay that
@@ -145,6 +152,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
   // Load failure never changes the row — the picker opens unconditionally
   // (apply-time segmentation owns render readiness now).
   const [hairPrefLabel, setHairPrefLabel] = useState('');
+  const [bodyMeasurementsLabel, setBodyMeasurementsLabel] = useState('');
   const [accountMode, setAccountMode] = useState<'login' | 'signup'>('login');
   const [accountReturnView, setAccountReturnView] = useState<'settings' | 'hairstyles'>('settings');
   const { user: authUser } = useOptionalAuth();
@@ -171,6 +179,19 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
         }
       } catch {
         if (mounted) setHairPrefLabel('');
+      }
+      try {
+        const meas = await loadBodyMeasurements(subjectId);
+        if (mounted) {
+          setBodyMeasurements?.(meas);
+          setBodyMeasurementsLabel(formatBodyMeasurementsSummary(meas));
+        }
+      } catch {
+        if (mounted) {
+          setBodyMeasurementsLabel(
+            bodyMeasurements ? formatBodyMeasurementsSummary(bodyMeasurements) : '',
+          );
+        }
       }
     })();
     return () => {
@@ -328,6 +349,20 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
       );
     }
 
+    if (postGradView === 'body_measurements') {
+      return (
+        <BodyMeasurementsScreen
+          onBack={() => setPostGradView('settings')}
+          subjectId={subjectId}
+          initialRecord={bodyMeasurements}
+          onSaved={(saved) => {
+            setBodyMeasurements?.(saved);
+            setBodyMeasurementsLabel(formatBodyMeasurementsSummary(saved));
+          }}
+        />
+      );
+    }
+
     if (postGradView === 'settings') {
       return (
         <UserSettingsScreen
@@ -338,6 +373,11 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
           stylePrefsCount={stylePrefs.length}
           onOpenHairstyles={() => setPostGradView('hairstyles')}
           hairPrefLabel={hairPrefLabel}
+          onOpenBodyMeasurements={() => setPostGradView('body_measurements')}
+          bodyMeasurementsLabel={
+            bodyMeasurementsLabel ||
+            (bodyMeasurements ? formatBodyMeasurementsSummary(bodyMeasurements) : '')
+          }
           onOpenAccount={() => openAccountFrom('settings')}
           accountEmail={authUser?.email ?? null}
         />

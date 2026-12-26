@@ -12,6 +12,7 @@ import {
   ICON_BODY_INK,
   ICON_CHEVRON_LEFT_INK,
   ICON_CHEVRON_RIGHT_INK,
+  ICON_MEASURE_MUTED,
   ICON_QUEUE_INK,
   ICON_SLIDERS_MUTED,
 } from '../components/StudioIcons';import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
@@ -28,6 +29,10 @@ export interface UserSettingsScreenProps {
   onOpenHairstyles?: () => void;
   /** Current hair label for the row detail ('Buzz · Black', or '' unset). */
   hairPrefLabel?: string;
+  /** Opens Body Measurements (Body Meas v1). */
+  onOpenBodyMeasurements?: () => void;
+  /** Compact body measurements summary ('Female · Hourglass', or '' unset). */
+  bodyMeasurementsLabel?: string;
   /** Opens Account sign-in / sign-out screen. */
   onOpenAccount?: () => void;
   /** Signed-in Supabase account email (null when signed out). */
@@ -50,6 +55,8 @@ export function UserSettingsScreen({
   stylePrefsCount = 0,
   onOpenHairstyles,
   hairPrefLabel = '',
+  onOpenBodyMeasurements,
+  bodyMeasurementsLabel = '',
   onOpenAccount,
   accountEmail = null,
 }: UserSettingsScreenProps) {
@@ -255,6 +262,58 @@ export function UserSettingsScreen({
               </Text>
             </View>
             {onOpenHairstyles ? (
+              <Image
+                source={{ uri: ICON_CHEVRON_RIGHT_INK }}
+                style={styles.chevronIcon}
+                contentFit="contain"
+              />
+            ) : (
+              <View style={styles.soonBadge}>
+                <Text style={styles.soonBadgeText}>SOON</Text>
+              </View>
+            )}
+          </TouchableOpacity>
+
+          <View style={styles.rowDivider} />
+
+          {/* Body measurements (Body Meas v1): same Studio row style as
+              Avatar Hair styles; detail shows derived body type once set. */}
+          <TouchableOpacity
+            testID="settings-body-measurements-row"
+            style={[styles.row, !onOpenBodyMeasurements && styles.rowDisabled]}
+            onPress={onOpenBodyMeasurements}
+            disabled={!onOpenBodyMeasurements}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !onOpenBodyMeasurements }}
+            accessibilityLabel="Body measurements"
+          >
+            <View
+              style={[
+                styles.rowIconTile,
+                !onOpenBodyMeasurements && styles.rowIconTileDisabled,
+              ]}
+            >
+              <Image
+                source={{ uri: ICON_MEASURE_MUTED }}
+                style={styles.rowIcon}
+                contentFit="contain"
+              />
+            </View>
+            <View style={styles.rowBody}>
+              <Text
+                style={[
+                  styles.rowTitle,
+                  !onOpenBodyMeasurements && styles.rowTitleDisabled,
+                ]}
+              >
+                Body measurements
+              </Text>
+              <Text style={styles.rowSubtitle} numberOfLines={1}>
+                {bodyMeasurementsLabel || 'Not set'}
+              </Text>
+            </View>
+            {onOpenBodyMeasurements ? (
               <Image
                 source={{ uri: ICON_CHEVRON_RIGHT_INK }}
                 style={styles.chevronIcon}
