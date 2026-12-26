@@ -55,6 +55,14 @@ GPU_4090 = "NVIDIA GeForce RTX 4090"
 # Tier 3: wait (`waiting_l40`) — never burn a 24GB 4090 on mosaic-prone NF4 pose renders.
 POSE_GPU_LADDER: tuple[str, ...] = (GPU_L40, GPU_A100_80)
 POSE_L40_JOB_TYPES = frozenset({"avatar_pose", "garment_pose_render"})
+# Hair v1.2 (2026-12-25, v104): `head_render` runs the same Track-1 Qwen edit
+# at headshot scale. On the 24GB RTX 4090 the mosaic-free int8 config OOMs at
+# the 1024x768 plate render (runpod-logs 20261226_034753: "OOM during load
+# (peak=20.61GB)"). Route head_render to the same mosaic-free L40 ladder —
+# L40 (48GB, $0.82/hr) is CHEAPER than the 4090 ($0.89/hr), so this is a
+# quality AND cost win. Segmentation stays on the 4090 (CPU-light perception).
+HAIR_L40_JOB_TYPES = frozenset({"head_render"})
+MOSAIC_FREE_L40_JOB_TYPES = POSE_L40_JOB_TYPES | HAIR_L40_JOB_TYPES
 GPU_SUPPLY_COOLDOWN_SEC: float = 600.0
 POSE_WAIT_TELEMETRY_SEC: float = 300.0
 
@@ -349,7 +357,7 @@ def choose_gpu_for_pending(pending_jobs: List[Dict[str, Any]]) -> str:
     for j in pending_jobs:
         jt = str(j.get("job_type") or "")
         eng = str(j.get("engine") or "")
-        if jt in POSE_L40_JOB_TYPES:
+        if jt in MOSAIC_FREE_L40_JOB_TYPES:
             return GPU_L40
         if jt == "outfit_render" and not eng.startswith("track2_"):
             return GPU_L40
@@ -743,7 +751,7 @@ class RunPodAutoscaler:
                 self._queue_empty_since = None
                 desired_gpu = choose_gpu_for_pending(pending)
                 pose_jobs = [
-                    j for j in pending if str(j.get("job_type") or "") in POSE_L40_JOB_TYPES
+                    j for j in pending if str(j.get("job_type") or "") in MOSAIC_FREE_L40_JOB_TYPES
                 ]
                 has_pose_jobs = len(pose_jobs) > 0
                 has_non_pose_jobs = len(pose_jobs) < len(pending)

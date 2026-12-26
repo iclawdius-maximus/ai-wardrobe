@@ -75,6 +75,7 @@ COLOR_PROMPT = {
 
 NECK_RISE_FRACTION = 0.62  # split sits this fraction up the chin->shoulder gap
 NECK_FEATHER_FRACTION = 0.02  # soft blend band around the split line
+HEAD_PLATE_MIN_HEIGHT = 768
 HEAD_PLATE_MAX_HEIGHT = 1024
 SEAM_MIN_IDENTITY_COSINE = 0.35  # generous: hairstyle rewrite legal, face swap not
 SEAM_MAX_NECKDELTA_MEAN = 0.16  # mean |ΔRGB| across the neck band vs base
@@ -208,7 +209,11 @@ def _split_plates(
     meta["head_width_px"] = int(x1 - x0)
     meta["head_rows"] = int(head.shape[0])
     meta["body_rows"] = int(body.shape[0])
-    # Downscale an oversized head plate (headshot renders are small jobs).
+    # Normalize the head plate into the Qwen edit sweet band (768-1024 px):
+    # a 352px plate renders at 608x352 -> tiny latents lose the hair texture
+    # and Qwen rewrites the plate into a studio portrait at its own framing,
+    # which the neckline/geometry gate then (correctly) rejects. 2x upsampled
+    # plates render at ~704x1216-scale framing and pass the same gate.
     if head.shape[0] > HEAD_PLATE_MAX_HEIGHT:
         scale = HEAD_PLATE_MAX_HEIGHT / float(head.shape[0])
         new_w = max(1, int(round(head.shape[1] * scale)))
@@ -217,6 +222,15 @@ def _split_plates(
             dtype=np.uint8,
         )
         meta["head_resized_to"] = [new_w, HEAD_PLATE_MAX_HEIGHT]
+    if head.shape[0] < HEAD_PLATE_MIN_HEIGHT:
+        scale = HEAD_PLATE_MIN_HEIGHT / float(head.shape[0])
+        new_h = HEAD_PLATE_MIN_HEIGHT
+        new_w = max(1, int(round(head.shape[1] * scale)))
+        head = np.array(
+            Image.fromarray(head).resize((new_w, new_h), Image.LANCZOS),
+            dtype=np.uint8,
+        )
+        meta["head_upscaled_to"] = [new_w, new_h]
     return head, body, meta
 
 
@@ -253,7 +267,15 @@ def _neckband_delta(
     out: np.ndarray,
     perc_base: Any = None,
 ) -> float:
-    """Mean |ΔRGB| in the lower head region (neckline band) between base and render."""
+    """Mean |ΔRGB| in the neckline band over the BASE FOREGROUND pixels only.
+
+    v103 lesson (runpod-logs 20261226_021606): this plate's band is ~70%
+    transparent background. Comparing whole-band RGB punishes any background
+    shift (Qwen re-renders white as studio gray) — a false seam failure even
+    when the neck/beard pixels are untouched. The seam gate's job is neck
+    continuity, so mask to the base person matte (alpha >= 0.5, or a
+    non-white RGB mask when the base arrived already flattened).
+    """
     hb, wb = base.shape[:2]
     ho, wo = out.shape[:2]
     if hb == 0 or wb == 0 or ho == 0 or wo == 0:
@@ -264,13 +286,30 @@ def _neckband_delta(
     else:
         y_lo = int(hb * 0.60)
     y_hi = hb
-    b_band = np.array(Image.fromarray(base[y_lo:y_hi]).resize((64, 16)), dtype=np.float32)
+    b_band_raw = base[y_lo:y_hi]
     o_y_lo = int(min(ho - 1, max(0, int(ho * (y_lo / max(1, hb))))))
     o_band = np.array(
-        Image.fromarray(out[o_y_lo:ho]).resize((64, 16)),
+        Image.fromarray(out[o_y_lo:ho]).resize(
+            (max(8, b_band_raw.shape[1]), max(1, b_band_raw.shape[0])),
+            Image.BILINEAR,
+        ),
         dtype=np.float32,
+    )    # Foreground mask from the base band: alpha channel when present,
+    # otherwise non-near-white pixels (white-flattened plate convention).
+    if b_band_raw.shape[2] == 4:
+        fg = b_band_raw[:, :, 3] >= 128
+    else:
+        fg = (b_band_raw[:, :, :3].astype(np.float32) < 245).any(axis=2)
+    if fg.sum() < 64:  # degenerate band -> fall back to whole band
+        fg = np.ones(fg.shape, dtype=bool)
+    b_rgb = (
+        b_band_raw[:, :, :3].astype(np.float32) * (b_band_raw[:, :, 3:4].astype(np.float32) / 255.0)
+        + 255.0 * (1.0 - b_band_raw[:, :, 3:4].astype(np.float32) / 255.0)
+        if b_band_raw.shape[2] == 4
+        else b_band_raw[:, :, :3].astype(np.float32)
     )
-    return float(np.mean(np.abs(b_band - o_band)) / 255.0)
+    diff = np.abs(b_rgb - o_band[:, :, :3])
+    return float(np.mean(diff[fg]) / 255.0)
 
 
 def _identity_cosine(engine: Any, base: np.ndarray, out: np.ndarray) -> Optional[float]:
@@ -480,8 +519,24 @@ def run_head_render(
         # VAE edit target is ONLY the first image (the user's headshot) —
         # avoids the Qwen multi-image VAE latent concat (4-channel input fail
         # when base and exemplar differ in aspect/channel layout).
+        #
+        # quant_mode='int8' (mosaic-free steering, POSE_TRACK1 evidence
+        # 2026-12-02 attempt 34b): plain NF4 produces full-frame Van-Gogh
+        # mosaic on headshot-scale edits too (v104 runpod-logs
+        # 20261226_033145: head_render @1024x768 NF4 → pebbled mosaic over
+        # the whole frame → neckline gate correctly rejected 0.20). int8 +
+        # BF16 sensitive skip-modules + Lightning 8-step is the proven
+        # mosaic-free config on the 24GB 4090 fleet.
         prev_flags = dict(getattr(worker.track1_qwen, "debug_flags", None) or {})
-        worker.track1_qwen.debug_flags = {**prev_flags, "ref_mode": "indices"}
+        worker.track1_qwen.debug_flags = {
+            **prev_flags,
+            "ref_mode": "indices",
+            **(
+                {"quant_mode": "int8", "lightning_scheduler": True}
+                if not str(prev_flags.get("quant_mode") or "").strip()
+                else {}
+            ),
+        }
         try:
             out = worker.track1_qwen._run_multiref_edit(
                 [Image.fromarray(r) for r in refs],
@@ -519,6 +574,18 @@ def run_head_render(
         if not seam.get("pass"):
             # Spec seam rule: job FAILS with SEAM_CHECK_FAILED; the app keeps
             # the previous head + retries once — a bad plate never ships.
+            # Debug aid (never shipped app-side): persist the rejected render
+            # under jobs/{job_id}/ so operator review of WHY it failed is one
+            # URL away (v104 tuning used these).
+            try:
+                debug_uri = worker._save_and_upload_png_at_path(
+                    out,
+                    job_id,
+                    f"seam_failed_{hairstyle_id}@{hair_color}.png".replace("@", "_at_"),
+                    f"hair_plates/_seam_debug/{job_id[:8]}_{hairstyle_id}_{hair_color}.png",
+                )
+            except Exception:
+                debug_uri = None
             return {
                 "status": "failed",
                 "stage": "failed_seam_check",
@@ -529,6 +596,7 @@ def run_head_render(
                     "hairstyle_id": hairstyle_id,
                     "hair_color": hair_color,
                     **({"failed_render_debug": seam.get("checks")} if seam else {}),
+                    **({"failed_render_uri": debug_uri} if debug_uri else {}),
                 },
                 "error": "SEAM_CHECK_FAILED",
             }
