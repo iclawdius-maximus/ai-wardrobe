@@ -4,10 +4,12 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useOptionalAuth } from '../../../lib/authContext';
 import type {
   AvatarProfile,
   BodyCaptureDraft,
@@ -17,6 +19,12 @@ import type {
   SavedOutfit,
 } from '../types';
 import { fetchExistingBodyPhotoFromSupabase } from '../utils/bodyPhoto';
+import {
+  loadAccountWardrobeFromSupabase,
+  migrateAnonymousDataToAccount,
+  persistGarmentRecord,
+  persistSubjectAvatarRecord,
+} from '../services/anonDataMigration';
 import { loadStylePrefs } from '../services/stylePreferences';
 import {
   loadStyleOnboarding,
@@ -123,6 +131,7 @@ export interface WardrobeContextValue {
 const WardrobeContext = createContext<WardrobeContextValue | undefined>(undefined);
 
 export function WardrobeProvider({ children }: { children: ReactNode }) {
+  const { user: authUser } = useOptionalAuth();
   const [hydrated, setHydrated] = useState(false);
   const [subjectId, setSubjectId] = useState<string>(() => generateSubjectId());
   const [avatar, setAvatarState] = useState<AvatarProfile | null>(null);
@@ -133,6 +142,9 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
   const [postGradView, setPostGradView] = useState<
     'closet' | 'reveal' | 'add_garment' | 'mirror' | 'retake_body' | 'settings' | 'garment_queue' | 'style_preferences' | 'hairstyles' | 'body_measurements' | 'account'
   >('closet');
+  const migratedUidRef = useRef<string | null>(null);
+  const latestStateRef = useRef({ subjectId, avatar, garments });
+  latestStateRef.current = { subjectId, avatar, garments };
 
   /** Device-scoped selected style ids (Style Prefs v1; source of truth is
    * the Supabase style_preferences row via stylePreferences.ts, mirrored
@@ -239,6 +251,82 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Auth Gate v1: on sign-in / registration, migrate any prior anonymous
+  // avatar + garments + preferences into the new account (re-key DB rows to
+  // auth uid + copy/move storage objects to auth-scoped paths), switch identity
+  // to `auth_<uid>`, and hydrate any server-side account wardrobe rows so data
+  // persists cleanly across restarts and reinstalls.
+  useEffect(() => {
+    if (!hydrated) return;
+    const uid = authUser?.id?.trim();
+    if (!uid) {
+      migratedUidRef.current = null;
+      return;
+    }
+    const authRef = `auth_${uid}`;
+    if (migratedUidRef.current === uid) return;
+    migratedUidRef.current = uid;
+
+    let mounted = true;
+    (async () => {
+      const snap = latestStateRef.current;
+      const priorAnonSubjectId =
+        snap.subjectId && !snap.subjectId.startsWith('auth_') ? snap.subjectId : null;
+
+      if (priorAnonSubjectId) {
+        const res = await migrateAnonymousDataToAccount({
+          userId: uid,
+          anonSubjectId: priorAnonSubjectId,
+          avatar: snap.avatar,
+          garments: snap.garments,
+        });
+        if (!mounted) return;
+        void traceEvent(authRef, 'anon_data_migration', {
+          method: res.method,
+          migrated: res.migrated,
+          copied: res.storageCopied,
+          removed: res.storageRemoved,
+          prior: priorAnonSubjectId.slice(-16),
+        });
+        if (res.updatedAvatar) {
+          setAvatarState(res.updatedAvatar);
+        }
+        if (res.updatedGarments.length > 0) {
+          setGarments(res.updatedGarments);
+        }
+        setSubjectId(authRef);
+      } else if (snap.subjectId !== authRef) {
+        setSubjectId(authRef);
+      }
+
+      // Hydrate owned account rows from Supabase (merges remote items cleanly)
+      const remote = await loadAccountWardrobeFromSupabase(uid);
+      if (!mounted) return;
+      if (remote.avatar) {
+        setAvatarState((prev) => prev ?? remote.avatar);
+      }
+      if (remote.garments.length > 0) {
+        setGarments((prev) => {
+          const existingIds = new Set(prev.map((g) => g.garmentId));
+          const merged = [...prev];
+          for (const rg of remote.garments) {
+            if (!existingIds.has(rg.garmentId)) {
+              merged.push(rg);
+            }
+          }
+          return merged;
+        });
+      }
+      if ((remote.avatar || latestStateRef.current.avatar) && remote.garments.length > 0) {
+        setGraduated(true);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [hydrated, authUser?.id]);
+
   // Prune stale selection IDs whenever the closet contents change (delete /
   // replace / hydration races) so the compose count always equals the true
   // number of selected garments. J report 2026-12-03: "Try on (4)" with 3.
@@ -278,6 +366,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
 
   const setAvatar = useCallback((next: AvatarProfile) => {
     setAvatarState(next);
+    void persistSubjectAvatarRecord(next.subjectId || latestStateRef.current.subjectId, next);
   }, []);
 
   const addDigitizedGarment = useCallback((garment: DigitizedGarment) => {
@@ -290,6 +379,7 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
       }
       return [garment, ...prev];
     });
+    void persistGarmentRecord(latestStateRef.current.subjectId, garment);
     // J 2026-12-04: a freshly digitized garment becomes the ONLY active layer.
     // The user just uploaded it to see it on the avatar in isolation — carrying
     // over prior selections (e.g. outerwear) rendered stale combos behind it.

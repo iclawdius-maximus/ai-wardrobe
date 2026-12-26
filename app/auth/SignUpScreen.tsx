@@ -1,42 +1,69 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { supabase } from '../../lib/supabase';
+import { AUTH_GATE_MARKER } from '../staged/services/authGate';
+import { MONO_TEXT, STUDIO } from '../staged/theme';
 
 export interface SignUpScreenProps {
   navigation?: { navigate: (screen: string) => void };
   onBack?: () => void;
   onSwitchToLogin?: () => void;
+  /** Invoked when signUp returns an active session immediately (no email confirm delay). */
+  onSuccess?: () => void;
+  /** Invoked when signUp succeeds and requires email verification before login. */
+  onSignedUp?: (email: string) => void;
+  gatePrompt?: string | null;
 }
 
 export default function SignUpScreen({
   navigation,
   onBack,
   onSwitchToLogin,
+  onSuccess,
+  onSignedUp,
+  gatePrompt = null,
 }: SignUpScreenProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
   const handleSignUp = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !password) {
+      setStatusError('Enter an email and password (min 6 characters).');
+      return;
+    }
     setLoading(true);
+    setStatusError(null);
     try {
-      const { error } = await supabase.auth.signUp({
-        email: email.trim(),
+      const { data, error } = await supabase.auth.signUp({
+        email: cleanEmail,
         password,
       });
 
       if (error) {
+        setStatusError(error.message);
         Alert.alert('Sign up failed', error.message);
+      } else if (data?.session) {
+        onSuccess?.();
       } else {
-        Alert.alert('Success', 'Account created successfully! Please check your email for verification.');
-        if (onSwitchToLogin) {
+        Alert.alert(
+          'Account created',
+          'Check your email to confirm your account, then sign in to migrate your avatar and closet.',
+        );
+        if (onSignedUp) {
+          onSignedUp(cleanEmail);
+        } else if (onSwitchToLogin) {
           onSwitchToLogin();
         } else {
           navigation?.navigate('Login');
         }
       }
     } catch (error: any) {
-      Alert.alert('Sign up failed', error.message);
+      const msg = error?.message ?? String(error);
+      setStatusError(msg);
+      Alert.alert('Sign up failed', msg);
     } finally {
       setLoading(false);
     }
@@ -63,9 +90,14 @@ export default function SignUpScreen({
           <Text style={styles.backBtnText}>← Back</Text>
         </TouchableOpacity>
       )}
-      <Text style={styles.title}>Sign Up</Text>
+      <Text style={styles.title}>Create Account</Text>
+      <Text style={styles.subtitle}>
+        {gatePrompt ||
+          'Create an account to migrate your avatar and garments and unlock unlimited uploads.'}
+      </Text>
       <TextInput
         testID="auth-email-input"
+        accessibilityLabel="Email"
         style={styles.input}
         placeholder="Email"
         value={email}
@@ -76,6 +108,7 @@ export default function SignUpScreen({
       />
       <TextInput
         testID="auth-password-input"
+        accessibilityLabel="Password"
         style={styles.input}
         placeholder="Password"
         value={password}
@@ -84,12 +117,33 @@ export default function SignUpScreen({
         autoCapitalize="none"
         autoCorrect={false}
       />
-      <TouchableOpacity style={styles.button} onPress={handleSignUp} disabled={loading}>
+      {statusError && (
+        <Text style={styles.errorText} testID="auth-error-text">
+          {statusError}
+        </Text>
+      )}
+      <TouchableOpacity
+        testID="auth-signup-submit-btn"
+        style={styles.button}
+        onPress={handleSignUp}
+        disabled={loading}
+        accessibilityRole="button"
+        accessibilityLabel="Sign Up"
+      >
         <Text style={styles.buttonText}>{loading ? 'Signing up...' : 'Sign Up'}</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={styles.linkButton} onPress={handleLogin}>
+      <TouchableOpacity
+        testID="auth-switch-login-btn"
+        style={styles.linkButton}
+        onPress={handleLogin}
+        accessibilityRole="button"
+        accessibilityLabel="Already have an account? Login"
+      >
         <Text style={styles.linkButtonText}>Already have an account? Login</Text>
       </TouchableOpacity>
+      <Text testID="auth-gate-marker" style={styles.markerText}>
+        {AUTH_GATE_MARKER}
+      </Text>
     </View>
   );
 }
@@ -116,9 +170,30 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 26,
     fontWeight: '700',
-    marginBottom: 20,
+    marginBottom: 8,
     textAlign: 'center',
     color: '#171717',
+  },
+  subtitle: {
+    fontSize: 13.5,
+    color: '#5A5853',
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+  errorText: {
+    color: '#B42318',
+    fontSize: 13,
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  markerText: {
+    ...MONO_TEXT,
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    color: STUDIO.inkMuted,
+    textAlign: 'center',
+    marginTop: 24,
   },
   input: {
     borderWidth: 1,

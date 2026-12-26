@@ -18,11 +18,12 @@
 import { supabase } from '../supabase';
 
 const BUCKET = 'approach2-artifacts';
-const PUBLIC_PREFIX_RE = /\/storage\/v1\/object\/public\/approach2-artifacts\/(.+?)(?:\?.*)?$/;
+const STORAGE_PREFIX_RE =
+  /\/storage\/v1\/object\/(?:public|sign|authenticated)\/approach2-artifacts\/(.+?)(?:\?.*)?$/;
 
 export function extractApproach2ArtifactPath(uri: string): string | null {
   if (!uri || typeof uri !== 'string') return null;
-  const m = uri.match(PUBLIC_PREFIX_RE);
+  const m = uri.match(STORAGE_PREFIX_RE);
   if (!m?.[1]) return null;
   try {
     return decodeURIComponent(m[1]);

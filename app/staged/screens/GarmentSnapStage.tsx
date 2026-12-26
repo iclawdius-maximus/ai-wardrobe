@@ -22,6 +22,8 @@ import {
   ICON_RETAKE_ON_LIME,
 } from '../components/StudioIcons';
 import { TelemetryChip } from '../components/TelemetryChip';
+import { useOptionalAuth } from '../../../lib/authContext';
+import { shouldGateGarmentUpload } from '../services/authGate';
 import { useWardrobe } from '../state/wardrobeStore';
 import { MONO_TEXT, RADIUS, SPACING, STUDIO } from '../theme';
 import {
@@ -86,6 +88,8 @@ interface GarmentSnapStageProps {
   isActive: boolean;
   onGarmentConfirmed: () => void;
   onBackToCloset?: () => void;
+  /** Invoked if user attempts a 2nd+ garment upload while signed out. */
+  onRequireAuth?: () => void;
 }
 
 const SLOTS: UiGarmentSlot[] = [
@@ -148,10 +152,26 @@ export function GarmentSnapStage({
   isActive,
   onGarmentConfirmed,
   onBackToCloset,
+  onRequireAuth,
 }: GarmentSnapStageProps) {
-  const { setGarmentDraft, graduated } = useWardrobe();
+  const { user: authUser } = useOptionalAuth();
+  const { setGarmentDraft, graduated, garments } = useWardrobe();
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView | null>(null);
+
+  const checkUploadGate = (): boolean => {
+    if (
+      onRequireAuth &&
+      shouldGateGarmentUpload({
+        isAuthenticated: Boolean(authUser),
+        garmentCount: garments.length,
+      })
+    ) {
+      onRequireAuth();
+      return true;
+    }
+    return false;
+  };
 
   const [slot, setSlot] = useState<UiGarmentSlot>('inner_top');
   const [sizeText, setSizeText] = useState('');
@@ -266,6 +286,7 @@ export function GarmentSnapStage({
 
   const handleSnap = async () => {
     if (busy) return;
+    if (checkUploadGate()) return;
     if (Platform.OS === 'web' || !permission?.granted) {
       if (Platform.OS !== 'web' && !permission?.granted) {
         const res = await requestPermission();
@@ -301,6 +322,7 @@ export function GarmentSnapStage({
 
   const handlePickFromLibrary = async () => {
     if (busy) return;
+    if (checkUploadGate()) return;
     setBusy(true);
     setTip(null);
     setPendingSoftCapture(null);
@@ -327,6 +349,7 @@ export function GarmentSnapStage({
 
   const handleConfirm = () => {
     if (!pendingPhoto) return;
+    if (checkUploadGate()) return;
     const normalizedCategory = slot === 'shoes' ? category.trim().toLowerCase() : '';
     setGarmentDraft({
       localUri: pendingPhoto.uri,

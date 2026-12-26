@@ -261,18 +261,21 @@ async function querySupabaseForExistingAvatar(
   }
 
   // 3. Completed `approach2_jobs` (`job_type = 'avatar'`, `status = 'complete'`)
-  try {
-    const recentJobs = await supabase
-      .from('approach2_jobs')
-      .select('id, payload, render_uri, result, created_at')
-      .eq('job_type', 'avatar')
-      .eq('status', 'complete')
-      .order('created_at', { ascending: false })
-      .limit(5);
+  // Auth Gate v1 privacy guard: only match jobs belonging to the caller's own
+  // `preferredSubjectId` so a fresh logged-out install never hydrates another
+  // user's avatar from the shared job table.
+  if (preferredSubjectId?.trim()) {
+    try {
+      const recentJobs = await supabase
+        .from('approach2_jobs')
+        .select('id, payload, render_uri, result, created_at')
+        .eq('job_type', 'avatar')
+        .eq('status', 'complete')
+        .order('created_at', { ascending: false })
+        .limit(10);
 
-    if (!recentJobs.error && Array.isArray(recentJobs.data)) {
-      const rows = recentJobs.data as Approach2AvatarJobRow[];
-      if (preferredSubjectId?.trim()) {
+      if (!recentJobs.error && Array.isArray(recentJobs.data)) {
+        const rows = recentJobs.data as Approach2AvatarJobRow[];
         const matching = rows.find(
           (r) =>
             r?.payload &&
@@ -284,13 +287,9 @@ async function querySupabaseForExistingAvatar(
           if (mapped) return mapped;
         }
       }
-      for (const row of rows) {
-        const mapped = avatarJobRowToAvatarProfile(row);
-        if (mapped) return mapped;
-      }
+    } catch {
+      // Non-fatal fail-open
     }
-  } catch {
-    // Non-fatal fail-open
   }
 
   return null;

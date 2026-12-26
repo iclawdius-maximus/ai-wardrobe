@@ -9,7 +9,10 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
+import { useOptionalAuth } from '../../../lib/authContext';
+import { AuthGateOverlay } from '../components/AuthGateOverlay';
 import { SavedOutfitDetailModal } from '../components/SavedOutfitDetailModal';
+import { shouldShowTabAuthOverlay } from '../services/authGate';
 import {
   ICON_BODY_INK,
   ICON_BOOKMARK_ACTIVE,
@@ -64,17 +67,31 @@ function formatShortDate(iso: string): string {
   return `${MONTH_SHORT[dt.getMonth()]} ${dt.getDate()}`;
 }
 
+export interface ClosetStageProps {
+  /** Optional gate-aware add-garment handler (provided by StagedFlowScreen). */
+  onRequestAddGarment?: () => void;
+  /** Optional auth navigation handler for Closet/Favorites sign-in CTA overlays. */
+  onOpenAuth?: (mode: 'login' | 'signup', reason: 'closet_cta' | 'favorites_cta') => void;
+}
+
 /**
  * S6 — Post-graduation Tab Shell (Monolith Studio):
  * Replaces the onboarding slider after graduation with a persistent 3-tab bottom bar
  * (`Closet`, `Favorites`, `Mirror`):
  * - Closet tab: multi-select horizontal slot filter bar, non-tappable garment grid with
  *   per-item top-right ellipsis dropdown (`Select items` / `Delete`), and primary Safety
- *   Lime `Add garment` CTA.
- * - Favorites tab: two-column saved looks grid opening `SavedOutfitDetailModal`.
+ *   Lime `Add garment` CTA. Shows a non-blocking Sign In / Create Account CTA banner
+ *   until authenticated (browsing remains open).
+ * - Favorites tab: two-column saved looks grid opening `SavedOutfitDetailModal`,
+ *   gated behind a Sign In / Create Account overlay until authenticated.
  * - Mirror tab: renders `MirrorStage` directly inside the tab shell so the tab bar stays visible.
  */
-export function ClosetStage() {
+export function ClosetStage({
+  onRequestAddGarment,
+  onOpenAuth,
+}: ClosetStageProps = {}) {
+  const { user: authUser } = useOptionalAuth();
+  const isAuthenticated = Boolean(authUser);
   const {
     garments,
     savedOutfits,
@@ -87,7 +104,27 @@ export function ClosetStage() {
     startAddAnotherGarment,
     retakeBody,
     openSettings,
+    setPostGradView,
   } = useWardrobe();
+
+  const handleAddGarmentPress = () => {
+    if (onRequestAddGarment) {
+      onRequestAddGarment();
+    } else {
+      startAddAnotherGarment();
+    }
+  };
+
+  const handleOpenAuthCta = (
+    mode: 'login' | 'signup',
+    reason: 'closet_cta' | 'favorites_cta',
+  ) => {
+    if (onOpenAuth) {
+      onOpenAuth(mode, reason);
+    } else {
+      setPostGradView('account');
+    }
+  };
 
   const [activeTab, setActiveTab] = useState<ClosetTab>(() =>
     postGradView === 'mirror' ? 'mirror' : 'closet',
@@ -509,6 +546,15 @@ export function ClosetStage() {
             </ScrollView>
           )}
 
+          {/* Non-blocking Closet sign-in CTA banner (Auth Gate v1) — browsing stays open */}
+          {activeTab === 'closet' && shouldShowTabAuthOverlay(isAuthenticated, 'closet') && (
+            <AuthGateOverlay
+              variant="closet"
+              onSignIn={() => handleOpenAuthCta('login', 'closet_cta')}
+              onCreateAccount={() => handleOpenAuthCta('signup', 'closet_cta')}
+            />
+          )}
+
           {/* Main grid */}
           {activeTab === 'closet' ? (
             garments.length === 0 ? (
@@ -527,7 +573,7 @@ export function ClosetStage() {
                 <TouchableOpacity
                   testID="closet-add-garment-cta"
                   style={styles.emptyCta}
-                  onPress={startAddAnotherGarment}
+                  onPress={handleAddGarmentPress}
                   accessibilityRole="button"
                 >
                   <Text style={styles.emptyCtaText}>Add garment</Text>
@@ -562,41 +608,53 @@ export function ClosetStage() {
                 }}
               />
             )
-          ) : savedOutfits.length === 0 ? (
-            <View style={styles.emptyBox}>
-              <View style={styles.emptyIconTile}>
-                <Image
-                  source={{ uri: ICON_BOOKMARK_MUTED }}
-                  style={styles.emptyIcon}
-                  contentFit="contain"
-                />
-              </View>
-              <Text style={styles.emptyTitle}>No favorites yet</Text>
-              <Text style={styles.emptySub}>
-                Swipe combinations in Mirror to save looks here.
-              </Text>
-              <TouchableOpacity
-                style={styles.emptySecondaryCta}
-                onPress={() => handleSelectTab('mirror')}
-                accessibilityRole="button"
-              >
-                <Image
-                  source={{ uri: ICON_MIRROR_ACTIVE }}
-                  style={styles.emptyBtnIcon}
-                  contentFit="contain"
-                />
-                <Text style={styles.emptySecondaryCtaText}>Open Mirror</Text>
-              </TouchableOpacity>
-            </View>
           ) : (
-            <FlatList
-              data={savedOutfits}
-              keyExtractor={(item) => item.outfitId}
-              numColumns={2}
-              columnWrapperStyle={styles.gridRow}
-              contentContainerStyle={styles.gridContent}
-              renderItem={renderOutfitCard}
-            />
+            <View style={styles.favoritesContentWrap}>
+              {savedOutfits.length === 0 ? (
+                <View style={styles.emptyBox}>
+                  <View style={styles.emptyIconTile}>
+                    <Image
+                      source={{ uri: ICON_BOOKMARK_MUTED }}
+                      style={styles.emptyIcon}
+                      contentFit="contain"
+                    />
+                  </View>
+                  <Text style={styles.emptyTitle}>No favorites yet</Text>
+                  <Text style={styles.emptySub}>
+                    Swipe combinations in Mirror to save looks here.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.emptySecondaryCta}
+                    onPress={() => handleSelectTab('mirror')}
+                    accessibilityRole="button"
+                  >
+                    <Image
+                      source={{ uri: ICON_MIRROR_ACTIVE }}
+                      style={styles.emptyBtnIcon}
+                      contentFit="contain"
+                    />
+                    <Text style={styles.emptySecondaryCtaText}>Open Mirror</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <FlatList
+                  data={savedOutfits}
+                  keyExtractor={(item) => item.outfitId}
+                  numColumns={2}
+                  columnWrapperStyle={styles.gridRow}
+                  contentContainerStyle={styles.gridContent}
+                  renderItem={renderOutfitCard}
+                />
+              )}
+              {/* Favorites tab gated behind login/register CTA overlay until signed in */}
+              {shouldShowTabAuthOverlay(isAuthenticated, 'favorites') && (
+                <AuthGateOverlay
+                  variant="favorites"
+                  onSignIn={() => handleOpenAuthCta('login', 'favorites_cta')}
+                  onCreateAccount={() => handleOpenAuthCta('signup', 'favorites_cta')}
+                />
+              )}
+            </View>
           )}
 
           {/* Primary CTA dock on Closet tab */}
@@ -628,7 +686,7 @@ export function ClosetStage() {
                 <TouchableOpacity
                   testID="closet-add-garment-cta"
                   style={styles.primaryCta}
-                  onPress={startAddAnotherGarment}
+                  onPress={handleAddGarmentPress}
                   accessibilityRole="button"
                 >
                   <Text style={styles.primaryCtaText}>Add garment</Text>
@@ -752,6 +810,10 @@ const styles = StyleSheet.create({
   },
   tabBody: {
     flex: 1,
+  },
+  favoritesContentWrap: {
+    flex: 1,
+    position: 'relative',
   },
   closetBody: {
     paddingTop: 60,

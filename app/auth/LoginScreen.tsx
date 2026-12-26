@@ -1,13 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { supabase } from '../../lib/supabase';
 import { useOptionalAuth } from '../../lib/authContext';
+import { AUTH_GATE_MARKER } from '../staged/services/authGate';
+import { MONO_TEXT, RADIUS, STUDIO } from '../staged/theme';
 
 export interface LoginScreenProps {
   navigation?: { navigate: (screen: string) => void };
   onBack?: () => void;
   onSuccess?: () => void;
   onSwitchToSignUp?: () => void;
+  /** Optional prefilled email (e.g. right after registration). */
+  initialEmail?: string;
+  /** Optional contextual prompt when opened via an auth gate. */
+  gatePrompt?: string | null;
+  /** Optional status banner (e.g. post-signup email confirmation notice). */
+  noticeMessage?: string | null;
 }
 
 export default function LoginScreen({
@@ -15,12 +23,21 @@ export default function LoginScreen({
   onBack,
   onSuccess,
   onSwitchToSignUp,
+  initialEmail = '',
+  gatePrompt = null,
+  noticeMessage = null,
 }: LoginScreenProps) {
   const { user, signOut } = useOptionalAuth();
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialEmail && !email) {
+      setEmail(initialEmail);
+    }
+  }, [initialEmail, email]);
 
   const handleLogin = async () => {
     const cleanEmail = email.trim();
@@ -106,9 +123,15 @@ export default function LoginScreen({
         </View>
       ) : (
         <>
-          <Text style={styles.subtitle}>
-            Sign in with your account to access private hairstyle and avatar previews.
+          <Text style={styles.subtitle} testID="auth-gate-subtitle">
+            {gatePrompt ||
+              'Sign in with your account to sync your closet and access private previews.'}
           </Text>
+          {noticeMessage ? (
+            <View style={styles.noticeBox} testID="auth-notice-box">
+              <Text style={styles.noticeText}>{noticeMessage}</Text>
+            </View>
+          ) : null}
           <TextInput
             testID="auth-email-input"
             accessibilityLabel="Email"
@@ -157,6 +180,9 @@ export default function LoginScreen({
           </TouchableOpacity>
         </>
       )}
+      <Text testID="auth-gate-marker" style={styles.markerText}>
+        {AUTH_GATE_MARKER}
+      </Text>
     </View>
   );
 }
@@ -248,5 +274,29 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: '600',
     color: '#171717',
+  },
+  noticeBox: {
+    backgroundColor: STUDIO.successBg,
+    borderWidth: 1,
+    borderColor: STUDIO.successBorder,
+    borderRadius: RADIUS.sm,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  noticeText: {
+    color: STUDIO.success,
+    fontSize: 13,
+    textAlign: 'center',
+    fontWeight: '600',
+  },
+  markerText: {
+    ...MONO_TEXT,
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    color: STUDIO.inkMuted,
+    textAlign: 'center',
+    marginTop: 24,
   },
 });

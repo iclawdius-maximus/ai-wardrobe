@@ -199,6 +199,7 @@ class StorageGC:
         for table in (
             "approach2_jobs",
             "approach2_subjects",
+            "approach2_garments",
             "approach2_render_cache",
             "approach2_outfits",
             "outfits",
@@ -412,6 +413,49 @@ class StorageGC:
             "kept_ref_or_protected_or_grace": kept,
         }
 
+    def _rule_expired_anon_storage(self, report: GCReport, refs: Set[Tuple[str, str]]) -> None:
+        """Auth Gate v1: drain anon_storage_purge_queue populated by pg_cron
+        purge_expired_anonymous_data (7-day anonymous retention). Deletes via
+        Storage API so Supabase storage.protect_delete() is respected."""
+        try:
+            pending = self._rest_get(
+                "anon_storage_purge_queue?select=id,bucket_id,object_prefix&purged_at=is.null&limit=500"
+            )
+        except Exception:  # noqa: BLE001 — table absent on older schemas
+            return
+        targets: List[Tuple[str, str]] = []
+        done_ids: List[int] = []
+        for row in pending:
+            bucket = str(row.get("bucket_id") or "approach2-artifacts")
+            prefix = str(row.get("object_prefix") or "").strip()
+            if not prefix or "/auth_" in prefix:
+                continue  # safety: never sweep auth-scoped paths
+            for obj in self._list_bucket(bucket, prefix):
+                if (bucket, obj["path"]) in refs:
+                    continue
+                targets.append((bucket, obj["path"]))
+            if row.get("id") is not None:
+                done_ids.append(int(row["id"]))
+        deleted, candidates = self._execute_buckets(report, targets)
+        if not report.dry_run and done_ids:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for qid in done_ids:
+                try:
+                    req = urllib.request.Request(
+                        f"{self.base}/rest/v1/anon_storage_purge_queue?id=eq.{qid}",
+                        data=json.dumps({"purged_at": now_iso}).encode(),
+                        headers={**self._auth, "Content-Type": "application/json", "Prefer": "return=minimal"},
+                        method="PATCH",
+                    )
+                    urllib.request.urlopen(req, timeout=30)
+                except Exception as e:  # noqa: BLE001
+                    report.errors.append(f"anon_purge_queue {qid}: {e}")
+        report.rules["expired_anon_storage"] = {
+            "queued_prefixes": len(pending),
+            "candidates": candidates,
+            "deleted": deleted,
+        }
+
     # ---------------- entry point ----------------
 
     def sweep(self, dry_run: Optional[bool] = None) -> Dict[str, Any]:
@@ -424,6 +468,7 @@ class StorageGC:
             self._rule_pod_logs,
             lambda rep: self._rule_job_dirs(rep, refs),
             self._rule_render_cache,
+            lambda rep: self._rule_expired_anon_storage(rep, refs),
             lambda rep: self._rule_orphans(rep, refs),
             self._rule_terminal_jobs,
         ):

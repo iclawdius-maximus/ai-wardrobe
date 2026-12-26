@@ -23,6 +23,7 @@ import { BodyMeasurementsScreen } from './screens/BodyMeasurementsScreen';
 import LoginScreen from '../auth/LoginScreen';
 import SignUpScreen from '../auth/SignUpScreen';
 import { useOptionalAuth } from '../../lib/authContext';
+import { shouldGateGarmentUpload } from './services/authGate';
 import { loadHairPrefs } from './services/hairPreferences';
 import {
   formatBodyMeasurementsSummary,
@@ -154,16 +155,77 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
   const [hairPrefLabel, setHairPrefLabel] = useState('');
   const [bodyMeasurementsLabel, setBodyMeasurementsLabel] = useState('');
   const [accountMode, setAccountMode] = useState<'login' | 'signup'>('login');
-  const [accountReturnView, setAccountReturnView] = useState<'settings' | 'hairstyles'>('settings');
+  const [accountReturnView, setAccountReturnView] = useState<
+    'settings' | 'hairstyles' | 'closet' | 'add_garment'
+  >('settings');
+  const [accountGatePrompt, setAccountGatePrompt] = useState<string | null>(null);
+  const [accountInitialEmail, setAccountInitialEmail] = useState<string>('');
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
   const { user: authUser } = useOptionalAuth();
   const openAccountFrom = useCallback(
-    (from: 'settings' | 'hairstyles') => {
+    (
+      from: 'settings' | 'hairstyles' | 'closet' | 'add_garment',
+      mode: 'login' | 'signup' = 'login',
+      prompt: string | null = null,
+    ) => {
       setAccountReturnView(from);
-      setAccountMode('login');
+      setAccountMode(mode);
+      setAccountGatePrompt(prompt);
+      setAccountNotice(null);
       setPostGradView('account');
     },
     [setPostGradView],
   );
+
+  // Auth Gate v1 (Requirement 1): attempting a garment upload while signed out
+  // AND already having >=1 garment redirects to sign-in; after successful sign-in
+  // or registration, returns the user directly to continue the upload. First
+  // anonymous upload (garments.length === 0) remains ungated.
+  const handleAddGarmentAttempt = useCallback(() => {
+    if (
+      shouldGateGarmentUpload({
+        isAuthenticated: Boolean(authUser),
+        garmentCount: garments.length,
+      })
+    ) {
+      openAccountFrom(
+        'add_garment',
+        'login',
+        'Sign in or create an account to upload more garments and save your avatar & closet.',
+      );
+      return;
+    }
+    if (graduated) {
+      startAddAnotherGarment();
+    } else {
+      goToStage(2);
+    }
+  }, [authUser, garments.length, graduated, openAccountFrom, startAddAnotherGarment, goToStage]);
+
+  const handleAccountSuccess = useCallback(() => {
+    setAccountGatePrompt(null);
+    setAccountNotice(null);
+    if (accountReturnView === 'add_garment') {
+      if (graduated) {
+        startAddAnotherGarment();
+      } else {
+        setPostGradView('closet');
+        goToStage(2);
+      }
+      return;
+    }
+    setPostGradView(accountReturnView);
+  }, [accountReturnView, graduated, startAddAnotherGarment, setPostGradView, goToStage]);
+
+  const handleAccountBack = useCallback(() => {
+    setAccountGatePrompt(null);
+    setAccountNotice(null);
+    if (accountReturnView === 'add_garment') {
+      setPostGradView('closet');
+      return;
+    }
+    setPostGradView(accountReturnView);
+  }, [accountReturnView, setPostGradView]);
   useEffect(() => {
     if (postGradView !== 'settings' || !hydrated) return;
     let mounted = true;
@@ -265,9 +327,67 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     />
   );
 
+  // Account sign-in / sign-up screen works in BOTH graduated and pre-graduation
+  // flows (e.g. onboarding 2nd-garment upload gate or Settings / Closet / Favorites CTA).
+  if (postGradView === 'account') {
+    if (accountMode === 'signup') {
+      return (
+        <SignUpScreen
+          onBack={handleAccountBack}
+          onSwitchToLogin={() => setAccountMode('login')}
+          onSuccess={handleAccountSuccess}
+          onSignedUp={(signedUpEmail) => {
+            setAccountInitialEmail(signedUpEmail);
+            setAccountNotice(
+              'Account created! Confirm your email, then sign in to migrate your data and continue.',
+            );
+            setAccountMode('login');
+          }}
+          gatePrompt={accountGatePrompt}
+        />
+      );
+    }
+    return (
+      <LoginScreen
+        onBack={handleAccountBack}
+        onSuccess={handleAccountSuccess}
+        onSwitchToSignUp={() => {
+          setAccountNotice(null);
+          setAccountMode('signup');
+        }}
+        initialEmail={accountInitialEmail}
+        gatePrompt={accountGatePrompt}
+        noticeMessage={accountNotice}
+      />
+    );
+  }
+
   // Graduated experience: Stage 6 Closet replaces the onboarding slider
   if (graduated) {
     if (postGradView === 'add_garment') {
+      if (
+        shouldGateGarmentUpload({
+          isAuthenticated: Boolean(authUser),
+          garmentCount: garments.length,
+        })
+      ) {
+        return (
+          <LoginScreen
+            onBack={() => setPostGradView('closet')}
+            onSuccess={() => startAddAnotherGarment()}
+            onSwitchToSignUp={() =>
+              openAccountFrom(
+                'add_garment',
+                'signup',
+                'Create an account to upload more garments and save your avatar & closet.',
+              )
+            }
+            initialEmail={accountInitialEmail}
+            gatePrompt="Sign in or create an account to upload more garments and save your avatar & closet."
+            noticeMessage={accountNotice}
+          />
+        );
+      }
       if (stageIndex === 3) {
         return (
           <DigitizeStage
@@ -283,6 +403,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
           isActive
           onGarmentConfirmed={() => setStageIndex(3)}
           onBackToCloset={returnToCloset}
+          onRequireAuth={handleAddGarmentAttempt}
         />
       );
     }
@@ -313,24 +434,6 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
         <StylePreferencesScreen
           onBack={() => setPostGradView('settings')}
           deviceSubjectId={subjectId}
-        />
-      );
-    }
-
-    if (postGradView === 'account') {
-      if (accountMode === 'signup') {
-        return (
-          <SignUpScreen
-            onBack={() => setPostGradView(accountReturnView)}
-            onSwitchToLogin={() => setAccountMode('login')}
-          />
-        );
-      }
-      return (
-        <LoginScreen
-          onBack={() => setPostGradView(accountReturnView)}
-          onSuccess={() => setPostGradView(accountReturnView)}
-          onSwitchToSignUp={() => setAccountMode('signup')}
         />
       );
     }
@@ -396,7 +499,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
       return (
         <RevealStage
           isActive
-          onAddAnotherGarment={startAddAnotherGarment}
+          onAddAnotherGarment={handleAddGarmentAttempt}
           onBackToCloset={returnToCloset}
         />
       );
@@ -406,7 +509,18 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
     return (
       <>
         {onboardModal}
-        <ClosetStage />
+        <ClosetStage
+          onRequestAddGarment={handleAddGarmentAttempt}
+          onOpenAuth={(mode, reason) =>
+            openAccountFrom(
+              'closet',
+              mode,
+              reason === 'favorites_cta'
+                ? 'Sign in or create an account to view and sync your favorite outfits.'
+                : 'Sign in or create an account to keep your avatar and closet past 7 days.',
+            )
+          }
+        />
       </>
     );
   }
@@ -449,6 +563,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
           <GarmentSnapStage
             isActive={stageIndex === 2}
             onGarmentConfirmed={() => goToStage(3)}
+            onRequireAuth={handleAddGarmentAttempt}
           />
         </View>
 
@@ -463,7 +578,7 @@ export function StagedFlowScreen({ navigation }: StagedFlowScreenProps = {}) {
         <View style={[styles.page, { width }]}>
           <RevealStage
             isActive={stageIndex === 4}
-            onAddAnotherGarment={() => goToStage(2)}
+            onAddAnotherGarment={handleAddGarmentAttempt}
           />
         </View>
       </ScrollView>
