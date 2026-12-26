@@ -112,7 +112,7 @@ export async function getHairCardRender(
   opts: { skipMarkerRow?: boolean } = {},
 ): Promise<HairCardRender> {
   await loadDiskCache();
-  const cached = cardCache.get(cardKey(styleId, color));
+  const cached: HairCardRender | undefined = cardCache.get(cardKey(styleId, color));
   if (cached?.status === 'completed') return cached;
 
   if (!opts.skipMarkerRow) {
@@ -135,6 +135,36 @@ export async function getHairCardRender(
       }
     } catch {
       // offline: treat as pending (base stays; retry affordance stands)
+    }
+  }
+  const cachedStatus: string | undefined = cached?.status;
+  // Worker output-contract fallback: the engine writes
+  // hair_plates/<userRef>/<styleId>@<color>.png to the public artifacts
+  // bucket. Prod worker's profiles marker upsert is best-effort
+  // (record_marker absent) — so the card also probes the artifact
+  // directly (HEAD via signed-public-URL pattern) before giving up.
+  if (cachedStatus !== 'completed') {
+    try {
+      const clean = userRef.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+      const artifactPath = `hair_plates/${clean}/${styleId}@${color}.png`;
+      const { data: signed } = await supabase.storage
+        .from('approach2-artifacts')
+        .createSignedUrl(artifactPath, 60 * 60 * 24);
+      if (signed?.signedUrl) {
+        const head = await fetch(signed.signedUrl, { method: 'HEAD' });
+        if (head.ok) {
+          const done: HairCardRender = {
+            status: 'completed',
+            imageUri: signed.signedUrl,
+            error: null,
+          };
+          cardCache.set(cardKey(styleId, color), done);
+          void persistDiskCache();
+          return done;
+        }
+      }
+    } catch {
+      // artifact not there (yet) — stay pending
     }
   }
   return cached ?? { status: 'pending', imageUri: null, error: null };

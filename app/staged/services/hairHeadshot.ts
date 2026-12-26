@@ -26,7 +26,11 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { ImageManipulator } from 'expo-image-manipulator';
+import {
+  ImageManipulator,
+  SaveFormat,
+  manipulateAsync,
+} from 'expo-image-manipulator';
 import { supabase } from '../../../lib/supabase';
 import { Platform } from 'react-native';
 import type { AvatarProfile } from '../types';
@@ -109,7 +113,7 @@ export async function resolveUserHeadshot(
   avatar: AvatarProfile | null,
 ): Promise<UserHeadshot | null> {
   if (!avatar) return null;
-  const sourceUri = pickSourceUri(avatar);
+  let sourceUri = pickSourceUri(avatar);
   if (!sourceUri.trim()) return null;
 
   const key = headshotCacheKeyFor(avatar);
@@ -138,15 +142,33 @@ export async function resolveUserHeadshot(
     await writeCache(cache);
   }
 
+  if (sourceUri && !sourceUri.startsWith('file://')) {
+    // expo-image-manipulator (v14 context API) reads LOCAL files only —
+    // fetch remote sources (Supabase storage avatar twin) to a local
+    // file first; the cropped copy is cached below so this runs once.
+    try {
+      const { File, Paths } = require('expo-file-system');
+      const localTarget = new File(
+        Paths.cache,
+        `hair_headshot_src_${avatar.avatarId}.jpg`,
+      );
+      const dl = await File.downloadFileAsync(sourceUri, localTarget);
+      sourceUri = dl.uri;
+    } catch (err) {
+      console.warn('[hairHeadshot] remote source download failed:', err);
+      return null; // documented fallback (exemplar cards + upload hint)
+    }
+  }
+
   try {
     // Crop: the top HEADSHOT_CROP_FRACTION band, horizontally centered.
     // Source dimensions come from the manipulator itself (single resize
     // first — cropping against a normalized width keeps geometry stable
     // across arbitrary capture resolutions).
-    const normalized = await ImageManipulator.manipulateAsync(
+    const normalized = await manipulateAsync(
       sourceUri,
       [{ resize: { width: HEADSHOT_TARGET_WIDTH } }],
-      { compress: 0.9, format: ImageManipulator.SaveFormat.JPEG },
+      { compress: 0.9, format: SaveFormat.JPEG },
     );
     const cropHeight = Math.max(
       1,
@@ -154,7 +176,7 @@ export async function resolveUserHeadshot(
     );
     const cropWidth = Math.min(normalized.width, HEADSHOT_TARGET_WIDTH);
     const cropX = Math.max(0, Math.round((normalized.width - cropWidth) / 2));
-    const cropped = await ImageManipulator.manipulateAsync(
+    const cropped = await manipulateAsync(
       normalized.uri,
       [
         {
@@ -168,7 +190,7 @@ export async function resolveUserHeadshot(
       ],
       {
         compress: 0.85,
-        format: ImageManipulator.SaveFormat.JPEG,
+        format: SaveFormat.JPEG,
       },
     );
     const headshot: UserHeadshot = {
@@ -203,7 +225,10 @@ export async function uploadUserHeadshot(
   if (headshot.remoteUri) return headshot.remoteUri;
   try {
     const clean = userRef.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-    const path = `hair/${clean}/headshot_${headshot.avatarId}.jpg`;
+    // captures/ prefix is the ONLY anon-writable scope on this bucket
+    // (policy "staged_anon_insert_captures": name like 'captures/%') —
+    // same convention uploadCaptureImage uses for body/garment captures.
+    const path = `captures/hair/${clean}/headshot_${headshot.avatarId}.jpg`;
     const resp = await fetch(headshot.localUri);
     const bytes = await resp.arrayBuffer();
     const { error } = await supabase.storage
