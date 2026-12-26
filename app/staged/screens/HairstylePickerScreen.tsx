@@ -36,10 +36,20 @@ import {
 } from '../services/hairHeadshot';
 import {
   getHairCardRender,
-  hydrateHairCard,
   settleHairCards,
   type HairCardRender,
 } from '../services/hairCardHydration';
+import {
+  RENDER_GATE_MARKER,
+  HAIR_GENERATE_BUTTON_LABEL,
+  HAIR_GENERATE_PENDING_LABEL,
+  HAIR_GENERATE_OFFLINE_MESSAGE,
+  countCompletedHairRenders,
+  hasQueuedHairRenders,
+  probeDeckHairRenders,
+  shouldShowGeneratePreviewsButton,
+  triggerHairPreviewGeneration,
+} from '../services/hairRenderGate';
 import { scheduleHairPreviewsReadyNotification } from '../services/hairNotifications';
 import { useOptionalAuth } from '../../../lib/authContext';
 import type { AvatarProfile } from '../types';
@@ -48,6 +58,7 @@ import type { AvatarProfile } from '../types';
 export const HAIR_PICKER_MARKER = 'Hair v1.2 · Avatar Hairstyles';
 
 const DECK_MARKER = 'Hair v1.2';
+const RENDER_POLL_INTERVAL_MS = 8_000;
 
 type PickerPhase =
   | 'deck' // the swipeable per-user headshot deck (IMMEDIATE — opens before hydration)
@@ -70,9 +81,8 @@ export function HairstylePickerScreen({
   subjectId,
   avatar,
 }: HairstylePickerScreenProps) {
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const cardW = width;
-  const cardH = Math.round(width * 1.22); // head-focused portrait frames
   const { session, loading: authLoading } = useOptionalAuth();
   const authUid = session?.user?.id ?? null;
 
@@ -82,27 +92,53 @@ export function HairstylePickerScreen({
     hairColor: '',
     favorites: [],
   });
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [index, setIndex] = useState(0);
   const [chipByStyle, setChipByStyle] = useState<Record<string, string>>({});
   const [applyStatus, setApplyStatus] = useState('');
   const [applyError, setApplyError] = useState<string | null>(null);
-  // v1.2 per-user deck: headshot base + per-combo hydration state map.
+  // v1.2 per-user deck: headshot base + per-combo read-only hydration map.
   const [headshot, setHeadshot] = useState<UserHeadshot | null>(null);
   const [cardRenders, setCardRenders] = useState<Record<string, HairCardRender>>({});
+  const [initialProbeDone, setInitialProbeDone] = useState(false);
+  const [generatingPreviews, setGeneratingPreviews] = useState(false);
+  const [generationTriggered, setGenerationTriggered] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
   const viewedKeysRef = useRef<Set<string>>(new Set());
+  const hadPendingGenerationRef = useRef(false);
+  const notifiedBatchRef = useRef(false);
   const flatRef = useRef<FlatList<{ id: string; name: string; definition: string }>>(null);
 
   const renderedCount = useMemo(
-    () =>
-      Object.values(cardRenders).filter(
-        (r) => r?.status === 'completed' && Boolean(r.imageUri),
-      ).length,
+    () => countCompletedHairRenders(cardRenders),
     [cardRenders],
   );
+  const queuedPending = useMemo(
+    () => hasQueuedHairRenders(cardRenders),
+    [cardRenders],
+  );
+  const showGenerateButton = shouldShowGeneratePreviewsButton({
+    authLoading,
+    authUid,
+    initialProbeDone,
+    hasAvatar: Boolean(avatar),
+    completedRenderCount: renderedCount,
+  });
+  const isGenerating =
+    generatingPreviews || (renderedCount === 0 && (generationTriggered || queuedPending));
+  const cardH = showGenerateButton
+    ? Math.min(Math.round(width * 1.02), Math.round(height * 0.44))
+    : Math.round(width * 1.22);
 
-  // Reset in-screen render map if the signed-in account changes.
+  // Reset in-screen render map & gate state if the signed-in account changes.
   useEffect(() => {
     setCardRenders({});
+    setInitialProbeDone(false);
+    setGeneratingPreviews(false);
+    setGenerationTriggered(false);
+    setGenerateError(null);
+    hadPendingGenerationRef.current = false;
+    notifiedBatchRef.current = false;
   }, [authUid]);
 
   const activeStyle = HAIRSTYLE_CATALOG[index] ?? HAIRSTYLE_CATALOG[0];
@@ -148,6 +184,8 @@ export function HairstylePickerScreen({
         }
       } catch (err) {
         console.warn('[hairPicker] prefs load failed (deck still browsable):', err);
+      } finally {
+        if (mounted) setPrefsLoaded(true);
       }
     })();
     return () => {
@@ -157,17 +195,55 @@ export function HairstylePickerScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // v1.2 CARD HYDRATION — LAZY ENQUEUE ON VIEW (AUTH-GATED). For the
-  // (style, color) combo the user is actually LOOKING at: wait until auth
-  // session restoration finishes. Always probe the signed-in user's own
-  // `hair_plates/auth_<uid>/` renders first (even if local headshot crop is
-  // unavailable), and only enqueue a new `head_render` when the user has a
-  // local headshot + avatar. Anonymous users never probe private plates or
-  // enqueue head_render jobs — their cards remain clean-headshot pending.
+  // RENDER GATE v1 — INITIAL READ-ONLY DECK PROBE (ZERO ENQUEUES).
+  // Once auth settles and prefs load, inspect cached/stored renders across
+  // the catalog so we know whether the user has any hairstyle renderings
+  // available. Never uploads headshots or enqueues jobs.
+  useEffect(() => {
+    if (authLoading || !prefsLoaded) return;
+    if (!authUid) {
+      setInitialProbeDone(true);
+      return;
+    }
+    let mounted = true;
+    (async () => {
+      try {
+        const userRef = await resolveHairUserId(subjectId);
+        if (!mounted) return;
+        if (!isAuthenticatedHairRef(userRef)) {
+          setInitialProbeDone(true);
+          return;
+        }
+        const colors = prefs.hairColor && prefs.hairColor !== 'black'
+          ? ['black', prefs.hairColor]
+          : ['black'];
+        const probe = await probeDeckHairRenders(userRef, {
+          colors,
+          extraCombos: prefs.favorites,
+        });
+        if (!mounted) return;
+        setCardRenders((prev) => ({ ...prev, ...probe.rendersByCombo }));
+      } catch (err) {
+        console.warn('[hairPicker] initial read-only probe failed:', err);
+      } finally {
+        if (mounted) setInitialProbeDone(true);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [authLoading, authUid, prefsLoaded, prefs.hairColor, prefs.favorites, subjectId]);
+
+  // RENDER GATE v1 — READ-ONLY CARD HYDRATION ON VIEW (ZERO AUTO-ENQUEUE).
+  // Opening the deck, swiping across cards, or tapping color chips ONLY
+  // reads existing cached/stored renders for the signed-in user. New
+  // renders are strictly gated behind explicit button presses
+  // ("Generate my previews" or "Apply"). Anonymous users never probe
+  // private plates.
   useEffect(() => {
     if (!activeStyle) return;
     if (authLoading) return; // wait for Supabase session restore before probing
-    if (!authUid) return; // hard-block anonymous hydration & enqueue
+    if (!authUid) return; // hard-block anonymous hydration
     let mounted = true;
     const combo = `${activeStyle.id}@${activeColor}`;
     viewedKeysRef.current.add(combo);
@@ -178,65 +254,120 @@ export function HairstylePickerScreen({
         const render = await getHairCardRender(userRef, activeStyle.id, activeColor);
         if (!mounted) return;
         setCardRenders((prev) => ({ ...prev, [combo]: render }));
-        if (render.status !== 'completed' && avatar && headshot) {
-          // Fire-and-forget enqueue (no-op when cached/queued/offline/non-auth).
-          void hydrateHairCard(avatar, userRef, activeStyle.id, activeColor, headshot, async (sid, clr) => {
-            if (!mounted) return;
-            const settled = await getHairCardRender(userRef, sid, clr, {
-              skipMarkerRow: true,
-            });
-            if (!mounted) return;
-            if (settled.status === 'completed' && settled.imageUri) {
-              setCardRenders((p) => ({ ...p, [`${sid}@${clr}`]: settled }));
-            }
-            void settleAll(true);
-          });
-        }
       } catch (err) {
-        console.warn('[hairPicker] card hydrate skipped:', err);
+        console.warn('[hairPicker] read-only card hydrate skipped:', err);
       }
     })();
     return () => {
       mounted = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeStyle?.id, activeColor, headshot?.localUri, authLoading, authUid]);
+  }, [activeStyle?.id, activeColor, authLoading, authUid]);
 
-  // v1.2 SETTLE SWEEP (re-focus/re-render): flip previously-queued cards
-  // when workers completed them; when ALL viewed cards have landed, fire
-  // the guarded batch-ready notification.
+  // v1.2 SETTLE SWEEP (read-only re-focus/poll): flip previously-queued
+  // cards when workers complete them; when the deck finishes landing, fire
+  // the guarded batch-ready notification once.
   const settleAll = useCallback(async (maybeNotify: boolean) => {
     try {
-      if (authLoading) return;
-      const viewed = Array.from(viewedKeysRef.current);
-      if (viewed.length === 0) return;
+      if (authLoading || !authUid) return;
       const userRef = await resolveHairUserId(subjectId);
-      const landed = await settleHairCards(userRef, viewed);
-      if (landed > 0) {
-        let completedAll = true;
-        const updates: Record<string, HairCardRender> = {};
-        for (const key of viewed) {
-          const [sid, color] = key.split('@');
-          const r = await getHairCardRender(userRef, sid, color, {
-            skipMarkerRow: true,
-          });
-          updates[key] = r;
-          if (r.status !== 'completed') completedAll = false;
-        }
-        setCardRenders((prev) => ({ ...prev, ...updates }));
-        if (completedAll && maybeNotify) {
-          void scheduleHairPreviewsReadyNotification(viewed.length);
-        }
+      if (!isAuthenticatedHairRef(userRef)) return;
+      const viewed = Array.from(viewedKeysRef.current);
+      if (viewed.length > 0) {
+        await settleHairCards(userRef, viewed);
+      }
+      const colors = activeColor && activeColor !== 'black'
+        ? [activeColor, 'black']
+        : ['black'];
+      const probe = await probeDeckHairRenders(userRef, {
+        colors,
+        extraCombos: viewed,
+      });
+      setCardRenders((prev) => ({ ...prev, ...probe.rendersByCombo }));
+      if (probe.completedCount > 0) {
+        setGenerationTriggered(false);
+      }
+      const activeBatchComplete = HAIRSTYLE_CATALOG.every(
+        (s) => probe.rendersByCombo[`${s.id}@${activeColor}`]?.status === 'completed',
+      );
+      if (
+        activeBatchComplete &&
+        maybeNotify &&
+        hadPendingGenerationRef.current &&
+        !notifiedBatchRef.current
+      ) {
+        notifiedBatchRef.current = true;
+        hadPendingGenerationRef.current = false;
+        void scheduleHairPreviewsReadyNotification(HAIRSTYLE_CATALOG.length);
       }
     } catch {
       // sweep is best-effort
     }
-  }, [subjectId, authLoading]);
+  }, [subjectId, authLoading, authUid, activeColor]);
 
-  // Re-focus settle sweep (picker re-opened / active card changed).
+  // Re-focus settle sweep (active card changed — strictly read-only).
   useEffect(() => {
+    if (!initialProbeDone) return;
     void settleAll(true);
-  }, [activeStyle?.id, settleAll]);
+  }, [activeStyle?.id, initialProbeDone, settleAll]);
+
+  // Live poll while explicit generation jobs are in flight so landed
+  // renders hydrate automatically and hide the Generate button.
+  useEffect(() => {
+    if (!isGenerating && !queuedPending) return;
+    if (authLoading || !authUid) return;
+    const timer = setInterval(() => {
+      void settleAll(true);
+    }, RENDER_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [isGenerating, queuedPending, authLoading, authUid, settleAll]);
+
+  // EXPLICIT RENDER GATE BUTTON HANDLER ("Generate my previews"):
+  // Ensures plate split is queued if missing + enqueues head_render jobs for
+  // the deck style set. Hard-blocks anonymous users.
+  const onGeneratePreviews = useCallback(async () => {
+    if (isGenerating || !avatar || !authUid) return;
+    setGeneratingPreviews(true);
+    setGenerationTriggered(true);
+    hadPendingGenerationRef.current = true;
+    setGenerateError(null);
+    try {
+      const userRef = await resolveHairUserId(subjectId);
+      if (!isAuthenticatedHairRef(userRef)) {
+        setGenerateError('Sign in to generate your private hairstyle previews');
+        setGenerationTriggered(false);
+        return;
+      }
+      const result = await triggerHairPreviewGeneration({
+        avatar,
+        userRef,
+        headshot,
+        targetColor: activeColor,
+        onSettled: (sid, clr) => {
+          void getHairCardRender(userRef, sid, clr, { skipMarkerRow: true }).then(
+            (settled) => {
+              if (settled.status === 'completed' && settled.imageUri) {
+                setCardRenders((p) => ({ ...p, [`${sid}@${clr}`]: settled }));
+              }
+            },
+          );
+        },
+      });
+      setCardRenders((prev) => ({ ...prev, ...result.rendersByCombo }));
+      if (result.combosCompleted.length > 0) {
+        setGenerationTriggered(false);
+      } else if (result.allFailed) {
+        setGenerationTriggered(false);
+        setGenerateError(HAIR_GENERATE_OFFLINE_MESSAGE);
+      }
+    } catch (err) {
+      console.warn('[hairPicker] explicit preview generation failed:', err);
+      setGenerationTriggered(false);
+      setGenerateError(HAIR_GENERATE_OFFLINE_MESSAGE);
+    } finally {
+      setGeneratingPreviews(false);
+    }
+  }, [isGenerating, avatar, authUid, subjectId, headshot, activeColor]);
 
   const onMomentumEnd = useCallback(
     (e: { nativeEvent: { contentOffset: { x: number } } }) => {
@@ -450,15 +581,31 @@ export function HairstylePickerScreen({
                                 Swipe and check back — it keeps retrying
                               </Text>
                             </>
-                          ) : (
+                          ) : isGenerating || render?.error?.startsWith('queued:') ? (
                             <>
                               <Text style={styles.pendingText} numberOfLines={2}>
                                 see it on you — rendering
                               </Text>
                               <Text style={styles.pendingSub} numberOfLines={2}>
-                                {render?.error?.startsWith('queued:')
-                                  ? 'queued — renders when the engine is available'
-                                  : 'your photo, with this hairstyle'}
+                                queued — renders when the engine is available
+                              </Text>
+                            </>
+                          ) : showGenerateButton ? (
+                            <>
+                              <Text style={styles.pendingText} numberOfLines={2}>
+                                Preview not generated yet
+                              </Text>
+                              <Text style={styles.pendingSub} numberOfLines={2}>
+                                Tap {HAIR_GENERATE_BUTTON_LABEL} below
+                              </Text>
+                            </>
+                          ) : (
+                            <>
+                              <Text style={styles.pendingText} numberOfLines={2}>
+                                Not rendered yet
+                              </Text>
+                              <Text style={styles.pendingSub} numberOfLines={2}>
+                                Tap Apply to render this look
                               </Text>
                             </>
                           )}
@@ -503,12 +650,49 @@ export function HairstylePickerScreen({
                 </Text>
               </TouchableOpacity>
             )}
+            {/* EXPLICIT RENDER GATE CTA: visible ONLY when signed-in user has
+                zero hairstyle renderings available. Hides automatically once
+                any render exists or lands. */}
+            {showGenerateButton && (
+              <View style={styles.generateGateWrap} testID="hair-render-gate-container">
+                <TouchableOpacity
+                  testID="hair-generate-previews-btn"
+                  style={[styles.generateBtn, isGenerating && styles.generateBtnBusy]}
+                  onPress={() => void onGeneratePreviews()}
+                  disabled={isGenerating}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isGenerating ? HAIR_GENERATE_PENDING_LABEL : HAIR_GENERATE_BUTTON_LABEL
+                  }
+                >
+                  {isGenerating ? (
+                    <>
+                      <ActivityIndicator size="small" color={STUDIO.inkOnLime} />
+                      <Text style={styles.generateBtnText}>{HAIR_GENERATE_PENDING_LABEL}</Text>
+                    </>
+                  ) : (
+                    <Text style={styles.generateBtnText}>{HAIR_GENERATE_BUTTON_LABEL}</Text>
+                  )}
+                </TouchableOpacity>
+                {generateError && (
+                  <Text style={styles.applyError} testID="hair-generate-error" numberOfLines={2}>
+                    {generateError}
+                  </Text>
+                )}
+                <Text style={styles.renderGateMarker} testID="hair-render-gate-marker">
+                  {RENDER_GATE_MARKER}
+                </Text>
+              </View>
+            )}
             {/* v1.2 progress note: calm hydration accounting. */}
             {headshot != null && (
               <Text style={styles.progressNote} testID="hair-progress-note">
-                {renderedCount >= viewedKeysRef.current.size && renderedCount > 0
-                  ? `All ${renderedCount} viewed styles preview on you`
-                  : `${Math.max(0, viewedKeysRef.current.size - renderedCount)} of ${Math.max(viewedKeysRef.current.size, renderedCount)} styles previewing on you`}
+                {renderedCount > 0
+                  ? `${renderedCount} of ${HAIRSTYLE_CATALOG.length} styles previewing on you`
+                  : isGenerating
+                    ? 'Generating your hairstyle previews…'
+                    : 'No hairstyle previews generated yet'}
               </Text>
             )}
             {headshot == null && avatar == null && (
@@ -559,8 +743,8 @@ export function HairstylePickerScreen({
                 </Text>
               )}
             </TouchableOpacity>
-            <Text style={styles.deckHint}>
-              Swipe for styles · {DECK_MARKER}
+            <Text style={styles.deckHint} testID="hair-deck-hint">
+              Swipe for styles · {DECK_MARKER} · {RENDER_GATE_MARKER}
             </Text>
           </View>
         </>
@@ -759,6 +943,36 @@ const styles = StyleSheet.create({
     color: STUDIO.ctaText,
     fontWeight: '700',
     fontSize: 15,
+  },
+  generateGateWrap: {
+    gap: 4,
+    marginBottom: 2,
+  },
+  generateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.sm,
+    paddingVertical: 14,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.ctaBg,
+    borderWidth: 1,
+    borderColor: STUDIO.ctaBorder,
+  },
+  generateBtnBusy: {
+    opacity: 0.85,
+  },
+  generateBtnText: {
+    color: STUDIO.ctaText,
+    fontWeight: '700',
+    fontSize: 15,
+  },
+  renderGateMarker: {
+    ...MONO_TEXT,
+    fontSize: 10,
+    letterSpacing: 0.5,
+    color: STUDIO.inkMuted,
+    textAlign: 'center',
   },
   applyError: {
     fontSize: 11.5,
