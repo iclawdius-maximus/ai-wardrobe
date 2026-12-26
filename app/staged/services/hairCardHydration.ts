@@ -166,12 +166,14 @@ export async function getHairCardRender(
     for (const ref of candidateRefs) {
       try {
         const artifactPath = `hair_plates/${ref}/${styleId}@${color}.png`;
-        const { data: signed } = await supabase.storage
+        // NOTE: createSignedUrl VALIDATES key existence (errors
+        // 'Object not found' for missing keys — verified). Do NOT add a
+        // HEAD fetch here: RN fetch mishandles HEAD, which broke the
+        // anchor probe on-device while node tests passed.
+        const { data: signed, error: signedErr } = await supabase.storage
           .from('approach2-artifacts')
           .createSignedUrl(artifactPath, 60 * 60 * 24);
-        if (!signed?.signedUrl) continue;
-        const head = await fetch(signed.signedUrl, { method: 'HEAD' });
-        if (!head.ok) continue;
+        if (signedErr || !signed?.signedUrl) continue;
         const done: HairCardRender = {
           status: 'completed',
           imageUri: signed.signedUrl,
