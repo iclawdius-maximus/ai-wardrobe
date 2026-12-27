@@ -456,3 +456,40 @@ def test_worker_claim_covers_segmentation_on_all_whitelisted_gpus_and_bootstrap_
     ).read_text(encoding="utf-8")
     assert "/storage/v1/object/authenticated/" in bootstrap_text
     assert "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" in bootstrap_text
+
+
+def test_spawn_runpod_worker_retries_global_without_network_volume_on_supply_constraint(
+    monkeypatch,
+) -> None:
+    """When EU-RO-1 networkVolumeId hits SUPPLY_CONSTRAINT for A40/L40, retry the
+    same 48GB GPU on global SECURE cloud without networkVolumeId before failing.
+    """
+    from approach2_engine.autoscaler import _spawn_runpod_worker
+
+    calls: List[Dict[str, Any]] = []
+
+    def _fake_gql(_key: str, _query: str, variables: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        inp = dict((variables or {}).get("input") or {})
+        calls.append(inp)
+        if "networkVolumeId" in inp:
+            raise RuntimeError("SUPPLY_CONSTRAINT: no instances in EU-RO-1")
+        return {
+            "data": {
+                "podFindAndDeployOnDemand": {
+                    "id": "pod-a40-global",
+                    "name": inp["name"],
+                    "desiredStatus": "RUNNING",
+                    "costPerHr": 0.59,
+                }
+            }
+        }
+
+    monkeypatch.setattr("approach2_engine.autoscaler._runpod_gql", _fake_gql)
+    cfg = _make_cfg(network_volume_id="z1h1yodfa4")
+    pod = _spawn_runpod_worker(cfg, GPU_A40, "20261227_234000")
+    assert pod["id"] == "pod-a40-global"
+    assert len(calls) == 2
+    assert calls[0].get("networkVolumeId") == "z1h1yodfa4"
+    assert "networkVolumeId" not in calls[1]
+    assert calls[1]["gpuTypeId"] == GPU_A40
+

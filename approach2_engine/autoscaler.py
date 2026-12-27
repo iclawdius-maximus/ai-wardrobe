@@ -401,7 +401,23 @@ def _spawn_runpod_worker(
         "supportPublicIp": True,
         "env": env_vars,
     }
-    resp = _runpod_gql(cfg.runpod_api_key, mut, {"input": pod_input})
+    try:
+        resp = _runpod_gql(cfg.runpod_api_key, mut, {"input": pod_input})
+    except Exception as exc:
+        if cfg.network_volume_id and _is_supply_constraint_error(exc):
+            # EU-RO-1 network volume pins RunPod placement to a single DC; when
+            # that DC has 0 instances of a whitelisted 48GB GPU (A40/L40), retry
+            # global SECURE cloud without networkVolumeId (local 120GB /workspace).
+            fallback_input = {k: v for k, v in pod_input.items() if k != "networkVolumeId"}
+            logger.warning(
+                "spawn on %s with networkVolumeId=%s hit SUPPLY_CONSTRAINT; "
+                "retrying global SECURE cloud without network volume",
+                gpu_id,
+                cfg.network_volume_id,
+            )
+            resp = _runpod_gql(cfg.runpod_api_key, mut, {"input": fallback_input})
+        else:
+            raise
     return resp["data"]["podFindAndDeployOnDemand"]
 
 
