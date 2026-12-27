@@ -49,11 +49,22 @@ MANAGED_POD_PREFIX = "a2-worker-as-"
 GPU_L40 = "NVIDIA L40"
 GPU_A100_80 = "NVIDIA A100 80GB PCIe"
 GPU_4090 = "NVIDIA GeForce RTX 4090"
-# Ordered mosaic-free GPU availability ladder for pose jobs:
-# Tier 1: L40 48GB ($0.82/hr, int8 + BF16 skip-modules, arcface 0.77-0.85)
-# Tier 2: A100 80GB PCIe ($1.19/hr, full bf16 H3 oracle, arcface ~0.99)
-# Tier 3: wait (`waiting_l40`) — never burn a 24GB 4090 on mosaic-prone NF4 pose renders.
-POSE_GPU_LADDER: tuple[str, ...] = (GPU_L40, GPU_A100_80)
+GPU_A40 = "NVIDIA A40"
+GPU_L4 = "NVIDIA L4"
+GPU_3090 = "NVIDIA GeForce RTX 3090"
+GPU_A6000 = "NVIDIA RTX A6000"
+GPU_PRO_4500 = "NVIDIA RTX PRO 4500"
+# J directive 2026-12-26 22:16: ONLY these GPU families may ever be spawned
+# or kept, and NO pod may cost more than $1.00/hr. A100-80 (billed $2.09/hr
+# on the real account) is therefore BANNED despite being in the old ladder.
+GPU_WHITELIST_LABELS: frozenset[str] = frozenset(
+    {"L40", "A40", "L4", "RTX-4090", "RTX-3090", "RTX-PRO-4500", "RTX-A6000"}
+)
+MAX_POD_COST_USD_HR: float = 1.0
+# Ordered mosaic-free GPU availability ladder for pose/head jobs:
+# Tier 1: L40 48GB ($0.82/hr) — J directive 2026-12-26: whitelist + \$1/hr cap.
+# Tier 2: wait (`waiting_l40`) — A100-80 ($2.09/hr billed) is BANNED.
+POSE_GPU_LADDER: tuple[str, ...] = (GPU_L40,)
 POSE_L40_JOB_TYPES = frozenset({"avatar_pose", "garment_pose_render"})
 # Hair v1.2 (2026-12-25, v104): `head_render` runs the same Track-1 Qwen edit
 # at headshot scale. On the 24GB RTX 4090 the mosaic-free int8 config OOMs at
@@ -76,12 +87,34 @@ def gpu_label_for_type(gpu_id: str) -> str:
         return "L40"
     if "4090" in g:
         return "RTX-4090"
+    if "A40" in g:
+        return "A40"
+    if "3090" in g:
+        return "RTX-3090"
+    if "A6000" in g:
+        return "RTX-A6000"
+    if "4500" in g:
+        return "RTX-PRO-4500"
+    if "L4" in g:
+        return "L4"
     return str(gpu_id or "").strip() or "UNKNOWN"
+
+
+def _render_gpu_compliant(gpu_id: str, cost_per_hr: object = None) -> bool:
+    """J directive 2026-12-26 22:16: ONLY whitelisted families, NEVER > $1.00/hr."""
+    if gpu_label_for_type(gpu_id) not in GPU_WHITELIST_LABELS:
+        return False
+    try:
+        if cost_per_hr is not None and float(cost_per_hr) > MAX_POD_COST_USD_HR:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def _is_pose_capable_gpu(gpu_id: str) -> bool:
     """Return True when `gpu_id` (or RunPod display name) can run mosaic-free pose jobs."""
-    return gpu_label_for_type(gpu_id) in ("L40", "A100-80")
+    return gpu_label_for_type(gpu_id) in ("L40",)
 
 
 def _is_supply_constraint_error(exc: Exception) -> bool:
@@ -756,6 +789,24 @@ class RunPodAutoscaler:
                     self._log(f"pod {pid} no longer active on RunPod; removing from pool")
                     self._managed_pods.pop(pid, None)
 
+            # J directive 2026-12-26 22:16: instance-management compliance —
+            # terminate ANY pod (spawned or adopted) on a non-whitelisted GPU
+            # family or above the $1.00/hr cap, every tick, unconditionally.
+            for pid in list(self._managed_pods.keys()):
+                mp = self._managed_pods.get(pid)
+                if mp is None:
+                    continue
+                if not _render_gpu_compliant(mp.gpu_id, mp.cost_per_hr):
+                    self._log(
+                        f"COMPLIANCE KILL pod id={pid} gpu='" + "' + mp.gpu_id + '" + "' "
+                        f"cost=${float(mp.cost_per_hr or 0):.2f}/hr — non-whitelisted family or over $1.00/hr cap"
+                    )
+                    try:
+                        _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
+                    except Exception as term_exc:
+                        self._log(f"WARN podTerminate({pid}) failed (compliance): {term_exc}")
+                    self._managed_pods.pop(pid, None)
+
             # 2. Inspect Supabase job queue
             pending = self.store.list_pending_queued_jobs()
             active = self.store.list_active_jobs()
@@ -785,25 +836,22 @@ class RunPodAutoscaler:
                 if self._blocked_pending_since is not None
                 else 0.0
             )
+            # J directive 2026-12-26 22:16 (corrects the 2026-12-26 fuse): the
+            # app-open heartbeat must NOT exempt blocked-idle pods. Keep-alive
+            # protects pods only while work actively runs — pods idling against
+            # undispatchable jobs (GPU cooldown, tier exhaustion) terminate even
+            # with the app open; the work re-dispatches when supply returns.
             blocked_idle_fuse = (
                 blocked_pending
                 and bool(self._managed_pods)
                 and blocked_for >= blocked_limit
-                and not self.fresh_heartbeat_subjects(now=ts)
             )
             if blocked_idle_fuse:
-                hb_ages_bi = {
-                    k: round(ts - v, 1) for k, v in list(self._heartbeats.items())
-                }
-                fuse_reason_bi = (
-                    f"last heartbeat {max(hb_ages_bi.values()):.0f}s ago"
-                    if hb_ages_bi
-                    else "no heartbeats recorded"
-                )
                 self._log(
                     f"BLOCKED-IDLE FUSE: {len(pending)} pending job(s) with nothing "
-                    f"running for {blocked_for:.0f}s (limit {blocked_limit:.0f}s; "
-                    f"{fuse_reason_bi}); terminating {len(self._managed_pods)} idle pod(s)"
+                    f"running for {blocked_for:.0f}s (limit {blocked_limit:.0f}s; app-open "
+                    f"keep-alive does not exempt blocked-idle pods); "
+                    f"terminating {len(self._managed_pods)} idle pod(s)"
                 )
                 for mp in list(self._managed_pods.values()):
                     pid = mp.pod_id
@@ -869,6 +917,11 @@ class RunPodAutoscaler:
                         candidate_gpus = [GPU_L40, GPU_4090]
                     else:
                         candidate_gpus = [GPU_4090, GPU_L40]
+                    # J directive 2026-12-26 22:16: never attempt non-whitelisted tiers
+                    candidate_gpus = [
+                        g for g in candidate_gpus
+                        if gpu_label_for_type(g) in GPU_WHITELIST_LABELS
+                    ]
 
                     spawned_pod: Optional[Dict[str, Any]] = None
                     used_gpu = desired_gpu
@@ -922,6 +975,9 @@ class RunPodAutoscaler:
                         tier_status[gpu] = "dry(no_pod_id)"
 
                     if spawned_pod and spawned_pod.get("id"):
+                        # J directive 2026-12-26 22:16: non-compliant spawns are
+                        # killed by the per-tick compliance sweep below (E3) —
+                        # registered then terminated within one poll interval.
                         pid = str(spawned_pod["id"])
                         used_label = gpu_label_for_type(used_gpu)
                         self._managed_pods[pid] = ManagedPod(
