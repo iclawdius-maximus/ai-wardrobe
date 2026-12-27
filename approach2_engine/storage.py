@@ -43,6 +43,8 @@ def _utc_now() -> str:
 
 
 AUTOSCALER_SPAWN_LEASE_SUBJECT_ID = "__autoscaler_spawn_lease__"
+AUTOSCALER_SPAWN_LEASE_RELEASED_TAG = "lease:released"
+AUTOSCALER_HEARTBEAT_SUBJECT_ID = "__autoscaler_heartbeat__"
 
 
 def subject_id_from_avatar_id(avatar_id: str) -> Optional[str]:
@@ -230,6 +232,105 @@ class Approach2Repository:
             return self._select_one("approach2_subjects", {"subject_id": f"eq.{subject_id}"})
         return self._subjects.get(subject_id)
 
+    def read_autoscaler_heartbeats(self) -> tuple[Dict[str, float], Dict[str, float]]:
+        """Read shared cross-engine autoscaler heartbeat state from Postgres.
+
+        Uses `approach2_subjects` row `subject_id='__autoscaler_heartbeat__'` and
+        its `measurements_cm` JSONB column (zero schema changes; immune to the
+        `trg_approach2_subjects_updated_at` BEFORE UPDATE trigger).
+        Returns `(heartbeats, released)` maps of `{subject_key: epoch_ts}`.
+        Never raises.
+        """
+        row: Optional[Dict[str, Any]] = None
+        if not self.use_supabase or self.session is None:
+            row = self._subjects.get(AUTOSCALER_HEARTBEAT_SUBJECT_ID)
+        else:
+            try:
+                row = self._select_one(
+                    "approach2_subjects",
+                    {"subject_id": f"eq.{AUTOSCALER_HEARTBEAT_SUBJECT_ID}"},
+                )
+            except Exception:
+                return {}, {}
+        if not isinstance(row, dict):
+            return {}, {}
+        blob = row.get("measurements_cm")
+        if not isinstance(blob, dict):
+            return {}, {}
+        raw_hb = blob.get("heartbeats")
+        raw_rel = blob.get("released")
+        hb: Dict[str, float] = {}
+        rel: Dict[str, float] = {}
+        if isinstance(raw_hb, dict):
+            for k, v in raw_hb.items():
+                try:
+                    hb[str(k)] = float(v)
+                except (TypeError, ValueError):
+                    pass
+        if isinstance(raw_rel, dict):
+            for k, v in raw_rel.items():
+                try:
+                    rel[str(k)] = float(v)
+                except (TypeError, ValueError):
+                    pass
+        return hb, rel
+
+    def _write_autoscaler_heartbeats(
+        self,
+        heartbeats: Dict[str, float],
+        released: Dict[str, float],
+        *,
+        now_ts: float,
+    ) -> None:
+        cutoff = now_ts - 600.0
+        pruned_hb = {k: v for k, v in heartbeats.items() if v >= cutoff}
+        pruned_rel = {k: v for k, v in released.items() if v >= cutoff}
+        payload = {
+            "subject_id": AUTOSCALER_HEARTBEAT_SUBJECT_ID,
+            "measurements_cm": {
+                "heartbeats": pruned_hb,
+                "released": pruned_rel,
+            },
+            "updated_at": datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat(),
+        }
+        if not self.use_supabase or self.session is None:
+            self._subjects[AUTOSCALER_HEARTBEAT_SUBJECT_ID] = payload
+            return
+        try:
+            self._upsert("approach2_subjects", payload)
+        except Exception:
+            pass
+
+    def record_autoscaler_heartbeat(
+        self,
+        subject_key: str,
+        ts: Optional[float] = None,
+    ) -> None:
+        """Persist a foreground keep-alive heartbeat into shared Postgres state."""
+        key = (subject_key or "").strip() or "__global__"
+        now_ts = float(ts if ts is not None else time.time())
+        hb, rel = self.read_autoscaler_heartbeats()
+        if now_ts >= hb.get(key, 0.0):
+            hb[key] = now_ts
+        if key in rel and rel[key] <= now_ts:
+            rel.pop(key, None)
+        self._write_autoscaler_heartbeats(hb, rel, now_ts=now_ts)
+
+    def release_autoscaler_heartbeat(
+        self,
+        subject_key: str,
+        ts: Optional[float] = None,
+    ) -> None:
+        """Persist an explicit keep-alive release into shared Postgres state."""
+        key = (subject_key or "").strip() or "__global__"
+        now_ts = float(ts if ts is not None else time.time())
+        hb, rel = self.read_autoscaler_heartbeats()
+        if hb.get(key, 0.0) <= now_ts:
+            hb.pop(key, None)
+        if now_ts >= rel.get(key, 0.0):
+            rel[key] = now_ts
+        self._write_autoscaler_heartbeats(hb, rel, now_ts=now_ts)
+
     def try_acquire_autoscaler_spawn_lease(
         self,
         owner_id: str,
@@ -243,6 +344,11 @@ class Approach2Repository:
         multiple Fly machines) from both seeing 0 live pods at the same second and
         double-spawning for a single tap's batch (traced live 2026-12-27T17:13:24Z).
         Uses `approach2_subjects` row `subject_id='__autoscaler_spawn_lease__'`.
+
+        Note: `trg_approach2_subjects_updated_at` (BEFORE UPDATE) overwrites
+        `updated_at = now()` on every UPDATE, so early release sets
+        `avatar_id = 'lease:released'` and acquisition matches EITHER an expired
+        TTL (`updated_at < cutoff`) OR an explicitly released/empty `avatar_id`.
         """
         ts = float(now if now is not None else time.time())
         ttl = max(1.0, float(ttl_sec))
@@ -253,8 +359,10 @@ class Approach2Repository:
         if not self.use_supabase or self.session is None:
             existing = self._subjects.get(AUTOSCALER_SPAWN_LEASE_SUBJECT_ID)
             if existing is not None:
+                prev_tag = str(existing.get("avatar_id") or "")
+                is_released = prev_tag in ("", AUTOSCALER_SPAWN_LEASE_RELEASED_TAG)
                 prev_ts = existing.get("_lease_ts")
-                if isinstance(prev_ts, (int, float)) and (ts - prev_ts) < ttl:
+                if not is_released and isinstance(prev_ts, (int, float)) and (ts - prev_ts) < ttl:
                     return False
             self._subjects[AUTOSCALER_SPAWN_LEASE_SUBJECT_ID] = {
                 "subject_id": AUTOSCALER_SPAWN_LEASE_SUBJECT_ID,
@@ -269,7 +377,11 @@ class Approach2Repository:
                 self._rest("approach2_subjects"),
                 params={
                     "subject_id": f"eq.{AUTOSCALER_SPAWN_LEASE_SUBJECT_ID}",
-                    "updated_at": f"lt.{cutoff_iso}",
+                    "or": (
+                        f"(updated_at.lt.{cutoff_iso},"
+                        f"avatar_id.eq.{AUTOSCALER_SPAWN_LEASE_RELEASED_TAG},"
+                        f"avatar_id.is.null)"
+                    ),
                 },
                 headers={"Prefer": "return=representation"},
                 json={"avatar_id": lease_tag, "updated_at": now_iso},
@@ -298,11 +410,17 @@ class Approach2Repository:
             return True
 
     def release_autoscaler_spawn_lease(self, owner_id: str) -> None:
-        """Best-effort early release of the distributed spawn lease on failed spawn."""
+        """Best-effort early release of the distributed spawn lease on failed spawn.
+
+        Marks `avatar_id = 'lease:released'` rather than relying on `updated_at`
+        because `trg_approach2_subjects_updated_at` overwrites `updated_at = now()`
+        on every UPDATE in Postgres.
+        """
         lease_tag = f"lease:{owner_id}"
         if not self.use_supabase or self.session is None:
             existing = self._subjects.get(AUTOSCALER_SPAWN_LEASE_SUBJECT_ID)
             if existing is not None and existing.get("avatar_id") == lease_tag:
+                existing["avatar_id"] = AUTOSCALER_SPAWN_LEASE_RELEASED_TAG
                 existing["_lease_ts"] = 0.0
                 existing["updated_at"] = "1970-01-01T00:00:00+00:00"
             return
@@ -314,7 +432,7 @@ class Approach2Repository:
                     "avatar_id": f"eq.{lease_tag}",
                 },
                 headers={"Prefer": "return=minimal"},
-                json={"updated_at": "1970-01-01T00:00:00+00:00"},
+                json={"avatar_id": AUTOSCALER_SPAWN_LEASE_RELEASED_TAG},
                 timeout=min(self.timeout, 10),
             )
         except Exception:

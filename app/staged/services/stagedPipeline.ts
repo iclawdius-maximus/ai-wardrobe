@@ -46,10 +46,21 @@ export const ENGINE_BASE_URL = (
   .trim()
   .replace(/\/+$/, '');
 
+export const ENGINE_V2_BASE_URL = (
+  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_APPROACH2_ENGINE_V2_URL) ||
+  'https://ai-wardrobe-approach2-engine-v2.fly.dev'
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+export const KEEP_ALIVE_ENGINE_URLS: readonly string[] = Array.from(
+  new Set([ENGINE_BASE_URL, ENGINE_V2_BASE_URL].filter(Boolean)),
+);
+
 export const POLL_INTERVAL_MS = 10_000;
 export const DIGITIZE_POLL_INTERVAL_MS = 2_000;
 export const LIVE_STAGE_POLL_INTERVAL_MS = 2_000;
-export const KEEP_ALIVE_INTERVAL_MS = 60_000;
+export const KEEP_ALIVE_INTERVAL_MS = 45_000; // <60s so both engines stay well inside the 120s hard-fuse window
 export const ENGINE_POST_TIMEOUT_MS = 45_000; // hard cap on engine submits — stalled fetches never hang the stage
 
 function withPostTimeout(signal?: AbortSignal): AbortSignal {
@@ -349,37 +360,45 @@ export function prewarmOnboardingPod(): void {
 }
 
 /**
- * Pod keep-alive (J 2026-12-05 always-warm directive): fire-and-forget POST /v2/prewarm
- * on app launch, foreground-refocus, and every 60s while AppState === 'active'.
- * Engine contract: refreshes the 180s keep-alive grant (protects max 1 warm pod);
- * no live worker pod -> spawn one; >=1 already live -> no-op spawnwise. Never throws.
+ * Pod keep-alive (J 2026-12-05 always-warm directive; 2026-12-27 dual-engine fix):
+ * fire-and-forget POST /v2/prewarm to BOTH paired Fly engines on app launch,
+ * hairstyle deck / staged flow foreground, and every <60s while active.
+ * Engine contract: refreshes the 120s keep-alive grant (and persists it to
+ * shared Postgres state); no live worker pod -> spawn one (CAS-leased so at
+ * most one engine spawns); >=1 already live -> no-op spawnwise. Never throws.
  */
 export function sendPodKeepAlive(subjectId?: string): void {
   const body = subjectId?.trim() ? JSON.stringify({ subject_id: subjectId.trim() }) : '{}';
-  void fetch(`${ENGINE_BASE_URL}/v2/prewarm`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body,
-  }).catch(() => {
-    // Keep-alive is best-effort only; job-time fallback autoscaling still exists.
-  });
+  for (const baseUrl of KEEP_ALIVE_ENGINE_URLS) {
+    void fetch(`${baseUrl}/v2/prewarm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      signal: withPostTimeout(),
+    }).catch(() => {
+      // Keep-alive is best-effort only; job-time fallback autoscaling still exists.
+    });
+  }
 }
 
 /**
- * Release always-warm protection (Spec §2): fire-and-forget POST /v2/prewarm/release
- * on AppState -> background. Engine marks heartbeat stale immediately so the pod
- * falls back to its normal 60s idle countdown. Never spawns anything; never throws.
+ * Release always-warm protection (Spec §2; 2026-12-27 dual-engine fix):
+ * fire-and-forget POST /v2/prewarm/release to BOTH paired Fly engines on
+ * AppState -> background. Engine marks heartbeat stale immediately (locally
+ * and in shared Postgres state). Never spawns anything; never throws.
  */
 export function releasePodKeepAlive(subjectId?: string): void {
   const body = subjectId?.trim() ? JSON.stringify({ subject_id: subjectId.trim() }) : '{}';
-  void fetch(`${ENGINE_BASE_URL}/v2/prewarm/release`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body,
-    keepalive: true,
-  }).catch(() => {
-    // Release is best-effort; stale heartbeat timeout (180s) provides server fallback.
-  });
+  for (const baseUrl of KEEP_ALIVE_ENGINE_URLS) {
+    void fetch(`${baseUrl}/v2/prewarm/release`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      keepalive: true,
+    }).catch(() => {
+      // Release is best-effort; stale heartbeat timeout (120s) provides server fallback.
+    });
+  }
 }
 
 /**

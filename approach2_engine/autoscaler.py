@@ -78,6 +78,11 @@ HAIR_L40_JOB_TYPES = frozenset({"head_render"})
 MOSAIC_FREE_L40_JOB_TYPES = POSE_L40_JOB_TYPES | HAIR_L40_JOB_TYPES
 GPU_SUPPLY_COOLDOWN_SEC: float = 600.0
 POSE_WAIT_TELEMETRY_SEC: float = 300.0
+# Bootstrap grace window on the heartbeat hard fuse (2026-12-27 cold-start fix):
+# RunPod worker pods take ~4-6 min to pull weights and load models before they
+# can claim a job. Heartbeat staleness alone must not kill a pod inside this
+# grace window; stale AND past grace -> kill.
+BOOTSTRAP_GRACE_SEC: float = 480.0
 # J directive 2026-12-27 (one-instance invariant): consecutive pending jobs for
 # the same user/subject created within this window belong to ONE enqueue burst
 # (e.g. a single tap of "Generate my previews" enqueuing 1-2 segmentation +
@@ -615,6 +620,56 @@ class RunPodAutoscaler:
         self._spawn_lease_ttl_sec: float = float(
             getattr(cfg, "autoscaler_spawn_lease_ttl_sec", 25.0)
         )
+        # Track pod IDs already logged as skipped by hard-fuse bootstrap grace (once per pod)
+        self._bootstrap_grace_logged: set[str] = set()
+
+    def _pod_created_at(self, mp: ManagedPod) -> float:
+        """Return best-known UTC creation timestamp for a managed/adopted pod."""
+        if not mp.adopted and mp.spawned_at:
+            return float(mp.spawned_at)
+        name_ts = _parse_pod_name_timestamp(mp.name)
+        if name_ts is not None:
+            return name_ts
+        return float(mp.spawned_at)
+
+    def _bootstrap_grace_sec(self) -> float:
+        val = getattr(self.cfg, "autoscaler_bootstrap_grace_sec", BOOTSTRAP_GRACE_SEC)
+        try:
+            return max(0.0, float(val if val is not None else BOOTSTRAP_GRACE_SEC))
+        except (TypeError, ValueError):
+            return BOOTSTRAP_GRACE_SEC
+
+    def _partition_pods_for_hard_fuse(
+        self,
+        pods: List[ManagedPod],
+        *,
+        ts: float,
+        fuse_reason: str,
+        context: str = "",
+    ) -> tuple[List[ManagedPod], List[ManagedPod]]:
+        """Split pods into (killable, skipped_in_bootstrap_grace).
+
+        A pod younger than `autoscaler_bootstrap_grace_sec` (~8 min) is skipped
+        by the heartbeat hard fuse (logged once per pod, not spammy). Stale AND
+        past grace -> killable.
+        """
+        grace_sec = self._bootstrap_grace_sec()
+        killable: List[ManagedPod] = []
+        skipped: List[ManagedPod] = []
+        ctx_suffix = f" ({context})" if context else ""
+        for mp in pods:
+            age_sec = max(0.0, ts - self._pod_created_at(mp))
+            if grace_sec > 0 and age_sec < grace_sec:
+                skipped.append(mp)
+                if mp.pod_id not in self._bootstrap_grace_logged:
+                    self._bootstrap_grace_logged.add(mp.pod_id)
+                    self._log(
+                        f"HARD FUSE skipped bootstrapping pod id={mp.pod_id} "
+                        f"age={age_sec:.0f}s < grace={grace_sec:.0f}s{ctx_suffix} ({fuse_reason})"
+                    )
+            else:
+                killable.append(mp)
+        return killable, skipped
 
     def is_gpu_in_cooldown(self, gpu_id: str, *, now: Optional[float] = None) -> bool:
         """Return True if `gpu_id` recently failed with SUPPLY_CONSTRAINT within cooldown."""
@@ -699,11 +754,17 @@ class RunPodAutoscaler:
         *,
         now: Optional[float] = None,
     ) -> float:
-        """Record foreground app keep-alive heartbeat (in-memory + best-effort Supabase)."""
+        """Record foreground app keep-alive heartbeat (in-memory + shared Postgres state)."""
         ts = float(now if now is not None else time.time())
         sid = str(subject_id or "").strip()
         key = sid or "__global__"
         self._heartbeats[key] = ts
+        record_shared = getattr(self.store, "record_autoscaler_heartbeat", None)
+        if callable(record_shared):
+            try:
+                record_shared(key, ts)
+            except Exception:
+                pass
         if sid:
             try:
                 self.store.touch_subject_heartbeat(
@@ -714,9 +775,37 @@ class RunPodAutoscaler:
                 pass
         return ts
 
+    def _sync_shared_heartbeats(self) -> None:
+        """Merge cross-engine shared Postgres heartbeats + releases into local cache."""
+        read_shared = getattr(self.store, "read_autoscaler_heartbeats", None)
+        if not callable(read_shared):
+            return
+        try:
+            shared_hb, shared_rel = read_shared()
+        except Exception:
+            return
+        if isinstance(shared_hb, dict):
+            for key, shared_ts in shared_hb.items():
+                try:
+                    sts = float(shared_ts)
+                except (TypeError, ValueError):
+                    continue
+                rel_ts = float(shared_rel.get(key, 0.0)) if isinstance(shared_rel, dict) else 0.0
+                if sts > rel_ts and sts > self._heartbeats.get(key, 0.0):
+                    self._heartbeats[key] = sts
+        if isinstance(shared_rel, dict):
+            for key, rel_ts in shared_rel.items():
+                try:
+                    rts = float(rel_ts)
+                except (TypeError, ValueError):
+                    continue
+                if key in self._heartbeats and rts >= self._heartbeats[key]:
+                    self._heartbeats.pop(key, None)
+
     def fresh_heartbeat_subjects(self, now: Optional[float] = None) -> List[str]:
         """Return subject keys with fresh heartbeats (<= autoscaler_heartbeat_fresh_sec), pruning stale."""
         ts = float(now if now is not None else time.time())
+        self._sync_shared_heartbeats()
         fresh_window = float(getattr(self.cfg, "autoscaler_heartbeat_fresh_sec", 120))
         fresh: List[str] = []
         for key, last_ts in list(self._heartbeats.items()):
@@ -738,23 +827,29 @@ class RunPodAutoscaler:
     ) -> Dict[str, Any]:
         """Withdraw keep-alive protection immediately when app backgrounds.
 
-        NEVER spawns any pod. Marks the subject's heartbeat stale immediately;
-        if no fresh heartbeats remain, the 2-minute hard fuse fires in the very
-        next reconcile tick and terminates all managed pods.
+        NEVER spawns any pod. Marks the subject's heartbeat stale immediately
+        (locally and in shared Postgres state); if no fresh heartbeats remain,
+        the hard fuse fires in the very next reconcile tick for pods past the
+        bootstrap grace window.
         """
+        ts = float(now if now is not None else time.time())
         sid = str(subject_id or "").strip()
-        if sid:
-            self._heartbeats.pop(sid, None)
-        else:
-            self._heartbeats.pop("__global__", None)
+        key = sid or "__global__"
+        self._heartbeats.pop(key, None)
+        release_shared = getattr(self.store, "release_autoscaler_heartbeat", None)
+        if callable(release_shared):
+            try:
+                release_shared(key, ts)
+            except Exception:
+                pass
 
-        remaining = self.fresh_heartbeat_subjects(now=now)
+        remaining = self.fresh_heartbeat_subjects(now=ts)
         if not remaining:
             for mp in self._managed_pods.values():
                 mp.prewarm_released = True
             self._log(
                 f"keep-alive released (subject={sid or 'global'}); "
-                f"hard fuse armed - next tick with 0 fresh heartbeats terminates all pods"
+                f"hard fuse armed - next tick with 0 fresh heartbeats terminates eligible pods"
             )
         return {
             "ok": True,
@@ -818,11 +913,12 @@ class RunPodAutoscaler:
                     if pid in self._managed_pods:
                         continue
                     gpu_name = str(((p.get("machine") or {}).get("gpuDisplayName")) or GPU_4090)
+                    parsed_ts = _parse_pod_name_timestamp(name)
                     self._managed_pods[pid] = ManagedPod(
                         pod_id=pid,
                         name=name,
                         gpu_id=gpu_name,
-                        spawned_at=time.time(),
+                        spawned_at=parsed_ts if parsed_ts is not None else time.time(),
                         cost_per_hr=p.get("costPerHr"),
                         adopted=True,
                     )
@@ -894,23 +990,8 @@ class RunPodAutoscaler:
                     "heartbeat_fresh": True,
                 }
 
-            acquire_lease = getattr(self.store, "try_acquire_autoscaler_spawn_lease", None)
-            release_lease = getattr(self.store, "release_autoscaler_spawn_lease", None)
-            if callable(acquire_lease):
-                if not acquire_lease(
-                    self._instance_id, ttl_sec=self._spawn_lease_ttl_sec, now=ts
-                ):
-                    self._log("prewarm spawn skipped: distributed spawn lease held by peer engine")
-                    return {
-                        "ok": True,
-                        "result": "spawn_throttled_peer_lease",
-                        "heartbeat_fresh": True,
-                    }
-
             if gpu_id:
                 if gpu_label_for_type(gpu_id) not in GPU_WHITELIST_LABELS:
-                    if callable(release_lease):
-                        release_lease(self._instance_id)
                     return {
                         "ok": False,
                         "error": f"GPU '{gpu_id}' is not in GPU_WHITELIST_LABELS",
@@ -925,56 +1006,83 @@ class RunPodAutoscaler:
                     if gpu_label_for_type(g) in GPU_WHITELIST_LABELS
                 ]
 
-            run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_pw"
-            bootstrap_path = self._get_bootstrap_path()
-            spawned: Optional[Dict[str, Any]] = None
-            used_gpu: Optional[str] = None
-            last_exc: Optional[Exception] = None
+            if not any(not self.is_gpu_in_cooldown(g, now=ts) for g in candidate_gpus):
+                return {
+                    "ok": False,
+                    "error": "all candidate GPUs in supply cooldown",
+                    "heartbeat_fresh": True,
+                }
 
-            for gpu in candidate_gpus:
-                if self.is_gpu_in_cooldown(gpu, now=ts):
-                    continue
-                try:
-                    resp = _spawn_runpod_worker(self.cfg, gpu, run_id, bootstrap_path)
-                except Exception as exc:
-                    last_exc = exc
-                    if _is_supply_constraint_error(exc):
-                        self.record_gpu_supply_failure(gpu, now=ts)
-                        continue
-                    if callable(release_lease):
-                        release_lease(self._instance_id)
-                    self._last_error = f"prewarm spawn: {exc}"
-                    self._log(f"ERROR prewarm spawn failed: {exc}")
-                    return {"ok": False, "error": str(exc)}
-                if resp and resp.get("id"):
-                    spawned = resp
-                    used_gpu = gpu
-                    self.clear_gpu_supply_failure(gpu)
-                    break
-                self.record_gpu_supply_failure(gpu, now=ts)
-
-            if spawned and spawned.get("id") and used_gpu:
-                pid = str(spawned["id"])
-                self._managed_pods[pid] = ManagedPod(
-                    pod_id=pid,
-                    name=str(spawned.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
-                    gpu_id=used_gpu,
-                    spawned_at=ts,
-                    cost_per_hr=spawned.get("costPerHr"),
+            acquire_lease = getattr(self.store, "try_acquire_autoscaler_spawn_lease", None)
+            release_lease = getattr(self.store, "release_autoscaler_spawn_lease", None)
+            lease_held = False
+            if callable(acquire_lease):
+                lease_held = bool(
+                    acquire_lease(
+                        self._instance_id, ttl_sec=self._spawn_lease_ttl_sec, now=ts
+                    )
                 )
-                self._last_spawn_ts = ts
-                # A prewarm pod gets its full linger window from spawn (J 2026-12-24):
-                # it services the next ~180s of activity; if nothing arrives it dies.
-                self._last_job_activity_ts = ts
-                self._log(f"PREWARMED pod id={pid} gpu='{used_gpu}' (always-warm keepalive)")
-                return {"ok": True, "pod_id": pid, "gpu": used_gpu, "heartbeat_fresh": True}
-            if callable(release_lease):
-                release_lease(self._instance_id)
-            if last_exc is not None:
-                self._last_error = f"prewarm spawn: {last_exc}"
-                self._log(f"ERROR prewarm spawn failed: {last_exc}")
-                return {"ok": False, "error": str(last_exc)}
-            return {"ok": False, "error": "spawn returned no pod id"}
+                if not lease_held:
+                    self._log("prewarm spawn skipped: distributed spawn lease held by peer engine")
+                    return {
+                        "ok": True,
+                        "result": "spawn_throttled_peer_lease",
+                        "heartbeat_fresh": True,
+                    }
+
+            did_spawn = False
+            try:
+                run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_pw"
+                bootstrap_path = self._get_bootstrap_path()
+                spawned: Optional[Dict[str, Any]] = None
+                used_gpu: Optional[str] = None
+                last_exc: Optional[Exception] = None
+
+                for gpu in candidate_gpus:
+                    if self.is_gpu_in_cooldown(gpu, now=ts):
+                        continue
+                    try:
+                        resp = _spawn_runpod_worker(self.cfg, gpu, run_id, bootstrap_path)
+                    except Exception as exc:
+                        last_exc = exc
+                        if _is_supply_constraint_error(exc):
+                            self.record_gpu_supply_failure(gpu, now=ts)
+                            continue
+                        self._last_error = f"prewarm spawn: {exc}"
+                        self._log(f"ERROR prewarm spawn failed: {exc}")
+                        return {"ok": False, "error": str(exc)}
+                    if resp and resp.get("id"):
+                        spawned = resp
+                        used_gpu = gpu
+                        self.clear_gpu_supply_failure(gpu)
+                        break
+                    self.record_gpu_supply_failure(gpu, now=ts)
+
+                if spawned and spawned.get("id") and used_gpu:
+                    did_spawn = True
+                    pid = str(spawned["id"])
+                    self._managed_pods[pid] = ManagedPod(
+                        pod_id=pid,
+                        name=str(spawned.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
+                        gpu_id=used_gpu,
+                        spawned_at=ts,
+                        cost_per_hr=spawned.get("costPerHr"),
+                    )
+                    self._last_spawn_ts = ts
+                    # A prewarm pod gets its full linger window from spawn (J 2026-12-24):
+                    # it services the next ~180s of activity; if nothing arrives it dies.
+                    self._last_job_activity_ts = ts
+                    self._log(f"PREWARMED pod id={pid} gpu='{used_gpu}' (always-warm keepalive)")
+                    return {"ok": True, "pod_id": pid, "gpu": used_gpu, "heartbeat_fresh": True}
+                if last_exc is not None:
+                    self._last_error = f"prewarm spawn: {last_exc}"
+                    self._log(f"ERROR prewarm spawn failed: {last_exc}")
+                    return {"ok": False, "error": str(last_exc)}
+                return {"ok": False, "error": "spawn returned no pod id"}
+            finally:
+                if lease_held and not did_spawn and callable(release_lease):
+                    release_lease(self._instance_id)
+                    self._log("prewarm yielded distributed spawn lease after spawn failure")
 
     def reconcile_once_sync(self, *, now: Optional[float] = None) -> Dict[str, Any]:
         """Single reconciliation tick: eager fan-out reconcile -> sync live pods -> scale up -> scale to zero."""
@@ -1005,11 +1113,12 @@ class RunPodAutoscaler:
                     name = str(p.get("name") or "")
                     if name.startswith(MANAGED_POD_PREFIX) and pid not in self._managed_pods:
                         gpu_name = str(((p.get("machine") or {}).get("gpuDisplayName")) or GPU_4090)
+                        parsed_ts = _parse_pod_name_timestamp(name)
                         self._managed_pods[pid] = ManagedPod(
                             pod_id=pid,
                             name=name,
                             gpu_id=gpu_name,
-                            spawned_at=ts,
+                            spawned_at=parsed_ts if parsed_ts is not None else ts,
                             cost_per_hr=p.get("costPerHr"),
                             adopted=True,
                         )
@@ -1025,6 +1134,7 @@ class RunPodAutoscaler:
                         continue
                     self._log(f"pod {pid} no longer active on RunPod; removing from pool")
                     self._managed_pods.pop(pid, None)
+                    self._bootstrap_grace_logged.discard(pid)
 
             # J directive 2026-12-26 22:16: instance-management compliance —
             # terminate ANY pod (spawned or adopted) on a non-whitelisted GPU
@@ -1201,26 +1311,6 @@ class RunPodAutoscaler:
                         need_spawn = True
 
                 if need_spawn and (ts - self._last_spawn_ts) >= 20:
-                    acquire_lease = getattr(self.store, "try_acquire_autoscaler_spawn_lease", None)
-                    release_lease = getattr(self.store, "release_autoscaler_spawn_lease", None)
-                    lease_held = False
-                    if callable(acquire_lease):
-                        lease_held = bool(
-                            acquire_lease(
-                                self._instance_id, ttl_sec=self._spawn_lease_ttl_sec, now=ts
-                            )
-                        )
-                        if not lease_held:
-                            self._log(
-                                f"spawn skipped: distributed spawn lease held by peer engine "
-                                f"(pending_jobs={len(pending)} bursts={pending_bursts})"
-                            )
-                            summary["action"] = "lease_held"
-                            summary["pods"] = len(self._managed_pods)
-                            return summary
-
-                    run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-                    bootstrap_path = self._get_bootstrap_path()
                     # Pose jobs (`avatar_pose`, `garment_pose_render`) follow the 3-tier
                     # mosaic-free ladder: L40 (48GB, $0.82/hr, int8+skip-modules) ->
                     # A100-80GB PCIe ($1.19/hr, full bf16 H3 oracle) -> wait (`waiting_l40`).
@@ -1249,154 +1339,195 @@ class RunPodAutoscaler:
                         if gpu_label_for_type(g) in GPU_WHITELIST_LABELS
                     ]
 
+                    available_gpus = [
+                        g for g in candidate_gpus if not self.is_gpu_in_cooldown(g, now=ts)
+                    ]
+                    acquire_lease = getattr(self.store, "try_acquire_autoscaler_spawn_lease", None)
+                    release_lease = getattr(self.store, "release_autoscaler_spawn_lease", None)
+                    lease_held = False
+                    # Defect 3 fix (2026-12-27): if EVERY candidate tier on this
+                    # engine is already in cooldown, do NOT acquire the distributed
+                    # spawn lease — leave it free so a healthy peer engine can spawn.
+                    if available_gpus and callable(acquire_lease):
+                        lease_held = bool(
+                            acquire_lease(
+                                self._instance_id, ttl_sec=self._spawn_lease_ttl_sec, now=ts
+                            )
+                        )
+                        if not lease_held:
+                            self._log(
+                                f"spawn skipped: distributed spawn lease held by peer engine "
+                                f"(pending_jobs={len(pending)} bursts={pending_bursts})"
+                            )
+                            summary["action"] = "lease_held"
+                            summary["pods"] = len(self._managed_pods)
+                            return summary
+
+                    run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                    bootstrap_path = self._get_bootstrap_path()
                     spawned_pod: Optional[Dict[str, Any]] = None
                     used_gpu = desired_gpu
                     tiers_tried: List[str] = []
                     tiers_skipped_cooldown: List[str] = []
                     tier_status: Dict[str, str] = {}
                     last_exc: Optional[Exception] = None
+                    did_spawn = False
 
-                    for idx, gpu in enumerate(candidate_gpus):
-                        if self.is_gpu_in_cooldown(gpu, now=ts):
-                            rem = self.gpu_cooldown_remaining_sec(gpu, now=ts)
-                            tiers_skipped_cooldown.append(gpu)
-                            tier_status[gpu] = f"dry_cooldown({rem:.0f}s)"
-                            continue
+                    try:
+                        for idx, gpu in enumerate(candidate_gpus):
+                            if self.is_gpu_in_cooldown(gpu, now=ts):
+                                rem = self.gpu_cooldown_remaining_sec(gpu, now=ts)
+                                tiers_skipped_cooldown.append(gpu)
+                                tier_status[gpu] = f"dry_cooldown({rem:.0f}s)"
+                                continue
 
-                        tiers_tried.append(gpu)
-                        try:
-                            pod_resp = _spawn_runpod_worker(self.cfg, gpu, run_id, bootstrap_path)
-                        except Exception as exc:
-                            last_exc = exc
-                            is_supply = _is_supply_constraint_error(exc)
-                            if is_supply:
-                                self.record_gpu_supply_failure(gpu, now=ts)
-                                tier_status[gpu] = "dry(SUPPLY_CONSTRAINT)"
+                            tiers_tried.append(gpu)
+                            try:
+                                pod_resp = _spawn_runpod_worker(self.cfg, gpu, run_id, bootstrap_path)
+                            except Exception as exc:
+                                last_exc = exc
+                                is_supply = _is_supply_constraint_error(exc)
+                                if is_supply:
+                                    self.record_gpu_supply_failure(gpu, now=ts)
+                                    tier_status[gpu] = "dry(SUPPLY_CONSTRAINT)"
+                                    remaining_gpus = candidate_gpus[idx + 1 :]
+                                    if remaining_gpus:
+                                        self._log(
+                                            f"WARN spawn on {gpu} failed (SUPPLY_CONSTRAINT: {exc}); "
+                                            f"trying next tier {remaining_gpus[0]} on same tick"
+                                        )
+                                    continue
+                                tier_status[gpu] = f"error({exc})"
+                                if skip_4090_fallback:
+                                    break
                                 remaining_gpus = candidate_gpus[idx + 1 :]
                                 if remaining_gpus:
                                     self._log(
-                                        f"WARN spawn on {gpu} failed (SUPPLY_CONSTRAINT: {exc}); "
-                                        f"trying next tier {remaining_gpus[0]} on same tick"
+                                        f"WARN spawn on {gpu} failed ({exc}); retrying on {remaining_gpus[0]}"
                                     )
-                                continue
-                            tier_status[gpu] = f"error({exc})"
-                            if skip_4090_fallback:
+                                    continue
+                                raise
+
+                            if pod_resp and pod_resp.get("id"):
+                                spawned_pod = pod_resp
+                                used_gpu = gpu
+                                self.clear_gpu_supply_failure(gpu)
+                                tier_status[gpu] = "spawned"
                                 break
-                            remaining_gpus = candidate_gpus[idx + 1 :]
-                            if remaining_gpus:
-                                self._log(
-                                    f"WARN spawn on {gpu} failed ({exc}); retrying on {remaining_gpus[0]}"
-                                )
-                                continue
-                            raise
 
-                        if pod_resp and pod_resp.get("id"):
-                            spawned_pod = pod_resp
-                            used_gpu = gpu
-                            self.clear_gpu_supply_failure(gpu)
-                            tier_status[gpu] = "spawned"
-                            break
+                            self.record_gpu_supply_failure(gpu, now=ts)
+                            tier_status[gpu] = "dry(no_pod_id)"
 
-                        self.record_gpu_supply_failure(gpu, now=ts)
-                        tier_status[gpu] = "dry(no_pod_id)"
-
-                    if spawned_pod and spawned_pod.get("id"):
-                        # J directive 2026-12-26 22:16: non-compliant spawns are
-                        # killed by the per-tick compliance sweep below (E3) —
-                        # registered then terminated within one poll interval.
-                        pid = str(spawned_pod["id"])
-                        used_label = gpu_label_for_type(used_gpu)
-                        self._managed_pods[pid] = ManagedPod(
-                            pod_id=pid,
-                            name=str(spawned_pod.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
-                            gpu_id=used_gpu,
-                            spawned_at=ts,
-                            cost_per_hr=spawned_pod.get("costPerHr"),
-                        )
-                        self._last_spawn_ts = ts
-                        self._last_job_activity_ts = ts  # new pod gets its linger window
-                        # Fresh pod: reset the blocked-idle clock so its
-                        # bootstrap window (4-6 min) is not eaten by a fuse
-                        # armed before it existed.
-                        self._blocked_pending_since = None
-                        if _is_pose_capable_gpu(used_gpu):
-                            self._pose_wait_since = None
-                            self._last_pose_wait_telemetry_ts = None
-                        self._log(
-                            f"SPAWNED pod id={pid} gpu='{used_gpu}' label='{used_label}' "
-                            f"costPerHr=${spawned_pod.get('costPerHr')} "
-                            f"pending_jobs={len(pending)} bursts={pending_bursts} "
-                            f"target_pods={target_pods} "
-                            f"types={[j.get('job_type') for j in pending[:5]]}"
-                        )
-                        summary["action"] = f"spawned:{pid}"
-                        summary["spawned_gpu"] = used_gpu
-                        summary["gpu_label"] = used_label
-                        summary["tiers_tried"] = tiers_tried
-                        summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
-                        summary["pods"] = len(self._managed_pods)
-                    elif skip_4090_fallback:
-                        if lease_held and callable(release_lease):
-                            release_lease(self._instance_id)
-                        tiers_desc = ", ".join(
-                            f"{gpu_label_for_type(g)}={tier_status.get(g, 'not_tried')}"
-                            for g in POSE_GPU_LADDER
-                        )
-                        self._last_error = f"Pose GPU tiers unavailable ({tiers_desc})"
-                        self._log(
-                            f"WARN pose GPU ladder exhausted ({tiers_desc}); "
-                            f"skipping {GPU_4090} fallback — leaving pose jobs queued to retry "
-                            f"(pending_jobs={len(pending)} types={[j.get('job_type') for j in pending[:5]]})"
-                        )
-                        summary["action"] = "waiting_l40"
-                        summary["waiting_gpu"] = GPU_L40
-                        summary["waiting_tiers"] = dict(tier_status)
-                        summary["tiers_tried"] = tiers_tried
-                        summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
-                        self._emit_pose_wait_telemetry_if_due(
-                            ts=ts,
-                            pose_job_count=len(pose_jobs),
-                            tier_status=tier_status,
-                            summary=summary,
-                        )
-                    elif last_exc is not None:
-                        if lease_held and callable(release_lease):
-                            release_lease(self._instance_id)
-                        raise last_exc
-                    elif tiers_skipped_cooldown and not tiers_tried:
-                        if lease_held and callable(release_lease):
-                            release_lease(self._instance_id)
-                        # 2026-12-08 deadlock fix: when the ladder is exhausted by
-                        # cooldowns, pods whose workers already exited (post_job_exit)
-                        # would otherwise block spawning forever — queued jobs +
-                        # stale-heartbeat zombies = self-starvation loop. Apply the
-                        # same J hard-fuse rule here: stale heartbeat (<=0 fresh) ->
-                        # terminate zombie pods this tick so the next tick spawns
-                        # fresh workers for the queued jobs.
-                        hb_ages_cd = {k: round(ts - v, 1) for k, v in list(self._heartbeats.items())}
-                        fresh_subjects_cd = self.fresh_heartbeat_subjects(now=ts)
-                        if not fresh_subjects_cd and self._managed_pods:
-                            fuse_reason_cd = (
-                                f"last heartbeat {max(hb_ages_cd.values()):.0f}s ago"
-                                if hb_ages_cd
-                                else "no heartbeats recorded"
+                        if spawned_pod and spawned_pod.get("id"):
+                            did_spawn = True
+                            # J directive 2026-12-26 22:16: non-compliant spawns are
+                            # killed by the per-tick compliance sweep below (E3) —
+                            # registered then terminated within one poll interval.
+                            pid = str(spawned_pod["id"])
+                            used_label = gpu_label_for_type(used_gpu)
+                            self._managed_pods[pid] = ManagedPod(
+                                pod_id=pid,
+                                name=str(spawned_pod.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
+                                gpu_id=used_gpu,
+                                spawned_at=ts,
+                                cost_per_hr=spawned_pod.get("costPerHr"),
                             )
+                            self._last_spawn_ts = ts
+                            self._last_job_activity_ts = ts  # new pod gets its linger window
+                            # Fresh pod: reset the blocked-idle clock so its
+                            # bootstrap window (4-6 min) is not eaten by a fuse
+                            # armed before it existed.
+                            self._blocked_pending_since = None
+                            if _is_pose_capable_gpu(used_gpu):
+                                self._pose_wait_since = None
+                                self._last_pose_wait_telemetry_ts = None
                             self._log(
-                                f"HARD FUSE expired during ladder cooldown ({fuse_reason_cd}); "
-                                f"terminating {len(self._managed_pods)} zombie pod(s) to unblock queued jobs"
+                                f"SPAWNED pod id={pid} gpu='{used_gpu}' label='{used_label}' "
+                                f"costPerHr=${spawned_pod.get('costPerHr')} "
+                                f"pending_jobs={len(pending)} bursts={pending_bursts} "
+                                f"target_pods={target_pods} "
+                                f"types={[j.get('job_type') for j in pending[:5]]}"
                             )
-                            for mp in list(self._managed_pods.values()):
-                                pid = mp.pod_id
-                                try:
-                                    _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
-                                    self._managed_pods.pop(pid, None)
-                                    self._log(f"TERMINATED zombie pod id={pid} (ladder-cooldown fuse: {fuse_reason_cd})")
-                                except Exception as term_exc:
-                                    self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
-                            self._last_spawn_ts = 0.0
-                        summary["action"] = "waiting_gpu_cooldown"
-                        summary["waiting_tiers"] = dict(tier_status)
-                        summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
+                            summary["action"] = f"spawned:{pid}"
+                            summary["spawned_gpu"] = used_gpu
+                            summary["gpu_label"] = used_label
+                            summary["tiers_tried"] = tiers_tried
+                            summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
+                            summary["pods"] = len(self._managed_pods)
+                        elif skip_4090_fallback:
+                            tiers_desc = ", ".join(
+                                f"{gpu_label_for_type(g)}={tier_status.get(g, 'not_tried')}"
+                                for g in POSE_GPU_LADDER
+                            )
+                            self._last_error = f"Pose GPU tiers unavailable ({tiers_desc})"
+                            self._log(
+                                f"WARN pose GPU ladder exhausted ({tiers_desc}); "
+                                f"skipping {GPU_4090} fallback — leaving pose jobs queued to retry "
+                                f"(pending_jobs={len(pending)} types={[j.get('job_type') for j in pending[:5]]})"
+                            )
+                            summary["action"] = "waiting_l40"
+                            summary["waiting_gpu"] = GPU_L40
+                            summary["waiting_tiers"] = dict(tier_status)
+                            summary["tiers_tried"] = tiers_tried
+                            summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
+                            self._emit_pose_wait_telemetry_if_due(
+                                ts=ts,
+                                pose_job_count=len(pose_jobs),
+                                tier_status=tier_status,
+                                summary=summary,
+                            )
+                        elif last_exc is not None:
+                            raise last_exc
+                        elif tiers_skipped_cooldown and not tiers_tried:
+                            # 2026-12-08 deadlock fix: when the ladder is exhausted by
+                            # cooldowns, pods whose workers already exited (post_job_exit)
+                            # would otherwise block spawning forever — queued jobs +
+                            # stale-heartbeat zombies = self-starvation loop. Apply the
+                            # same J hard-fuse rule here (respecting bootstrap grace so
+                            # a newly-booting pod is never killed mid-bootstrap).
+                            fresh_subjects_cd = self.fresh_heartbeat_subjects(now=ts)
+                            hb_ages_cd = {k: round(ts - v, 1) for k, v in list(self._heartbeats.items())}
+                            if not fresh_subjects_cd and self._managed_pods:
+                                fuse_reason_cd = (
+                                    f"last heartbeat {max(hb_ages_cd.values()):.0f}s ago"
+                                    if hb_ages_cd
+                                    else "no heartbeats recorded"
+                                )
+                                killable_cd, skipped_cd = self._partition_pods_for_hard_fuse(
+                                    list(self._managed_pods.values()),
+                                    ts=ts,
+                                    fuse_reason=fuse_reason_cd,
+                                    context="ladder-cooldown",
+                                )
+                                if skipped_cd:
+                                    summary["bootstrap_grace_skipped"] = [mp.pod_id for mp in skipped_cd]
+                                if killable_cd:
+                                    self._log(
+                                        f"HARD FUSE expired during ladder cooldown ({fuse_reason_cd}); "
+                                        f"terminating {len(killable_cd)} zombie pod(s) to unblock queued jobs"
+                                    )
+                                    for mp in killable_cd:
+                                        pid = mp.pod_id
+                                        try:
+                                            _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
+                                            self._managed_pods.pop(pid, None)
+                                            self._bootstrap_grace_logged.discard(pid)
+                                            self._log(
+                                                f"TERMINATED zombie pod id={pid} (ladder-cooldown fuse: {fuse_reason_cd})"
+                                            )
+                                        except Exception as term_exc:
+                                            self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
+                                    self._last_spawn_ts = 0.0
+                            summary["action"] = "waiting_gpu_cooldown"
+                            summary["waiting_tiers"] = dict(tier_status)
+                            summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
+                    finally:
+                        if lease_held and not did_spawn and callable(release_lease):
+                            release_lease(self._instance_id)
+                            self._log(
+                                "yielded distributed spawn lease after spawn failure "
+                                f"(tiers_tried={[gpu_label_for_type(g) for g in tiers_tried]})"
+                            )
                 return summary
 
             # No pending jobs: reset pose-wait telemetry tracker
@@ -1423,10 +1554,10 @@ class RunPodAutoscaler:
             LAST_POD_LINGER_SEC = 180.0
             linger_expired = (ts - self._last_job_activity_ts) >= LAST_POD_LINGER_SEC
 
-            # Hard fuse stays as the zombie breaker: stale heartbeats kill all pods
-            # this tick regardless of the linger window.
-            hb_ages = {k: round(ts - v, 1) for k, v in list(self._heartbeats.items())}
+            # Hard fuse stays as the zombie breaker: stale heartbeats kill pods
+            # past the bootstrap grace window regardless of the linger window.
             fresh_subjects = self.fresh_heartbeat_subjects(now=ts)
+            hb_ages = {k: round(ts - v, 1) for k, v in list(self._heartbeats.items())}
             fuse_reason = (
                 f"last heartbeat {max(hb_ages.values()):.0f}s ago"
                 if hb_ages
@@ -1442,6 +1573,7 @@ class RunPodAutoscaler:
                     try:
                         _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
                         self._managed_pods.pop(pid, None)
+                        self._bootstrap_grace_logged.discard(pid)
                         terminated_ids.append(pid)
                         self._log(f"TERMINATED pod id={pid} ({reason})")
                     except Exception as term_exc:
@@ -1455,12 +1587,26 @@ class RunPodAutoscaler:
             excess = ordered_pods[1:]
 
             if hard_fuse:
-                self._log(
-                    f"HARD FUSE expired ({fuse_reason}); terminating {len(self._managed_pods)} pod(s)"
+                killable, skipped_grace = self._partition_pods_for_hard_fuse(
+                    list(self._managed_pods.values()),
+                    ts=ts,
+                    fuse_reason=fuse_reason,
                 )
-                terminated_ids = _kill_pods(list(self._managed_pods.values()), f"hard fuse: {fuse_reason}")
-                self._queue_empty_since = None
-                summary["action"] = f"terminated:{','.join(terminated_ids)}" if terminated_ids else "noop"
+                terminated_ids: List[str] = []
+                if killable:
+                    self._log(
+                        f"HARD FUSE expired ({fuse_reason}); terminating {len(killable)} pod(s)"
+                    )
+                    terminated_ids = _kill_pods(killable, f"hard fuse: {fuse_reason}")
+                    self._queue_empty_since = None
+                if skipped_grace:
+                    summary["bootstrap_grace_skipped"] = [mp.pod_id for mp in skipped_grace]
+                if terminated_ids:
+                    summary["action"] = f"terminated:{','.join(terminated_ids)}"
+                elif skipped_grace:
+                    summary["action"] = "hard_fuse_bootstrap_grace"
+                else:
+                    summary["action"] = "noop"
                 summary["pods"] = len(self._managed_pods)
                 return summary
 
@@ -1541,6 +1687,7 @@ class RunPodAutoscaler:
             "max_pods": self.cfg.autoscaler_max_pods,
             "poll_sec": self.cfg.autoscaler_poll_sec,
             "idle_terminate_sec": self.cfg.autoscaler_idle_terminate_sec,
+            "bootstrap_grace_sec": self._bootstrap_grace_sec(),
             "heartbeat_fresh_sec": self.cfg.autoscaler_heartbeat_fresh_sec,
             "active_heartbeats": len(fresh_hb),
             "keepalive_protected": len(fresh_hb) > 0,

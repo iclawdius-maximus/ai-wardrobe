@@ -19,7 +19,7 @@ import {
   sendPodKeepAlive,
 } from './staged/services/stagedPipeline';
 
-import { AuthProvider } from '../lib/authContext';
+import { AuthProvider, useOptionalAuth } from '../lib/authContext';
 import { waitForAuthSession } from '../lib/supabase';
 // --- PARKED BOOT AUTH GATE IMPORTS (LoginScreen/SignUpScreen are wired inside Settings -> Account) ---
 // import LoginScreen from './auth/LoginScreen';
@@ -39,14 +39,17 @@ const Stack = createNativeStackNavigator();
 
 function RootNavigator() {
   const { subjectId } = useWardrobe();
-  const subjectIdRef = useRef(subjectId);
-  subjectIdRef.current = subjectId;
+  const { user: authUser } = useOptionalAuth();
+  const effectiveSubjectId = authUser?.id ? `auth_${authUser.id}` : subjectId;
+  const subjectIdRef = useRef(effectiveSubjectId);
+  subjectIdRef.current = effectiveSubjectId;
+  const lastKeepAliveSubjectRef = useRef(effectiveSubjectId);
 
-  // Always-warm pod keep-alive (J directive 2026-12-05, Spec §2):
-  // - Ping POST /v2/prewarm on launch, foreground-refocus, and every 60s while AppState === 'active'
-  //   (single interval, cleared immediately on background).
+  // Always-warm pod keep-alive (J directive 2026-12-05, Spec §2; 2026-12-27 dual-engine fix):
+  // - Ping POST /v2/prewarm (both engines) on launch, foreground-refocus, and every <60s
+  //   (45s) while AppState !== 'background' (single interval, cleared immediately on background).
   // - On AppState -> background, fire-and-forget POST /v2/prewarm/release so keep-alive protection
-  //   is withdrawn immediately and the pod falls back to its normal 60s idle countdown.
+  //   is withdrawn immediately.
   useEffect(() => {
     let intervalId: ReturnType<typeof setInterval> | null = null;
 
@@ -84,6 +87,21 @@ function RootNavigator() {
       sub.remove();
     };
   }, []);
+
+  // Re-ping immediately when the signed-in subject id (`auth_<uid>`) resolves
+  // post-mount while foreground so both engines record the authenticated subject.
+  useEffect(() => {
+    if (
+      effectiveSubjectId &&
+      effectiveSubjectId !== lastKeepAliveSubjectRef.current &&
+      AppState.currentState !== 'background'
+    ) {
+      lastKeepAliveSubjectRef.current = effectiveSubjectId;
+      sendPodKeepAlive(effectiveSubjectId);
+    } else {
+      lastKeepAliveSubjectRef.current = effectiveSubjectId;
+    }
+  }, [effectiveSubjectId]);
 
   // Boot trace: proves the traced bundle actually runs on-device (OTA delivery
   // verification — J incident 2026-12-24: two OTA publishes silently missed the

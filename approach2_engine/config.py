@@ -49,6 +49,11 @@ class EngineConfig:
     # idle terminator until this age so the ~4-6min bootstrap can complete and
     # still be warm when the user's first job lands.
     autoscaler_prewarm_grace_sec: int = 480
+    # Bootstrap grace window on the heartbeat hard fuse (2026-12-27): pods whose
+    # age since creation is < this window (~8 min; models load in 4-6 min) are
+    # skipped rather than killed by heartbeat staleness alone. Stale AND past
+    # grace -> kill. Does NOT exempt compliance, blocked-idle (10m), or stall (15m).
+    autoscaler_bootstrap_grace_sec: int = 480
     # J directive 2026-12-07: hard 2-minute keep-alive fuse. The freshness window
     # IS the kill deadline: once no fresh heartbeat remains, managed pods terminate
     # in the same reconcile tick — no stacking with idle_terminate or prewarm grace.
@@ -107,6 +112,7 @@ def load_engine_config() -> EngineConfig:
         # Default 20 acts as a runaway guardrail only; env-overridable.
         autoscaler_max_pods=max(1, int(os.environ.get("AUTOSCALER_MAX_PODS", "20"))),
         autoscaler_prewarm_grace_sec=max(180, int(os.environ.get("AUTOSCALER_PREWARM_GRACE_SEC", "480"))),
+        autoscaler_bootstrap_grace_sec=max(60, int(os.environ.get("AUTOSCALER_BOOTSTRAP_GRACE_SEC", "480"))),
         autoscaler_heartbeat_fresh_sec=max(30, int(os.environ.get("AUTOSCALER_HEARTBEAT_FRESH_SEC", "120"))),
         autoscaler_gpu_cooldown_sec=max(0, int(os.environ.get("AUTOSCALER_GPU_COOLDOWN_SEC", "600"))),
         autoscaler_pose_wait_telemetry_sec=max(

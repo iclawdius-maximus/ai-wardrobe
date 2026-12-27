@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   StyleSheet,
   Text,
@@ -52,6 +53,7 @@ import {
   triggerHairPreviewGeneration,
 } from '../services/hairRenderGate';
 import { scheduleHairPreviewsReadyNotification } from '../services/hairNotifications';
+import { KEEP_ALIVE_INTERVAL_MS, sendPodKeepAlive } from '../services/stagedPipeline';
 import { useOptionalAuth } from '../../../lib/authContext';
 import type { AvatarProfile } from '../types';
 
@@ -86,6 +88,56 @@ export function HairstylePickerScreen({
   const cardW = width;
   const { session, loading: authLoading } = useOptionalAuth();
   const authUid = session?.user?.id ?? null;
+  const keepAliveSubjectId = authUid
+    ? `auth_${authUid}`
+    : (subjectId?.trim() || undefined);
+
+  // Keep-alive heartbeat while the hairstyle deck is foreground (2026-12-27):
+  // pings BOTH engines at <60s intervals (45s) with the signed-in subject id
+  // so bootstrapping/rendering pods are never hard-fuse-killed while the user
+  // is actively on the deck. Strictly a heartbeat (enqueues zero render jobs).
+  useEffect(() => {
+    const ping = () => {
+      if (typeof sendPodKeepAlive === 'function') {
+        sendPodKeepAlive(keepAliveSubjectId);
+      }
+    };
+    const intervalMs =
+      typeof KEEP_ALIVE_INTERVAL_MS === 'number' && KEEP_ALIVE_INTERVAL_MS > 0
+        ? KEEP_ALIVE_INTERVAL_MS
+        : 45_000;
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const startTimer = () => {
+      clearTimer();
+      timer = setInterval(ping, intervalMs);
+    };
+
+    if (AppState.currentState !== 'background') {
+      ping();
+      startTimer();
+    }
+
+    const sub = AppState.addEventListener?.('change', (nextState) => {
+      if (nextState === 'active') {
+        ping();
+        startTimer();
+      } else if (nextState === 'background') {
+        clearTimer();
+      }
+    });
+
+    return () => {
+      clearTimer();
+      sub?.remove?.();
+    };
+  }, [keepAliveSubjectId]);
 
   const [phase, setPhase] = useState<PickerPhase>('deck');
   const [prefs, setPrefs] = useState<HairPreferencesRecord>({
@@ -342,6 +394,9 @@ export function HairstylePickerScreen({
         setGenerateError('Sign in to generate your private hairstyle previews');
         setGenerationTriggered(false);
         return;
+      }
+      if (typeof sendPodKeepAlive === 'function') {
+        sendPodKeepAlive(userRef);
       }
       const result = await triggerHairPreviewGeneration({
         avatar,
