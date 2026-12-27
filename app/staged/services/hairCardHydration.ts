@@ -53,7 +53,7 @@ export interface HairCardRender {
   expiresAt?: number;
 }
 
-const CACHE_KEY = '@ai_wardrobe_hair_card_cache_v2';
+const CACHE_KEY = '@ai_wardrobe_hair_card_cache_v3'; // v3: non-completed states no longer persisted (stale queued: markers from agent-debug era faked the Generating UI and suppressed real enqueues)
 const LEGACY_CACHE_KEY = '@ai_wardrobe_hair_card_cache_v1';
 const SIGNED_URL_SECONDS = 60 * 60 * 24;
 /** Refresh cached signed URLs 4h before actual 24h expiry. */
@@ -92,12 +92,15 @@ async function loadDiskCache(): Promise<void> {
     if (!raw) return;
     const parsed = JSON.parse(raw) as Record<string, HairCardRender>;
     for (const [k, v] of Object.entries(parsed)) {
+      // Owner directive 12/26: ONLY completed renders persist. Pending/queued
+      // states are transient — restoring them faked the Generating UI and
+      // suppressed real enqueues after backend cleanups. Rebuild from live
+      // probes instead.
       if (
         v &&
-        (v.status === 'completed' || v.status === 'pending') &&
-        (v.status !== 'completed' ||
-          (typeof v.imageUri === 'string' &&
-            (typeof v.expiresAt !== 'number' || Date.now() < v.expiresAt)))
+        v.status === 'completed' &&
+        typeof v.imageUri === 'string' &&
+        (typeof v.expiresAt !== 'number' || Date.now() < v.expiresAt)
       ) {
         cardCache.set(k, v);
       }
@@ -110,7 +113,11 @@ async function loadDiskCache(): Promise<void> {
 async function persistDiskCache(): Promise<void> {
   try {
     const obj: Record<string, HairCardRender> = {};
-    for (const [k, v] of cardCache.entries()) obj[k] = v;
+    for (const [k, v] of cardCache.entries()) {
+      // Persist completed renders only — transient pending/queued states
+      // must never survive a relaunch (they read as fake in-flight work).
+      if (v && v.status === 'completed' && v.imageUri) obj[k] = v;
+    }
     await AsyncStorage.setItem(CACHE_KEY, JSON.stringify(obj));
   } catch {
     // best-effort cache
