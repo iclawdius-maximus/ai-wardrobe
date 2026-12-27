@@ -67,10 +67,10 @@ GPU_WHITELIST_LABELS: frozenset[str] = frozenset(
     {"L40", "A40", "L4", "RTX-4090", "RTX-3090", "RTX-PRO-4500", "RTX-A6000"}
 )
 MAX_POD_COST_USD_HR: float = 1.0
-# Ordered mosaic-free GPU availability ladder for pose/head jobs:
-# Tier 1: L40 48GB ($0.82/hr) — J directive 2026-12-26: whitelist + \$1/hr cap.
-# Tier 2: wait (`waiting_l40`) — A100-80 ($2.09/hr billed) is BANNED.
-POSE_GPU_LADDER: tuple[str, ...] = (GPU_A40, GPU_L40)
+# Ordered mosaic-free 48GB GPU availability ladder for pose/head jobs:
+# Tier 1: A40 48GB ($0.59/hr), Tier 2: L40 48GB ($0.82/hr), Tier 3: RTX A6000 48GB ($0.69/hr)
+# — all whitelisted, all 48GB class, all under $1.00/hr cap; A100-80 ($2.09/hr) stays BANNED.
+POSE_GPU_LADDER: tuple[str, ...] = (GPU_A40, GPU_L40, GPU_A6000)
 POSE_L40_JOB_TYPES = frozenset({"avatar_pose", "garment_pose_render"})
 # Hair v1.2 (2026-12-25, v104): `head_render` runs the same Track-1 Qwen edit
 # at headshot scale. On the 24GB RTX 4090 the mosaic-free int8 config OOMs at
@@ -134,7 +134,7 @@ def _render_gpu_compliant(gpu_id: str, cost_per_hr: object = None) -> bool:
 
 def _is_pose_capable_gpu(gpu_id: str) -> bool:
     """Return True when `gpu_id` (or RunPod display name) can run mosaic-free pose jobs."""
-    return gpu_label_for_type(gpu_id) in ("L40", "A40")
+    return gpu_label_for_type(gpu_id) in ("L40", "A40", "RTX-A6000")
 
 
 def _is_supply_constraint_error(exc: Exception) -> bool:
@@ -370,7 +370,7 @@ def _spawn_runpod_worker(
     if gpu_label == "A100-80":
         stack_env["APPROACH2_TOTAL_VRAM_GB"] = "80.0"
         stack_env["APPROACH2_PEAK_VRAM_GB"] = "75.0"
-    elif gpu_label in ("A40", "L40"):
+    elif gpu_label in ("A40", "L40", "RTX-A6000"):
         stack_env["APPROACH2_TOTAL_VRAM_GB"] = "48.0"
         stack_env["APPROACH2_PEAK_VRAM_GB"] = "45.0"
     env_vars.append({"key": "GPU_LABEL", "value": gpu_label})
