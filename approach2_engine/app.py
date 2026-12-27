@@ -976,7 +976,7 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             avatar_id=aid,
             job_id=str(job["id"]),
             status=str(job.get("status") or "pending"),
-            estimated_sec=min(int(autoscaler.max_pods), 1) * 0 + 90,
+            estimated_sec=min(int(autoscaler.cfg.autoscaler_max_pods), 1) * 0 + 90,
         )
 
     @app.post("/v2/avatar/{avatar_id}/head")

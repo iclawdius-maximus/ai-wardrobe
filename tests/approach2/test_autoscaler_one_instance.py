@@ -426,3 +426,54 @@ def test_a40_to_l40_fallback_and_blocked_idle_fuse(monkeypatch) -> None:
     assert s_kill["blocked_idle_fuse"] is True
     assert "pod-l40-1" in terminated
     assert s_kill["pods"] == 0
+
+
+def test_paired_fly_engines_distributed_spawn_lease_prevents_double_spawn(
+    monkeypatch,
+) -> None:
+    """Reproduces the live 2026-12-27T17:13:24Z split-brain race between
+    `ai-wardrobe-approach2-engine` (v1) and `ai-wardrobe-approach2-engine-v2` (v2):
+    both see 0 live pods at the same second for one tap's batch. The distributed
+    spawn lease guarantees AT MOST ONE engine spawns a pod.
+    """
+    t0 = 1_760_000_000.0
+    shared_repo = Approach2Repository()
+    shared_repo.use_supabase = True
+    tap_jobs = _make_tap_batch("auth_split_brain", base_ts=t0, num_seg=2, num_head=6)
+    shared_repo.list_pending_queued_jobs = MagicMock(return_value=list(tap_jobs))  # type: ignore[method-assign]
+    shared_repo.list_active_jobs = MagicMock(return_value=list(tap_jobs))  # type: ignore[method-assign]
+
+    cfg = EngineConfig(
+        supabase_url="https://supa.test",
+        supabase_service_key="svc-key",
+        gemini_api_key="",
+        vlm_provider="none",
+        runpod_api_key="rp-test-key",
+        autoscaler_max_pods=2,
+    )
+    engine_v1 = RunPodAutoscaler(cfg=cfg, store=shared_repo)
+    engine_v2 = RunPodAutoscaler(cfg=cfg, store=shared_repo)
+
+    # Simulate both engines querying RunPod BEFORE the first pod appears in live list
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: [])
+    spawns: List[str] = []
+
+    def _fake_spawn(_cfg, gpu_id: str, run_id: str, _bs_path=None) -> Dict[str, Any]:
+        spawns.append(f"{gpu_id}:{run_id}")
+        return {
+            "id": f"pod-peer-{len(spawns)}",
+            "name": f"a2-worker-as-{run_id}",
+            "costPerHr": 0.79,
+            "machine": {"gpuDisplayName": gpu_id},
+            "desiredStatus": "RUNNING",
+        }
+
+    monkeypatch.setattr("approach2_engine.autoscaler._spawn_runpod_worker", _fake_spawn)
+
+    # Both engines reconcile at the exact same timestamp t0 + 5s
+    r1 = engine_v1.reconcile_once_sync(now=t0 + 5.0)
+    r2 = engine_v2.reconcile_once_sync(now=t0 + 5.0)
+
+    assert len(spawns) == 1, f"Expected 1 pod across paired engines, got {spawns}"
+    assert r1["action"].startswith("spawned:")
+    assert r2["action"] == "lease_held"

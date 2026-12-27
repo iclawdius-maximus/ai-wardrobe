@@ -13,6 +13,7 @@ are unset so local dev and pytest runs work without external credentials.
 
 from __future__ import annotations
 
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -39,6 +40,9 @@ from .cache_key import (
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+AUTOSCALER_SPAWN_LEASE_SUBJECT_ID = "__autoscaler_spawn_lease__"
 
 
 def subject_id_from_avatar_id(avatar_id: str) -> Optional[str]:
@@ -225,6 +229,96 @@ class Approach2Repository:
         if self.use_supabase:
             return self._select_one("approach2_subjects", {"subject_id": f"eq.{subject_id}"})
         return self._subjects.get(subject_id)
+
+    def try_acquire_autoscaler_spawn_lease(
+        self,
+        owner_id: str,
+        *,
+        ttl_sec: float = 25.0,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Atomically claim a short cross-process/cross-engine spawn lease via Postgres CAS.
+
+        Prevents paired Fly apps (`ai-wardrobe-approach2-engine` and `-v2`, or
+        multiple Fly machines) from both seeing 0 live pods at the same second and
+        double-spawning for a single tap's batch (traced live 2026-12-27T17:13:24Z).
+        Uses `approach2_subjects` row `subject_id='__autoscaler_spawn_lease__'`.
+        """
+        ts = float(now if now is not None else time.time())
+        ttl = max(1.0, float(ttl_sec))
+        now_iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+        cutoff_iso = datetime.fromtimestamp(ts - ttl, tz=timezone.utc).isoformat()
+        lease_tag = f"lease:{owner_id}"
+
+        if not self.use_supabase or self.session is None:
+            existing = self._subjects.get(AUTOSCALER_SPAWN_LEASE_SUBJECT_ID)
+            if existing is not None:
+                prev_ts = existing.get("_lease_ts")
+                if isinstance(prev_ts, (int, float)) and (ts - prev_ts) < ttl:
+                    return False
+            self._subjects[AUTOSCALER_SPAWN_LEASE_SUBJECT_ID] = {
+                "subject_id": AUTOSCALER_SPAWN_LEASE_SUBJECT_ID,
+                "avatar_id": lease_tag,
+                "updated_at": now_iso,
+                "_lease_ts": ts,
+            }
+            return True
+
+        try:
+            resp = self.session.patch(
+                self._rest("approach2_subjects"),
+                params={
+                    "subject_id": f"eq.{AUTOSCALER_SPAWN_LEASE_SUBJECT_ID}",
+                    "updated_at": f"lt.{cutoff_iso}",
+                },
+                headers={"Prefer": "return=representation"},
+                json={"avatar_id": lease_tag, "updated_at": now_iso},
+                timeout=min(self.timeout, 10),
+            )
+            resp.raise_for_status()
+            updated = resp.json()
+            if isinstance(updated, list) and len(updated) > 0:
+                return True
+
+            ins = self.session.post(
+                self._rest("approach2_subjects"),
+                headers={"Prefer": "resolution=ignore-duplicates,return=representation"},
+                json={
+                    "subject_id": AUTOSCALER_SPAWN_LEASE_SUBJECT_ID,
+                    "avatar_id": lease_tag,
+                    "updated_at": now_iso,
+                },
+                timeout=min(self.timeout, 10),
+            )
+            ins.raise_for_status()
+            inserted = ins.json()
+            return isinstance(inserted, list) and len(inserted) > 0
+        except Exception:
+            # Fail open on transient DB errors so spawning never deadlocks
+            return True
+
+    def release_autoscaler_spawn_lease(self, owner_id: str) -> None:
+        """Best-effort early release of the distributed spawn lease on failed spawn."""
+        lease_tag = f"lease:{owner_id}"
+        if not self.use_supabase or self.session is None:
+            existing = self._subjects.get(AUTOSCALER_SPAWN_LEASE_SUBJECT_ID)
+            if existing is not None and existing.get("avatar_id") == lease_tag:
+                existing["_lease_ts"] = 0.0
+                existing["updated_at"] = "1970-01-01T00:00:00+00:00"
+            return
+        try:
+            self.session.patch(
+                self._rest("approach2_subjects"),
+                params={
+                    "subject_id": f"eq.{AUTOSCALER_SPAWN_LEASE_SUBJECT_ID}",
+                    "avatar_id": f"eq.{lease_tag}",
+                },
+                headers={"Prefer": "return=minimal"},
+                json={"updated_at": "1970-01-01T00:00:00+00:00"},
+                timeout=min(self.timeout, 10),
+            )
+        except Exception:
+            pass
 
     def get_subject_by_avatar_id(self, avatar_id: str) -> Optional[Dict[str, Any]]:
         if not avatar_id:

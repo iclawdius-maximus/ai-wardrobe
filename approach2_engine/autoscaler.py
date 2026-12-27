@@ -34,6 +34,7 @@ import re
 import threading
 import time
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -605,6 +606,15 @@ class RunPodAutoscaler:
         self._burst_window_sec: float = float(
             getattr(cfg, "autoscaler_burst_window_sec", DEFAULT_BURST_WINDOW_SEC)
         )
+        # Unique owner token for the cross-process/cross-engine Postgres spawn lease
+        self._instance_id: str = (
+            f"{os.environ.get('FLY_APP_NAME') or 'local'}-"
+            f"{os.environ.get('FLY_MACHINE_ID') or os.getpid()}-"
+            f"{uuid.uuid4().hex[:8]}"
+        )
+        self._spawn_lease_ttl_sec: float = float(
+            getattr(cfg, "autoscaler_spawn_lease_ttl_sec", 25.0)
+        )
 
     def is_gpu_in_cooldown(self, gpu_id: str, *, now: Optional[float] = None) -> bool:
         """Return True if `gpu_id` recently failed with SUPPLY_CONSTRAINT within cooldown."""
@@ -884,8 +894,23 @@ class RunPodAutoscaler:
                     "heartbeat_fresh": True,
                 }
 
+            acquire_lease = getattr(self.store, "try_acquire_autoscaler_spawn_lease", None)
+            release_lease = getattr(self.store, "release_autoscaler_spawn_lease", None)
+            if callable(acquire_lease):
+                if not acquire_lease(
+                    self._instance_id, ttl_sec=self._spawn_lease_ttl_sec, now=ts
+                ):
+                    self._log("prewarm spawn skipped: distributed spawn lease held by peer engine")
+                    return {
+                        "ok": True,
+                        "result": "spawn_throttled_peer_lease",
+                        "heartbeat_fresh": True,
+                    }
+
             if gpu_id:
                 if gpu_label_for_type(gpu_id) not in GPU_WHITELIST_LABELS:
+                    if callable(release_lease):
+                        release_lease(self._instance_id)
                     return {
                         "ok": False,
                         "error": f"GPU '{gpu_id}' is not in GPU_WHITELIST_LABELS",
@@ -916,6 +941,8 @@ class RunPodAutoscaler:
                     if _is_supply_constraint_error(exc):
                         self.record_gpu_supply_failure(gpu, now=ts)
                         continue
+                    if callable(release_lease):
+                        release_lease(self._instance_id)
                     self._last_error = f"prewarm spawn: {exc}"
                     self._log(f"ERROR prewarm spawn failed: {exc}")
                     return {"ok": False, "error": str(exc)}
@@ -941,6 +968,8 @@ class RunPodAutoscaler:
                 self._last_job_activity_ts = ts
                 self._log(f"PREWARMED pod id={pid} gpu='{used_gpu}' (always-warm keepalive)")
                 return {"ok": True, "pod_id": pid, "gpu": used_gpu, "heartbeat_fresh": True}
+            if callable(release_lease):
+                release_lease(self._instance_id)
             if last_exc is not None:
                 self._last_error = f"prewarm spawn: {last_exc}"
                 self._log(f"ERROR prewarm spawn failed: {last_exc}")
@@ -1172,6 +1201,24 @@ class RunPodAutoscaler:
                         need_spawn = True
 
                 if need_spawn and (ts - self._last_spawn_ts) >= 20:
+                    acquire_lease = getattr(self.store, "try_acquire_autoscaler_spawn_lease", None)
+                    release_lease = getattr(self.store, "release_autoscaler_spawn_lease", None)
+                    lease_held = False
+                    if callable(acquire_lease):
+                        lease_held = bool(
+                            acquire_lease(
+                                self._instance_id, ttl_sec=self._spawn_lease_ttl_sec, now=ts
+                            )
+                        )
+                        if not lease_held:
+                            self._log(
+                                f"spawn skipped: distributed spawn lease held by peer engine "
+                                f"(pending_jobs={len(pending)} bursts={pending_bursts})"
+                            )
+                            summary["action"] = "lease_held"
+                            summary["pods"] = len(self._managed_pods)
+                            return summary
+
                     run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
                     bootstrap_path = self._get_bootstrap_path()
                     # Pose jobs (`avatar_pose`, `garment_pose_render`) follow the 3-tier
@@ -1289,6 +1336,8 @@ class RunPodAutoscaler:
                         summary["tiers_skipped_cooldown"] = tiers_skipped_cooldown
                         summary["pods"] = len(self._managed_pods)
                     elif skip_4090_fallback:
+                        if lease_held and callable(release_lease):
+                            release_lease(self._instance_id)
                         tiers_desc = ", ".join(
                             f"{gpu_label_for_type(g)}={tier_status.get(g, 'not_tried')}"
                             for g in POSE_GPU_LADDER
@@ -1311,8 +1360,12 @@ class RunPodAutoscaler:
                             summary=summary,
                         )
                     elif last_exc is not None:
+                        if lease_held and callable(release_lease):
+                            release_lease(self._instance_id)
                         raise last_exc
                     elif tiers_skipped_cooldown and not tiers_tried:
+                        if lease_held and callable(release_lease):
+                            release_lease(self._instance_id)
                         # 2026-12-08 deadlock fix: when the ladder is exhausted by
                         # cooldowns, pods whose workers already exited (post_job_exit)
                         # would otherwise block spawning forever — queued jobs +
