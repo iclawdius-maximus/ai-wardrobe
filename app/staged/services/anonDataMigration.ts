@@ -18,6 +18,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, waitForAuthSession } from '../../../lib/supabase';
 import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
+import { isRemoteBodyPhotoUrl, isValidBodyPhotoUrl } from '../utils/bodyPhoto';
 import type { AvatarProfile, DigitizedGarment, UiGarmentSlot } from '../types';
 
 const MIGRATED_PAIRS_KEY = '@ai_wardrobe_migrated_anon_pairs_v1';
@@ -374,6 +375,32 @@ interface RemoteSubjectRow {
 }
 
 /**
+ * Select the most reliable subject row for a signed-in user:
+ *   1. Canonical `auth_<uid>` subject with a server-readable remote URI (`r2://` or `https://`)
+ *   2. Most recently updated subject for `user_id = uid` with a remote URI
+ *   3. Fallback: most recently updated subject with any valid non-video URI
+ * Prevents `null` or stale device-local `file:///var/mobile/...` rows from
+ * shadowing the user's canonical remote R2/HTTPS body photo.
+ */
+export function selectPreferredAccountSubjectRow(
+  rows: RemoteSubjectRow[],
+  uid: string,
+): RemoteSubjectRow | undefined {
+  const authSubjectId = `auth_${uid}`;
+  const canonicalRemote = rows.find(
+    (r) =>
+      r?.subject_id === authSubjectId &&
+      isRemoteBodyPhotoUrl(r?.avatar_preview_uri),
+  );
+  if (canonicalRemote) return canonicalRemote;
+
+  const anyRemote = rows.find((r) => isRemoteBodyPhotoUrl(r?.avatar_preview_uri));
+  if (anyRemote) return anyRemote;
+
+  return rows.find((r) => isValidBodyPhotoUrl(r?.avatar_preview_uri));
+}
+
+/**
  * Load the signed-in user's owned avatar & garments from Supabase (RLS-scoped
  * strictly to `user_id = auth.uid()`), upgrading private storage URLs to fresh
  * signed URLs.
@@ -394,11 +421,12 @@ export async function loadAccountWardrobeFromSupabase(userId: string): Promise<{
       .select('subject_id, avatar_id, avatar_preview_uri, px_per_cm, measurements_cm, updated_at')
       .eq('user_id', uid)
       .order('updated_at', { ascending: false })
-      .limit(1);
+      .limit(10);
 
-    const row = Array.isArray(subjRes.data)
-      ? (subjRes.data[0] as RemoteSubjectRow | undefined)
-      : undefined;
+    const rows = Array.isArray(subjRes.data)
+      ? (subjRes.data as RemoteSubjectRow[])
+      : [];
+    const row = selectPreferredAccountSubjectRow(rows, uid);
     if (!subjRes.error && row?.avatar_preview_uri) {
       const signedUri = await resolveApproach2StorageUri(row.avatar_preview_uri);
       avatar = {

@@ -31,6 +31,7 @@ import {
 } from '../services/hairSegmentationGate';
 import {
   resolveUserHeadshot,
+  resolveUserHeadshotWithRemoteFallback,
   HAIR_HEADSHOT_UPLOAD_HINT,
   type UserHeadshot,
 } from '../services/hairHeadshot';
@@ -147,14 +148,18 @@ export function HairstylePickerScreen({
   // v1.2 HEADSHOT BASE (J amendment 14:43): crop the neckline-up headshot
   // from the existing avatar photo — the SAME base for every card. This
   // is a client-side local crop: the picker opens immediately regardless
-  // (fallback = bundled exemplar cards + upload hint while null).
+  // (fallback = bundled exemplar cards + upload hint while null). When an
+  // in-memory/cached avatar URI is stale, self-heal from the signed-in
+  // account's authoritative Supabase subject row.
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
-        const shot = await resolveUserHeadshot(avatar);
+        const resolved = authUid
+          ? await resolveUserHeadshotWithRemoteFallback(avatar, authUid)
+          : { headshot: await resolveUserHeadshot(avatar), avatar };
         if (!mounted) return;
-        setHeadshot(shot);
+        setHeadshot(resolved.headshot);
       } catch (err) {
         console.warn('[hairPicker] headshot resolve failed (fallback deck):', err);
       }
@@ -162,7 +167,7 @@ export function HairstylePickerScreen({
     return () => {
       mounted = false;
     };
-  }, [avatar]);
+  }, [avatar, authUid]);
 
   // DECK-FIRST LOAD (Hair v1.1): open IMMEDIATELY on the bundled exemplars —
   // no Supabase, no network to browse. Persisted prefs are a non-blocking

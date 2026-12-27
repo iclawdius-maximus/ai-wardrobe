@@ -62,7 +62,7 @@ import {
   type HairCardRender,
 } from './hairCardHydration';
 import {
-  resolveUserHeadshot,
+  resolveUserHeadshotWithRemoteFallback,
   uploadUserHeadshot,
   type UserHeadshot,
 } from './hairHeadshot';
@@ -284,7 +284,19 @@ export async function triggerHairPreviewGeneration(
     throw new Error('NO_AVATAR');
   }
 
-  const resolvedHeadshot = params.headshot ?? (await resolveUserHeadshot(avatar));
+  let effectiveAvatar = avatar;
+  let resolvedHeadshot = params.headshot ?? null;
+  if (!resolvedHeadshot) {
+    const uidFromRef = userRef.startsWith('auth_') ? userRef.slice(5) : null;
+    const recovered = await resolveUserHeadshotWithRemoteFallback(
+      avatar,
+      uidFromRef,
+    );
+    resolvedHeadshot = recovered.headshot;
+    if (recovered.avatar) {
+      effectiveAvatar = recovered.avatar;
+    }
+  }
   if (!resolvedHeadshot) {
     throw new Error('HEADSHOT_UNAVAILABLE');
   }
@@ -296,12 +308,12 @@ export async function triggerHairPreviewGeneration(
   let segmentJobId: string | null = null;
   let alreadySegmented = false;
   try {
-    const plates = await loadAvatarPlates(avatar.avatarId);
+    const plates = await loadAvatarPlates(effectiveAvatar.avatarId);
     if (plates.platesSegmented && plates.headPlateUri) {
       alreadySegmented = true;
     } else {
       const seg = await queueAvatarPlateSegmentation(
-        avatarForRemoteSegmentation(avatar),
+        avatarForRemoteSegmentation(effectiveAvatar),
         userRef,
       );
       alreadySegmented = seg.alreadySegmented;
@@ -342,7 +354,7 @@ export async function triggerHairPreviewGeneration(
     const combo = `${style.id}@${targetColor}`;
     combosAttempted.push(combo);
     await hydrateHairCard(
-      avatar,
+      effectiveAvatar,
       userRef,
       style.id,
       targetColor,

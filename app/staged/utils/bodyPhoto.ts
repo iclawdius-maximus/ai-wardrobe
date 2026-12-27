@@ -45,13 +45,15 @@ interface Approach2AvatarJobRow {
 }
 
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|avi|mkv)(\?.*)?$/i;
+const REMOTE_PHOTO_SCHEME_RE = /^(?:r2|https?):\/\//i;
 
 export const REMOTE_HYDRATION_TIMEOUT_MS = 4000;
 
 /**
  * Returns true if the URL is a non-empty photo/image URL and NOT a video file
  * (preserving the rule that .mp4/.mov body-scan videos must not be treated as
- * still body photos).
+ * still body photos). Accepts canonical `r2://`, `https://`, `http://`, and
+ * local `file://` URIs.
  */
 export function isValidBodyPhotoUrl(url: string | null | undefined): url is string {
   if (typeof url !== 'string') return false;
@@ -59,6 +61,16 @@ export function isValidBodyPhotoUrl(url: string | null | undefined): url is stri
   if (!trimmed) return false;
   if (VIDEO_EXT_RE.test(trimmed)) return false;
   return true;
+}
+
+/**
+ * Returns true if the URL is a valid remote/server-readable body photo URI
+ * (`r2://`, `https://`, or `http://`) — excludes device-local `file://` /
+ * `ph://` / `content://` paths that only exist on the originating device.
+ */
+export function isRemoteBodyPhotoUrl(url: string | null | undefined): url is string {
+  if (!isValidBodyPhotoUrl(url)) return false;
+  return REMOTE_PHOTO_SCHEME_RE.test(url.trim());
 }
 
 /**
@@ -248,10 +260,18 @@ async function querySupabaseForExistingAvatar(
       .select('subject_id, avatar_id, avatar_preview_uri, measurements_cm, px_per_cm, updated_at')
       .not('avatar_preview_uri', 'is', null)
       .order('updated_at', { ascending: false })
-      .limit(5);
+      .limit(10);
 
     if (!recentSubjects.error && Array.isArray(recentSubjects.data)) {
-      for (const row of recentSubjects.data as Approach2SubjectRow[]) {
+      const rows = recentSubjects.data as Approach2SubjectRow[];
+      // Prefer server-readable remote URIs (r2://, https://) over stale device-local file:// URIs
+      for (const row of rows) {
+        if (isRemoteBodyPhotoUrl(row.avatar_preview_uri)) {
+          const mapped = subjectRowToAvatarProfile(row);
+          if (mapped) return mapped;
+        }
+      }
+      for (const row of rows) {
         const mapped = subjectRowToAvatarProfile(row);
         if (mapped) return mapped;
       }

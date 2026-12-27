@@ -37,8 +37,46 @@ import {
   type BodyMeasurementsRecord,
 } from '../services/bodyMeasurements';
 import { traceEvent } from '../../../lib/approach2/trace';
+import { extractR2OrArtifactKey } from '../../../lib/approach2/r2Storage';
 
 const STORAGE_KEY = '@ai_wardrobe_staged_v1';
+
+/**
+ * Reconcile a locally cached avatar against the signed-in account's
+ * authoritative server-side avatar from `approach2_subjects`.
+ *
+ * Prevents stale AsyncStorage avatars (deleted object keys, expired/legacy
+ * `profiles` URLs, purged `file:///var/mobile/...` cache paths, or prior
+ * accounts' avatars) from permanently shadowing a repaired server body photo.
+ */
+export function reconcileRemoteAccountAvatar(
+  prev: AvatarProfile | null,
+  remoteAvatar: AvatarProfile | null,
+): AvatarProfile | null {
+  if (!remoteAvatar) return prev;
+  if (!prev) return remoteAvatar;
+
+  const prevKey = extractR2OrArtifactKey(prev.frontImageUrl || prev.avatarUri);
+  const remoteKey = extractR2OrArtifactKey(
+    remoteAvatar.frontImageUrl || remoteAvatar.avatarUri,
+  );
+
+  if (
+    prev.subjectId === remoteAvatar.subjectId &&
+    prev.avatarId === remoteAvatar.avatarId &&
+    prevKey &&
+    remoteKey &&
+    prevKey === remoteKey
+  ) {
+    return {
+      ...prev,
+      ...remoteAvatar,
+      localFrontUri: prev.localFrontUri,
+    };
+  }
+
+  return remoteAvatar;
+}
 
 interface PersistedState {
   subjectId: string;
@@ -260,6 +298,16 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     if (!hydrated) return;
     const uid = authUser?.id?.trim();
     if (!uid) {
+      if (migratedUidRef.current) {
+        // User explicitly signed out of an authenticated account: drop auth-scoped
+        // avatar so a subsequent sign-in under another uid cannot inherit it.
+        const prevAuthRef = `auth_${migratedUidRef.current}`;
+        setAvatarState((prev) =>
+          prev && (prev.subjectId === prevAuthRef || prev.subjectId.startsWith('auth_'))
+            ? null
+            : prev,
+        );
+      }
       migratedUidRef.current = null;
       return;
     }
@@ -270,6 +318,15 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
     let mounted = true;
     (async () => {
       const snap = latestStateRef.current;
+      // If local state holds a different auth account's avatar, clear it before
+      // hydrating the newly signed-in account.
+      if (
+        snap.avatar &&
+        snap.avatar.subjectId.startsWith('auth_') &&
+        snap.avatar.subjectId !== authRef
+      ) {
+        setAvatarState(null);
+      }
       const priorAnonSubjectId =
         snap.subjectId && !snap.subjectId.startsWith('auth_') ? snap.subjectId : null;
 
@@ -299,11 +356,12 @@ export function WardrobeProvider({ children }: { children: ReactNode }) {
         setSubjectId(authRef);
       }
 
-      // Hydrate owned account rows from Supabase (merges remote items cleanly)
+      // Hydrate owned account rows from Supabase (authoritative remote avatar
+      // supersedes stale/deleted/different-key cached avatars cleanly)
       const remote = await loadAccountWardrobeFromSupabase(uid);
       if (!mounted) return;
       if (remote.avatar) {
-        setAvatarState((prev) => prev ?? remote.avatar);
+        setAvatarState((prev) => reconcileRemoteAccountAvatar(prev, remote.avatar));
       }
       if (remote.garments.length > 0) {
         setGarments((prev) => {

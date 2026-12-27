@@ -32,8 +32,12 @@ import {
   manipulateAsync,
 } from 'expo-image-manipulator';
 import { supabase } from '../../../lib/supabase';
-import { uploadBytesToR2 } from '../../../lib/approach2/r2Storage';
+import {
+  extractR2OrArtifactKey,
+  uploadBytesToR2,
+} from '../../../lib/approach2/r2Storage';
 import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
+import { loadAccountWardrobeFromSupabase } from './anonDataMigration';
 import { isAuthenticatedHairRef } from './hairPreferences';
 import { Platform } from 'react-native';
 import type { AvatarProfile } from '../types';
@@ -61,19 +65,30 @@ interface CacheShape {
   [avatarSourceKey: string]: { localUri: string; remoteUri?: string | null };
 }
 
-/** The avatar identity the crop is bound to: avatarId + source URI (a
- * re-captured avatar photo produces a new key → fresh crop). */
+/** The avatar identity the crop is bound to: avatarId + stable source key
+ * (normalized across presigned R2 query refreshes so a refreshed signature
+ * for the same photo still hits cache, while a new photo key produces a fresh crop). */
 function headshotCacheKeyFor(avatar: AvatarProfile): string {
-  return `${avatar.avatarId}|${avatar.frontImageUrl || avatar.avatarUri}`;
+  const raw = avatar.frontImageUrl || avatar.avatarUri || avatar.localFrontUri || '';
+  const stableSource = extractR2OrArtifactKey(raw) || raw;
+  return `${avatar.avatarId}|${stableSource}`;
 }
 
-function pickSourceUri(avatar: AvatarProfile): string {
-  return (
-    avatar.frontImageUrl ||
-    avatar.localFrontUri ||
-    avatar.avatarUri ||
-    ''
-  );
+function pickSourceCandidates(avatar: AvatarProfile): string[] {
+  const ordered = [
+    avatar.frontImageUrl,
+    avatar.avatarUri,
+    avatar.localFrontUri,
+  ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ordered) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 async function readCache(): Promise<CacheShape> {
@@ -109,15 +124,16 @@ export function mergeRemoteHeadshotUri(
 
 /**
  * Produce (or serve from cache) the user's neckline-up headshot crop.
- * Returns null when there is no avatar/source to crop from or the local
- * crop fails — callers must treat null as 'use the documented fallback'.
+ * Tries every candidate URI on the avatar profile (resolving `r2://` and
+ * signed storage URLs on demand and gracefully skipping missing/corrupt local
+ * or stale remote URIs). Returns null when no candidate can be cropped.
  */
 export async function resolveUserHeadshot(
   avatar: AvatarProfile | null,
 ): Promise<UserHeadshot | null> {
   if (!avatar) return null;
-  let sourceUri = pickSourceUri(avatar);
-  if (!sourceUri.trim()) return null;
+  const candidates = pickSourceCandidates(avatar);
+  if (candidates.length === 0) return null;
 
   const key = headshotCacheKeyFor(avatar);
   const cache = await readCache();
@@ -137,7 +153,7 @@ export async function resolveUserHeadshot(
       return {
         localUri: cached.localUri,
         remoteUri: cached.remoteUri ?? null,
-        sourceUri,
+        sourceUri: candidates[0],
         avatarId: avatar.avatarId,
       };
     }
@@ -145,85 +161,136 @@ export async function resolveUserHeadshot(
     await writeCache(cache);
   }
 
-  if (sourceUri && !sourceUri.startsWith('file://')) {
-    // expo-image-manipulator (v14 context API) reads LOCAL files only —
-    // fetch remote sources (Supabase storage avatar twin) to a local
-    // file first; the cropped copy is cached below so this runs once.
-    // Upgrade legacy /object/public/approach2-artifacts/ URLs to signed URLs
-    // because approach2-artifacts is non-public post-privacy-lockdown.
-    try {
-      const downloadableUri = await resolveApproach2StorageUri(sourceUri);
-      const { File, Paths } = require('expo-file-system');
-      const localTarget = new File(
-        Paths.cache,
-        `hair_headshot_src_${avatar.avatarId}.jpg`,
-      );
-      if (localTarget.exists) {
-        try {
-          localTarget.delete();
-        } catch {
-          // overwrite below
+  const safeAvatarId =
+    avatar.avatarId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'avatar';
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const candidate = candidates[idx];
+    let localInputUri = candidate;
+
+    if (!candidate.startsWith('file://')) {
+      // expo-image-manipulator (v14 context API) reads LOCAL files only —
+      // resolve canonical r2:// / Supabase storage URIs to fresh signed HTTPS
+      // URLs and download to a local cache file before cropping.
+      try {
+        const downloadableUri = await resolveApproach2StorageUri(candidate);
+        if (!downloadableUri || /^r2:\/\//i.test(downloadableUri)) {
+          console.warn(
+            '[hairHeadshot] unresolved r2:// source URI; trying next candidate',
+          );
+          continue;
         }
+        const { File, Paths } = require('expo-file-system');
+        const localTarget = new File(
+          Paths.cache,
+          `hair_headshot_src_${safeAvatarId}_${idx}.jpg`,
+        );
+        if (localTarget.exists) {
+          try {
+            localTarget.delete();
+          } catch {
+            // overwrite below
+          }
+        }
+        const dl = await File.downloadFileAsync(downloadableUri, localTarget, {
+          idempotent: true,
+        });
+        localInputUri = dl.uri;
+      } catch (err) {
+        console.warn('[hairHeadshot] remote source download failed:', err);
+        continue;
       }
-      const dl = await File.downloadFileAsync(downloadableUri, localTarget, {
-        idempotent: true,
-      });
-      sourceUri = dl.uri;
+    }
+
+    try {
+      // Crop: the top HEADSHOT_CROP_FRACTION band, horizontally centered.
+      // Source dimensions come from the manipulator itself (single resize
+      // first — cropping against a normalized width keeps geometry stable
+      // across arbitrary capture resolutions).
+      const normalized = await manipulateAsync(
+        localInputUri,
+        [{ resize: { width: HEADSHOT_TARGET_WIDTH } }],
+        { compress: 0.9, format: SaveFormat.JPEG },
+      );
+      const cropHeight = Math.max(
+        1,
+        Math.round(normalized.height * HEADSHOT_CROP_FRACTION),
+      );
+      const cropWidth = Math.min(normalized.width, HEADSHOT_TARGET_WIDTH);
+      const cropX = Math.max(0, Math.round((normalized.width - cropWidth) / 2));
+      const cropped = await manipulateAsync(
+        normalized.uri,
+        [
+          {
+            crop: {
+              originX: cropX,
+              originY: 0,
+              width: cropWidth,
+              height: cropHeight,
+            },
+          },
+        ],
+        {
+          compress: 0.85,
+          format: SaveFormat.JPEG,
+        },
+      );
+      const headshot: UserHeadshot = {
+        localUri: cropped.uri,
+        remoteUri: cached?.remoteUri ?? null,
+        sourceUri: localInputUri,
+        avatarId: avatar.avatarId,
+      };
+      cache[key] = { localUri: cropped.uri, remoteUri: headshot.remoteUri };
+      await writeCache(cache);
+      return headshot;
     } catch (err) {
-      console.warn('[hairHeadshot] remote source download failed:', err);
-      return null; // documented fallback (exemplar cards + upload hint)
+      console.warn(
+        '[hairHeadshot] headshot crop failed for candidate (trying fallback):',
+        String((err as Error)?.message ?? err),
+      );
     }
   }
 
+  return null;
+}
+
+/**
+ * Resolve the user's headshot crop, and if the in-memory/cached avatar fails
+ * (e.g. stale AsyncStorage object key after a backend photo repair or purged
+ * iOS Caches file), self-heal once by re-hydrating the signed-in account's
+ * authoritative subject row from Supabase `approach2_subjects`.
+ */
+export async function resolveUserHeadshotWithRemoteFallback(
+  avatar: AvatarProfile | null,
+  authUid?: string | null,
+): Promise<{ headshot: UserHeadshot | null; avatar: AvatarProfile | null }> {
+  const direct = await resolveUserHeadshot(avatar);
+  if (direct) {
+    return { headshot: direct, avatar };
+  }
+
+  const cleanUid = typeof authUid === 'string' ? authUid.trim() : '';
+  if (!cleanUid) {
+    return { headshot: null, avatar };
+  }
+
   try {
-    // Crop: the top HEADSHOT_CROP_FRACTION band, horizontally centered.
-    // Source dimensions come from the manipulator itself (single resize
-    // first — cropping against a normalized width keeps geometry stable
-    // across arbitrary capture resolutions).
-    const normalized = await manipulateAsync(
-      sourceUri,
-      [{ resize: { width: HEADSHOT_TARGET_WIDTH } }],
-      { compress: 0.9, format: SaveFormat.JPEG },
-    );
-    const cropHeight = Math.max(
-      1,
-      Math.round(normalized.height * HEADSHOT_CROP_FRACTION),
-    );
-    const cropWidth = Math.min(normalized.width, HEADSHOT_TARGET_WIDTH);
-    const cropX = Math.max(0, Math.round((normalized.width - cropWidth) / 2));
-    const cropped = await manipulateAsync(
-      normalized.uri,
-      [
-        {
-          crop: {
-            originX: cropX,
-            originY: 0,
-            width: cropWidth,
-            height: cropHeight,
-          },
-        },
-      ],
-      {
-        compress: 0.85,
-        format: SaveFormat.JPEG,
-      },
-    );
-    const headshot: UserHeadshot = {
-      localUri: cropped.uri,
-      remoteUri: cached?.remoteUri ?? null,
-      sourceUri,
-      avatarId: avatar.avatarId,
-    };
-    cache[key] = { localUri: cropped.uri, remoteUri: headshot.remoteUri };
-    await writeCache(cache);
-    return headshot;
+    const remote = await loadAccountWardrobeFromSupabase(cleanUid);
+    if (remote.avatar) {
+      const recovered = await resolveUserHeadshot(remote.avatar);
+      if (recovered) {
+        return { headshot: recovered, avatar: remote.avatar };
+      }
+    }
   } catch (err) {
     console.warn(
-      '[hairHeadshot] headshot crop failed (picker falls back):',
+      '[hairHeadshot] remote avatar fallback failed:',
       String((err as Error)?.message ?? err),
     );
-    return null;
   }
+
+  return { headshot: null, avatar };
 }
 
 /**
