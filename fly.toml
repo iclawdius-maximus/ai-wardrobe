@@ -8,6 +8,7 @@ primary_region = 'iad'
   APPROACH2_ENGINE_VERSION = 'a2-v2.6'
   PORT = '8080'
   VLM_PROVIDER = 'local_qwen25vl'
+  AUTOSCALER_MAX_PODS = '2'
 
 [http_service]
   internal_port = 8080
