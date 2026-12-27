@@ -158,9 +158,14 @@ export function HairstylePickerScreen({
   const [generationTriggered, setGenerationTriggered] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
   const viewedKeysRef = useRef<Set<string>>(new Set());
+  const generatingPreviewsRef = useRef(false);
   const hadPendingGenerationRef = useRef(false);
   const notifiedBatchRef = useRef(false);
   const flatRef = useRef<FlatList<{ id: string; name: string; definition: string }>>(null);
+
+  useEffect(() => {
+    generatingPreviewsRef.current = generatingPreviews;
+  }, [generatingPreviews]);
 
   const renderedCount = useMemo(
     () => countCompletedHairRenders(cardRenders),
@@ -330,8 +335,10 @@ export function HairstylePickerScreen({
       const userRef = await resolveHairUserId(subjectId);
       if (!isAuthenticatedHairRef(userRef)) return;
       const viewed = Array.from(viewedKeysRef.current);
-      if (viewed.length > 0) {
-        await settleHairCards(userRef, viewed);
+      const activeDeckCombos = HAIRSTYLE_CATALOG.map((s) => `${s.id}@${activeColor}`);
+      const settleCombos = Array.from(new Set([...viewed, ...activeDeckCombos]));
+      if (settleCombos.length > 0) {
+        await settleHairCards(userRef, settleCombos);
       }
       const colors = activeColor && activeColor !== 'black'
         ? [activeColor, 'black']
@@ -341,8 +348,14 @@ export function HairstylePickerScreen({
         extraCombos: viewed,
       });
       setCardRenders((prev) => ({ ...prev, ...probe.rendersByCombo }));
+      const stillQueued = hasQueuedHairRenders(probe.rendersByCombo);
       if (probe.completedCount > 0) {
         setGenerationTriggered(false);
+      } else if (!generatingPreviewsRef.current && !stillQueued) {
+        // All queued jobs expired/failed without producing renders: revert cleanly
+        // back to the Generate CTA rather than staying stuck on queued text.
+        setGenerationTriggered(false);
+        hadPendingGenerationRef.current = false;
       }
       const activeBatchComplete = HAIRSTYLE_CATALOG.every(
         (s) => probe.rendersByCombo[`${s.id}@${activeColor}`]?.status === 'completed',

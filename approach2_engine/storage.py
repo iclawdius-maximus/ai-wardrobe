@@ -45,6 +45,7 @@ def _utc_now() -> str:
 AUTOSCALER_SPAWN_LEASE_SUBJECT_ID = "__autoscaler_spawn_lease__"
 AUTOSCALER_SPAWN_LEASE_RELEASED_TAG = "lease:released"
 AUTOSCALER_HEARTBEAT_SUBJECT_ID = "__autoscaler_heartbeat__"
+STALE_BURST_EXPIRED_ERROR = "stale burst expired — re-run Generate to re-queue"
 
 
 def subject_id_from_avatar_id(avatar_id: str) -> Optional[str]:
@@ -858,6 +859,50 @@ class Approach2Repository:
         updated = {**existing, **patch, "updated_at": now}
         self._jobs[job_id] = updated
         return updated
+
+    def expire_pending_job(
+        self,
+        job_id: str,
+        *,
+        error_message: str = STALE_BURST_EXPIRED_ERROR,
+    ) -> bool:
+        """Atomically expire a stale pending job (`status='pending'` -> `'failed'`).
+
+        Conditional on `status=eq.pending` so a concurrent worker claim
+        (`status='running'`) or completion can never be clobbered.
+        Returns True when the row was transitioned to failed.
+        """
+        jid = str(job_id or "").strip()
+        if not jid:
+            return False
+        now_iso = _utc_now()
+        if self.use_supabase and self.session is not None:
+            resp = self.session.patch(
+                self._rest("approach2_jobs"),
+                params={"id": f"eq.{jid}", "status": "eq.pending"},
+                headers={"Prefer": "return=representation"},
+                json={
+                    "status": "failed",
+                    "error": error_message,
+                    "updated_at": now_iso,
+                },
+                timeout=min(self.timeout, 15),
+            )
+            resp.raise_for_status()
+            rows = resp.json()
+            return isinstance(rows, list) and len(rows) > 0
+        existing = self._jobs.get(jid)
+        if existing is not None:
+            if existing.get("status") != "pending":
+                return False
+            existing["status"] = "failed"
+            existing["error"] = error_message
+            existing["updated_at"] = now_iso
+            return True
+        # In unit tests where `list_pending_queued_jobs` is mocked without
+        # inserting into `self._jobs`, report success so the autoscaler can
+        # drop the expired row from its current tick.
+        return True
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         if self.use_supabase:

@@ -41,7 +41,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from .config import EngineConfig
-from .storage import Approach2Repository, subject_id_from_avatar_id
+from .storage import (
+    STALE_BURST_EXPIRED_ERROR,
+    Approach2Repository,
+    subject_id_from_avatar_id,
+)
 
 logger = logging.getLogger("approach2.autoscaler")
 
@@ -88,6 +92,10 @@ BOOTSTRAP_GRACE_SEC: float = 480.0
 # (e.g. a single tap of "Generate my previews" enqueuing 1-2 segmentation +
 # 6 head_render jobs) and must never fan out beyond 1 pod.
 DEFAULT_BURST_WINDOW_SEC: float = 60.0
+# J directive 2026-12-27 16:31 EST (stale-burst respawn-loop fix): default
+# stale-pending job expiry window (2 hours with zero DB progress).
+DEFAULT_STALE_JOB_EXPIRY_SEC: float = 7200.0
+DEFAULT_PIPELINE_STALL_KILL_SEC: float = 900.0
 
 
 def gpu_label_for_type(gpu_id: str) -> str:
@@ -489,6 +497,54 @@ def _parse_job_timestamp(raw: Any) -> Optional[float]:
         return None
 
 
+def _job_progress_timestamp(job: Dict[str, Any]) -> Optional[float]:
+    """Return latest DB progress timestamp (`updated_at`, else `created_at`) for a job row."""
+    for key in ("updated_at", "created_at"):
+        val = _parse_job_timestamp(job.get(key))
+        if val is not None:
+            return val
+    return None
+
+
+def compute_pipeline_staleness_sec(
+    pending_jobs: List[Dict[str, Any]],
+    active_jobs: Optional[List[Dict[str, Any]]] = None,
+    *,
+    now: float,
+    managed_pods: Optional[List[ManagedPod]] = None,
+) -> Optional[float]:
+    """Single source of truth for pipeline progress staleness (seconds since last progress).
+
+    Shared by BOTH the pipeline-stall kill watchdog AND the pre-spawn freshness gate:
+      - Computes the newest DB progress timestamp (`updated_at`, else `created_at`)
+        across `pending_jobs` and `active_jobs`.
+      - When `managed_pods` is provided (live-pod stall watchdog), also includes
+        each pod's creation time (`spawned_at` or timestamp parsed from adopted
+        pod name `a2-worker-as-YYYYMMDD_HHMMSS*`) so newly-spawned or peer-adopted
+        pods receive their full stall window from boot.
+      - When `managed_pods` is omitted/`None` (pre-spawn freshness gate), measures
+        pure DB job-row progress staleness — immune to prior pod spawn attempts,
+        preventing the kill -> respawn -> kill loop on provably-dead bursts.
+      - Returns `None` when no job rows carry a parseable timestamp.
+    """
+    stamps: List[float] = []
+    for job in list(pending_jobs or []) + list(active_jobs or []):
+        ts_val = _job_progress_timestamp(job)
+        if ts_val is not None:
+            stamps.append(ts_val)
+    if not stamps:
+        return None
+    if managed_pods:
+        for mp in managed_pods:
+            if not mp.adopted and mp.spawned_at:
+                stamps.append(float(mp.spawned_at))
+            else:
+                name_ts = _parse_pod_name_timestamp(mp.name)
+                if name_ts is not None:
+                    stamps.append(name_ts)
+    return max(0.0, float(now) - max(stamps))
+
+
 def count_pending_work_bursts(
     pending_jobs: List[Dict[str, Any]],
     *,
@@ -622,6 +678,141 @@ class RunPodAutoscaler:
         )
         # Track pod IDs already logged as skipped by hard-fuse bootstrap grace (once per pod)
         self._bootstrap_grace_logged: set[str] = set()
+        # De-dupe stale-burst spawn-refusal logs across 15s ticks for the same dead burst
+        self._stale_spawn_refused_key: Optional[tuple[str, ...]] = None
+
+    def _pipeline_stall_kill_sec(self) -> float:
+        val = getattr(
+            self.cfg,
+            "autoscaler_pipeline_stall_kill_sec",
+            DEFAULT_PIPELINE_STALL_KILL_SEC,
+        )
+        try:
+            return max(1.0, float(val if val is not None else DEFAULT_PIPELINE_STALL_KILL_SEC))
+        except (TypeError, ValueError):
+            return DEFAULT_PIPELINE_STALL_KILL_SEC
+
+    def _stale_job_expiry_sec(self) -> float:
+        val = getattr(
+            self.cfg,
+            "autoscaler_stale_job_expiry_sec",
+            DEFAULT_STALE_JOB_EXPIRY_SEC,
+        )
+        try:
+            return max(1.0, float(val if val is not None else DEFAULT_STALE_JOB_EXPIRY_SEC))
+        except (TypeError, ValueError):
+            return DEFAULT_STALE_JOB_EXPIRY_SEC
+
+    def _expire_stale_pending_jobs(
+        self,
+        pending: List[Dict[str, Any]],
+        active: List[Dict[str, Any]],
+        *,
+        ts: float,
+    ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+        """Auto-expire pending jobs with zero DB progress >= `autoscaler_stale_job_expiry_sec`.
+
+        Skips jobs whose owning subject currently has an actively `running` job so
+        legitimate long queues being drained by a live worker are never interrupted.
+        Returns `(remaining_pending, remaining_active, expired_job_ids)`.
+        """
+        if not pending:
+            return pending, active, []
+        expiry_sec = self._stale_job_expiry_sec()
+        running_subjects = {
+            _job_burst_subject_key(j)
+            for j in (active or [])
+            if str(j.get("status") or "").strip().lower() == "running"
+        }
+        expire_fn = getattr(self.store, "expire_pending_job", None)
+        expired_ids: List[str] = []
+        oldest_age = 0.0
+        remaining_pending: List[Dict[str, Any]] = []
+
+        for job in pending:
+            jid = str(job.get("id") or "").strip()
+            subject_key = _job_burst_subject_key(job)
+            age_sec = compute_pipeline_staleness_sec([job], None, now=ts)
+            if (
+                jid
+                and age_sec is not None
+                and age_sec >= expiry_sec
+                and subject_key not in running_subjects
+            ):
+                did_expire = False
+                if callable(expire_fn):
+                    try:
+                        did_expire = bool(
+                            expire_fn(jid, error_message=STALE_BURST_EXPIRED_ERROR)
+                        )
+                    except Exception as exp_exc:
+                        self._log(f"WARN expire_pending_job({jid}) failed: {exp_exc}")
+                else:
+                    did_expire = True
+                if did_expire:
+                    expired_ids.append(jid)
+                    oldest_age = max(oldest_age, age_sec)
+                    continue
+            remaining_pending.append(job)
+
+        if not expired_ids:
+            return pending, active, []
+
+        expired_set = set(expired_ids)
+        remaining_active = [
+            j for j in (active or []) if str(j.get("id") or "").strip() not in expired_set
+        ]
+        self._log(
+            f"EXPIRED stale burst: {len(expired_ids)} pending job(s) with no DB progress "
+            f">={expiry_sec:.0f}s (oldest={oldest_age:.0f}s); marked failed"
+        )
+        return remaining_pending, remaining_active, expired_ids
+
+    def _filter_fresh_pending_for_spawn(
+        self,
+        pending: List[Dict[str, Any]],
+        active: List[Dict[str, Any]],
+        *,
+        ts: float,
+    ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]], Optional[float]]:
+        """Partition pending jobs into `(fresh_pending, stale_pending, max_staleness_sec)`.
+
+        Uses `compute_pipeline_staleness_sec` (without `managed_pods`) — the exact
+        same DB staleness computation and stall window (`autoscaler_pipeline_stall_kill_sec`,
+        default 900s) used by the pipeline-stall watchdog (one source of truth).
+        Evaluates per owning subject so one user's dead burst never triggers spawns
+        AND never blocks a different user's fresh tap.
+        """
+        stall_limit = self._pipeline_stall_kill_sec()
+        by_subject_pending: Dict[str, List[Dict[str, Any]]] = {}
+        for job in pending:
+            by_subject_pending.setdefault(_job_burst_subject_key(job), []).append(job)
+        by_subject_active: Dict[str, List[Dict[str, Any]]] = {}
+        for job in active or []:
+            by_subject_active.setdefault(_job_burst_subject_key(job), []).append(job)
+
+        fresh_pending: List[Dict[str, Any]] = []
+        stale_pending: List[Dict[str, Any]] = []
+        max_stale_sec: Optional[float] = None
+
+        for subject_key, subj_pending in by_subject_pending.items():
+            subj_active = by_subject_active.get(subject_key, [])
+            # If a worker is actively running a job for this subject, the burst is alive.
+            has_running = any(
+                str(j.get("status") or "").strip().lower() == "running"
+                for j in subj_active
+            )
+            staleness = compute_pipeline_staleness_sec(
+                subj_pending, subj_active, now=ts
+            )
+            if not has_running and staleness is not None and staleness >= stall_limit:
+                stale_pending.extend(subj_pending)
+                if max_stale_sec is None or staleness > max_stale_sec:
+                    max_stale_sec = staleness
+            else:
+                fresh_pending.extend(subj_pending)
+
+        return fresh_pending, stale_pending, max_stale_sec
 
     def _pod_created_at(self, mp: ManagedPod) -> float:
         """Return best-known UTC creation timestamp for a managed/adopted pod."""
@@ -1157,6 +1348,19 @@ class RunPodAutoscaler:
             # 2. Inspect Supabase job queue
             pending = self.store.list_pending_queued_jobs()
             active = self.store.list_active_jobs()
+
+            # 2a. Stale-burst expiry (J directive 2026-12-27 16:31 EST):
+            # Auto-expire pending jobs untouched for >= AUTOSCALER_STALE_JOB_EXPIRY_SEC
+            # (default 2h) BEFORE blocked-idle, watchdog, or scale-up. Once expired,
+            # dead bursts leave the queue cleanly so they cannot trigger spawns or
+            # hold pods alive, and the app reverts stale-pending cards to Generate.
+            pending, active, expired_ids = self._expire_stale_pending_jobs(
+                pending, active, ts=ts
+            )
+            if expired_ids:
+                summary["expired_stale_jobs"] = len(expired_ids)
+                summary["expired_job_ids"] = expired_ids
+
             summary["pending"] = len(pending)
             summary["active"] = len(active)
             summary["pods"] = len(self._managed_pods)
@@ -1221,70 +1425,81 @@ class RunPodAutoscaler:
             # pending jobs + no job-row progress anywhere within the window =>
             # pipeline provably dead => terminate ALL managed pods. Immune to
             # app heartbeats/keep-alives, GPU cooldowns, and prewarm status.
-            # Work re-dispatches on fresh spawns when the pipeline livens.
+            # Shares `compute_pipeline_staleness_sec` with the pre-spawn freshness
+            # gate (one source of truth).
             if pending and self._managed_pods:
-                _stall_limit = float(getattr(self.cfg, 'autoscaler_pipeline_stall_kill_sec', 900) or 900)
+                _stall_limit = self._pipeline_stall_kill_sec()
                 try:
-                    def _row_ts(_row):
-                        for _k in ('updated_at', 'created_at'):
-                            _s = _parse_job_timestamp(_row.get(_k))
-                            if _s is not None:
-                                return _s
-                        return None
-
-                    _stamps = []
-                    for _j in list(pending) + list(active or []):
-                        _s = _row_ts(_j)
-                        if _s is not None:
-                            _stamps.append(_s)
-                    if _stamps:
-                        # Give each pod its full stall window from its true creation time
-                        # (own `spawned_at` or timestamp embedded in adopted pod name
-                        # `a2-worker-as-YYYYMMDD_HHMMSS*`) so a second Fly engine adopting
-                        # a newly-spawned pod never kills it prematurely in a thrash loop,
-                        # while genuinely stalled pods (>= stall_limit old) still die.
-                        for _mp in self._managed_pods.values():
-                            if not _mp.adopted and _mp.spawned_at:
-                                _stamps.append(float(_mp.spawned_at))
-                            else:
-                                _name_ts = _parse_pod_name_timestamp(_mp.name)
-                                if _name_ts is not None:
-                                    _stamps.append(_name_ts)
-                        _stalled_for = ts - max(_stamps)
-                        if _stalled_for >= _stall_limit:
-                            self._log(
-                                'PIPELINE STALL KILL: ' + str(len(pending)) + ' pending job(s), '
-                                'no pipeline progress for ' + format(_stalled_for, '.0f') + 's '
-                                '(>=' + format(_stall_limit, '.0f') + 's); terminating '
-                                + str(len(self._managed_pods)) + ' managed pod(s)'
-                            )
-                            for _mp in list(self._managed_pods.values()):
-                                _pid = _mp.pod_id
-                                try:
-                                    _terminate_runpod_worker(self.cfg.runpod_api_key, _pid)
-                                    self._log('TERMINATED stalled pod id=' + _pid)
-                                except Exception as _te:
-                                    self._log('WARN podTerminate(' + _pid + ') failed (stall): ' + str(_te))
-                                self._managed_pods.pop(_pid, None)
-                            self._last_spawn_ts = 0.0
-                            self._last_job_activity_ts = 0.0
-                            self._blocked_pending_since = None
-                            summary['action'] = 'pipeline_stall_kill'
-                            summary['stalled_for_sec'] = round(_stalled_for, 1)
-                            summary['pods'] = 0
-                            return summary
+                    _stalled_for = compute_pipeline_staleness_sec(
+                        pending,
+                        active,
+                        now=ts,
+                        managed_pods=list(self._managed_pods.values()),
+                    )
+                    if _stalled_for is not None and _stalled_for >= _stall_limit:
+                        self._log(
+                            'PIPELINE STALL KILL: ' + str(len(pending)) + ' pending job(s), '
+                            'no pipeline progress for ' + format(_stalled_for, '.0f') + 's '
+                            '(>=' + format(_stall_limit, '.0f') + 's); terminating '
+                            + str(len(self._managed_pods)) + ' managed pod(s)'
+                        )
+                        for _mp in list(self._managed_pods.values()):
+                            _pid = _mp.pod_id
+                            try:
+                                _terminate_runpod_worker(self.cfg.runpod_api_key, _pid)
+                                self._log('TERMINATED stalled pod id=' + _pid)
+                            except Exception as _te:
+                                self._log('WARN podTerminate(' + _pid + ') failed (stall): ' + str(_te))
+                            self._managed_pods.pop(_pid, None)
+                        self._last_spawn_ts = 0.0
+                        self._last_job_activity_ts = 0.0
+                        self._blocked_pending_since = None
+                        summary['action'] = 'pipeline_stall_kill'
+                        summary['stalled_for_sec'] = round(_stalled_for, 1)
+                        summary['pods'] = 0
+                        return summary
                 except Exception as _stall_exc:
                     self._log('WARN pipeline-stall watchdog skipped this tick: ' + str(_stall_exc))
 
             # 3. Scale UP if pending queued jobs exist
             if pending:
                 self._queue_empty_since = None
-                desired_gpu = choose_gpu_for_pending(pending)
+                # Pre-spawn freshness gate (2026-12-27 stale-burst respawn-loop fix):
+                # Refuse to create new pods for provably-dead bursts whose last DB
+                # progress is older than the stall window (same signal & computation
+                # as the pipeline-stall watchdog above — one source of truth).
+                fresh_pending, stale_pending, stale_age_sec = (
+                    self._filter_fresh_pending_for_spawn(pending, active, ts=ts)
+                )
+                if stale_pending:
+                    summary["stale_pending"] = len(stale_pending)
+                if not fresh_pending:
+                    if len(self._managed_pods) == 0:
+                        stall_limit = self._pipeline_stall_kill_sec()
+                        refused_key = tuple(
+                            sorted(str(j.get("id") or "") for j in stale_pending)
+                        )
+                        if refused_key != self._stale_spawn_refused_key:
+                            self._stale_spawn_refused_key = refused_key
+                            self._log(
+                                f"SPAWN REFUSED (stale burst): {len(stale_pending)} pending job(s), "
+                                f"no DB progress for {float(stale_age_sec or 0.0):.0f}s "
+                                f"(>={stall_limit:.0f}s stall window); refusing to spawn pod for dead burst"
+                            )
+                        summary["action"] = "spawn_refused_stale_burst"
+                        summary["spawn_refused_stale"] = True
+                        if stale_age_sec is not None:
+                            summary["stalled_for_sec"] = round(stale_age_sec, 1)
+                    summary["pods"] = len(self._managed_pods)
+                    return summary
+
+                self._stale_spawn_refused_key = None
+                desired_gpu = choose_gpu_for_pending(fresh_pending)
                 pose_jobs = [
-                    j for j in pending if str(j.get("job_type") or "") in MOSAIC_FREE_L40_JOB_TYPES
+                    j for j in fresh_pending if str(j.get("job_type") or "") in MOSAIC_FREE_L40_JOB_TYPES
                 ]
                 has_pose_jobs = len(pose_jobs) > 0
-                has_non_pose_jobs = len(pose_jobs) < len(pending)
+                has_non_pose_jobs = len(pose_jobs) < len(fresh_pending)
                 has_pose_gpu = any(_is_pose_capable_gpu(mp.gpu_id) for mp in self._managed_pods.values())
                 if not has_pose_jobs or has_pose_gpu:
                     self._pose_wait_since = None
@@ -1297,7 +1512,7 @@ class RunPodAutoscaler:
                 # second concurrent user or distinct request burst scales up to
                 # `autoscaler_max_pods` (capped at 2 globally).
                 pending_bursts = count_pending_work_bursts(
-                    pending, burst_window_sec=self._burst_window_sec
+                    fresh_pending, burst_window_sec=self._burst_window_sec
                 )
                 target_pods = min(self.cfg.autoscaler_max_pods, max(1, pending_bursts))
                 summary["pending_bursts"] = pending_bursts
@@ -1530,9 +1745,10 @@ class RunPodAutoscaler:
                             )
                 return summary
 
-            # No pending jobs: reset pose-wait telemetry tracker
+            # No pending jobs: reset pose-wait telemetry & stale-refusal tracker
             self._pose_wait_since = None
             self._last_pose_wait_telemetry_ts = None
+            self._stale_spawn_refused_key = None
 
             # 4. Scale TO ZERO when global queue (pending + running) is empty >= idle_terminate_sec
             if len(active) > 0 or pending:
@@ -1544,6 +1760,8 @@ class RunPodAutoscaler:
 
             if not self._managed_pods:
                 self._queue_empty_since = None
+                if expired_ids:
+                    summary["action"] = "expired_stale_jobs"
                 return summary
 
             # J directive 2026-12-24 (supersedes 2026-12-07 keep-alive): pods ALWAYS
@@ -1689,6 +1907,8 @@ class RunPodAutoscaler:
             "idle_terminate_sec": self.cfg.autoscaler_idle_terminate_sec,
             "bootstrap_grace_sec": self._bootstrap_grace_sec(),
             "heartbeat_fresh_sec": self.cfg.autoscaler_heartbeat_fresh_sec,
+            "pipeline_stall_kill_sec": self._pipeline_stall_kill_sec(),
+            "stale_job_expiry_sec": self._stale_job_expiry_sec(),
             "active_heartbeats": len(fresh_hb),
             "keepalive_protected": len(fresh_hb) > 0,
             "queue_empty_sec": idle_sec,

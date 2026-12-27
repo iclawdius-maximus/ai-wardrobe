@@ -51,7 +51,12 @@ export interface HairCardRender {
   error: string | null;
   /** Optional epoch-ms expiry for signed storage URLs (re-signed on expiry). */
   expiresAt?: number;
+  /** Optional epoch-ms timestamp when a `queued:<jobId>` marker was recorded. */
+  queuedAt?: number;
 }
+
+/** Default stale-pending window (2h), matching engine AUTOSCALER_STALE_JOB_EXPIRY_SEC. */
+export const STALE_QUEUED_CARD_MS = 2 * 60 * 60 * 1000;
 
 const CACHE_KEY = '@ai_wardrobe_hair_card_cache_v3'; // v3: non-completed states no longer persisted (stale queued: markers from agent-debug era faked the Generating UI and suppressed real enqueues)
 const LEGACY_CACHE_KEY = '@ai_wardrobe_hair_card_cache_v1';
@@ -82,6 +87,99 @@ function isFreshCompleted(entry: HairCardRender | undefined): boolean {
     return false;
   }
   return true;
+}
+
+function isUsableMarkerUri(uri: string | null | undefined): uri is string {
+  if (typeof uri !== 'string') return false;
+  const trimmed = uri.trim();
+  if (!trimmed) return false;
+  // Never treat a stale `queued:` marker string as a completed image URI.
+  if (trimmed.startsWith('queued:')) return false;
+  return true;
+}
+
+/** Extract the queued job id from a pending `queued:<jobId>` card entry. */
+export function extractQueuedJobId(entry: HairCardRender | undefined): string | null {
+  if (!entry || entry.status !== 'pending' || typeof entry.error !== 'string') {
+    return null;
+  }
+  if (!entry.error.startsWith('queued:')) return null;
+  const id = entry.error.slice('queued:'.length).trim();
+  return id || null;
+}
+
+/** True when an in-memory `queued:<jobId>` card entry has aged past the stale window. */
+export function isQueuedCardStale(
+  entry: HairCardRender | undefined,
+  nowMs: number = Date.now(),
+  maxAgeMs: number = STALE_QUEUED_CARD_MS,
+): boolean {
+  if (!extractQueuedJobId(entry)) return false;
+  if (typeof entry?.queuedAt !== 'number' || !Number.isFinite(entry.queuedAt)) {
+    return false;
+  }
+  return nowMs - entry.queuedAt >= maxAgeMs;
+}
+
+/**
+ * Reconcile an in-memory `queued:<jobId>` card against local age and the
+ * `approach2_jobs` row. Clears the stale/failed `queued:` marker so the card
+ * reverts cleanly to the Generate CTA rather than staying stuck on queued text.
+ * Returns true when a stale/expired queued state was cleared.
+ */
+export async function reconcileQueuedHairCard(
+  userRef: string,
+  styleId: string,
+  color: string,
+  opts: { maxAgeMs?: number; nowMs?: number } = {},
+): Promise<boolean> {
+  if (!isAuthenticatedHairRef(userRef)) return false;
+  await loadDiskCache();
+  const key = scopedCardKey(userRef, styleId, color);
+  const current = cardCache.get(key);
+  const jobId = extractQueuedJobId(current);
+  if (!jobId) return false;
+
+  const nowMs = opts.nowMs ?? Date.now();
+  const maxAgeMs = opts.maxAgeMs ?? STALE_QUEUED_CARD_MS;
+
+  if (isQueuedCardStale(current, nowMs, maxAgeMs)) {
+    cardCache.delete(key);
+    return true;
+  }
+
+  try {
+    const res = await supabase
+      .from('approach2_jobs')
+      .select('status, error, updated_at, created_at')
+      .eq('id', jobId)
+      .maybeSingle();
+    const row = res.data as {
+      status?: string | null;
+      error?: string | null;
+      updated_at?: string | null;
+      created_at?: string | null;
+    } | null;
+    if (!res.error && row) {
+      const status = String(row.status ?? '').trim().toLowerCase();
+      if (status === 'failed' || status === 'cancelled') {
+        cardCache.delete(key);
+        return true;
+      }
+      if (status === 'pending') {
+        const rawTs = row.updated_at || row.created_at;
+        const parsedMs = rawTs ? Date.parse(rawTs) : Number.NaN;
+        if (Number.isFinite(parsedMs) && nowMs - parsedMs >= maxAgeMs) {
+          cardCache.delete(key);
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Offline or mocked client without approach2_jobs table: preserve queued state unless locally stale.
+  }
+
+  return false;
 }
 
 async function loadDiskCache(): Promise<void> {
@@ -165,7 +263,7 @@ export async function getHairCardRender(
         .eq('avatar_id', hairCardCacheMarker(userRef, styleId, color))
         .maybeSingle();
       const data = res.data as { head_plate_uri?: string | null } | null;
-      if (!res.error && data?.head_plate_uri) {
+      if (!res.error && isUsableMarkerUri(data?.head_plate_uri)) {
         const resolvedUri = await resolveApproach2StorageUri(data.head_plate_uri);
         const done: HairCardRender = {
           status: 'completed',
@@ -258,8 +356,20 @@ export async function getHairCardRender(
       }
     }
   }
-  return cached && cached.status !== 'completed'
-    ? cached
+  let latestCached = cardCache.get(key);
+  if (latestCached && extractQueuedJobId(latestCached)) {
+    if (isQueuedCardStale(latestCached)) {
+      cardCache.delete(key);
+      latestCached = undefined;
+    } else if (!opts.skipMarkerRow) {
+      const cleared = await reconcileQueuedHairCard(userRef, styleId, color);
+      if (cleared) {
+        latestCached = undefined;
+      }
+    }
+  }
+  return latestCached && latestCached.status !== 'completed'
+    ? latestCached
     : { status: 'pending', imageUri: null, error: null };
 }
 
@@ -313,7 +423,7 @@ export async function hydrateHairCard(
         .eq('avatar_id', hairCardCacheMarker(userRef, styleId, color))
         .maybeSingle();
       const data = res.data as { head_plate_uri?: string | null } | null;
-      if (!res.error && data?.head_plate_uri) markerUri = data.head_plate_uri;
+      if (!res.error && isUsableMarkerUri(data?.head_plate_uri)) markerUri = data.head_plate_uri;
     } catch {
       // no marker reachable — proceed to enqueue
     }
@@ -358,6 +468,7 @@ export async function hydrateHairCard(
       status: 'pending',
       imageUri: null,
       error: `queued:${jobId}`,
+      queuedAt: Date.now(),
     });
     void persistDiskCache();
   } catch (err) {
@@ -402,13 +513,16 @@ export async function settleHairCards(
         .eq('avatar_id', hairCardCacheMarker(userRef, styleId, color))
         .maybeSingle();
       const data = res.data as { head_plate_uri?: string | null } | null;
-      if (!res.error && data?.head_plate_uri) {
+      if (!res.error && isUsableMarkerUri(data?.head_plate_uri)) {
         cardCache.set(key, {
           status: 'completed',
           imageUri: data.head_plate_uri,
           error: null,
         });
         landed++;
+      } else if (extractQueuedJobId(current)) {
+        // Reconcile expired/failed jobs so stale `queued:` states revert cleanly.
+        await reconcileQueuedHairCard(userRef, styleId, color);
       }
     } catch {
       // keep pending
