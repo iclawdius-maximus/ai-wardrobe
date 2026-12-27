@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -39,7 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from .config import EngineConfig
-from .storage import Approach2Repository
+from .storage import Approach2Repository, subject_id_from_avatar_id
 
 logger = logging.getLogger("approach2.autoscaler")
 
@@ -76,6 +77,11 @@ HAIR_L40_JOB_TYPES = frozenset({"head_render"})
 MOSAIC_FREE_L40_JOB_TYPES = POSE_L40_JOB_TYPES | HAIR_L40_JOB_TYPES
 GPU_SUPPLY_COOLDOWN_SEC: float = 600.0
 POSE_WAIT_TELEMETRY_SEC: float = 300.0
+# J directive 2026-12-27 (one-instance invariant): consecutive pending jobs for
+# the same user/subject created within this window belong to ONE enqueue burst
+# (e.g. a single tap of "Generate my previews" enqueuing 1-2 segmentation +
+# 6 head_render jobs) and must never fan out beyond 1 pod.
+DEFAULT_BURST_WINDOW_SEC: float = 60.0
 
 
 def gpu_label_for_type(gpu_id: str) -> str:
@@ -411,6 +417,128 @@ def choose_gpu_for_pending(pending_jobs: List[Dict[str, Any]]) -> str:
     return GPU_4090
 
 
+def _job_burst_subject_key(job: Dict[str, Any]) -> str:
+    """Resolve the owning user/subject identity for grouping pending jobs into bursts.
+
+    Priority:
+      1. `payload.user_ref` (canonical key on hair segmentation + head_render rows)
+      2. `payload.subject_id` (canonical key on avatar/garment/pose rows)
+      3. `payload.avatar_id` normalized via `subject_id_from_avatar_id` (or stripped `av_`)
+      4. `outfit_id` / `payload.outfit_id`
+      5. `"__anonymous__"` fallback when no owner fields are present
+    """
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    user_ref = str(payload.get("user_ref") or "").strip()
+    if user_ref:
+        return user_ref
+    subject_id = str(payload.get("subject_id") or "").strip()
+    if subject_id:
+        return subject_id
+    avatar_id = str(payload.get("avatar_id") or "").strip()
+    if avatar_id:
+        if avatar_id.startswith("av_") and len(avatar_id) > 3:
+            tail = avatar_id[3:]
+            # Strip trailing canonical avatar mode suffix (e.g. `_mode3a`, `_mode3b`)
+            # without stripping the UUID from `av_auth_<uid>`.
+            parts = tail.rsplit("_", 1)
+            if len(parts) == 2 and parts[1].lower().startswith("mode"):
+                return parts[0]
+            return tail
+        parsed = subject_id_from_avatar_id(avatar_id)
+        if parsed:
+            return parsed
+        return avatar_id
+    outfit_id = str(job.get("outfit_id") or payload.get("outfit_id") or "").strip()
+    if outfit_id:
+        return f"outfit:{outfit_id}"
+    return "__anonymous__"
+
+
+def _parse_job_timestamp(raw: Any) -> Optional[float]:
+    """Parse an ISO-8601 timestamp or numeric epoch into float seconds."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def count_pending_work_bursts(
+    pending_jobs: List[Dict[str, Any]],
+    *,
+    burst_window_sec: float = DEFAULT_BURST_WINDOW_SEC,
+) -> int:
+    """Count distinct pending work bursts (subjects / tap batches) for autoscaler sizing.
+
+    J directive 2026-12-27 (one-instance invariant):
+      - One tap of "Generate my previews" enqueues 7-8 same-subject jobs
+        (1-2 `avatar_plate_segmentation` + 6 `head_render`) within seconds.
+        Scaling to `len(pending)` mechanically spawned 2 pods for 1 tap.
+      - Instead, group pending jobs by owning subject (`_job_burst_subject_key`).
+        Within a subject:
+          * Jobs carrying an explicit `batch_id` / `enqueue_batch_id` /
+            `request_batch_id` count 1 burst per distinct batch ID.
+          * Remaining jobs without an explicit batch ID are clustered by
+            `created_at` proximity: consecutive jobs within `burst_window_sec`
+            (default 60s) belong to the SAME burst and demand only 1 pod.
+            A genuinely separate tap (> `burst_window_sec` later) or a second
+            concurrent user counts as an additional burst and may scale up to
+            `autoscaler_max_pods` (capped at 2 globally).
+    """
+    if not pending_jobs:
+        return 0
+
+    by_subject: Dict[str, List[Dict[str, Any]]] = {}
+    for job in pending_jobs:
+        key = _job_burst_subject_key(job)
+        by_subject.setdefault(key, []).append(job)
+
+    window = max(0.0, float(burst_window_sec))
+    total_bursts = 0
+    for jobs in by_subject.values():
+        explicit_batches: set[str] = set()
+        unbatched_ts: List[float] = []
+        has_unbatched_without_ts = False
+
+        for job in jobs:
+            payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+            batch_id = str(
+                payload.get("batch_id")
+                or payload.get("enqueue_batch_id")
+                or payload.get("request_batch_id")
+                or ""
+            ).strip()
+            if batch_id:
+                explicit_batches.add(batch_id)
+                continue
+            ts_val = _parse_job_timestamp(job.get("created_at"))
+            if ts_val is not None:
+                unbatched_ts.append(ts_val)
+            else:
+                has_unbatched_without_ts = True
+
+        total_bursts += len(explicit_batches)
+        if unbatched_ts:
+            unbatched_ts.sort()
+            clusters = 1
+            prev = unbatched_ts[0]
+            for cur in unbatched_ts[1:]:
+                if (cur - prev) > window:
+                    clusters += 1
+                prev = cur
+            total_bursts += clusters
+        elif has_unbatched_without_ts and not explicit_batches:
+            total_bursts += 1
+
+    return max(1, total_bursts)
+
+
 class RunPodAutoscaler:
     """Background scale-to-zero RunPod worker pool controller."""
 
@@ -455,6 +583,14 @@ class RunPodAutoscaler:
         # Tracks the first observed moment of "pending jobs exist but NOTHING
         # is running" — the blocked-idle fuse uses it (see reconcile).
         self._blocked_pending_since: Optional[float] = None
+        # J directive 2026-12-27 (one-instance invariant): serialize pod
+        # inspection/spawning between POST /v2/prewarm and background
+        # reconcile_once_sync so concurrent threads can never both see 0 pods
+        # and double-spawn 1 second apart (traced live 2026-12-27T16:52:17-19Z).
+        self._reconcile_lock = threading.RLock()
+        self._burst_window_sec: float = float(
+            getattr(cfg, "autoscaler_burst_window_sec", DEFAULT_BURST_WINDOW_SEC)
+        )
 
     def is_gpu_in_cooldown(self, gpu_id: str, *, now: Optional[float] = None) -> bool:
         """Return True if `gpu_id` recently failed with SUPPLY_CONSTRAINT within cooldown."""
@@ -689,10 +825,12 @@ class RunPodAutoscaler:
         prewarm grace and the idle countdown no longer extend warm-idle burn.
         If a worker pod is already live (checked against REAL RunPod state, not just
         in-memory — safe across engine restarts), the request is a no-op spawnwise
-        while refreshing the subject's keep-alive grant. Respects `max_pods` cap.
+        while refreshing the subject's keep-alive grant. Respects `max_pods` cap,
+        GPU whitelist, A40/L40 priority (4e171ef), and `_reconcile_lock` serialization
+        against `reconcile_once_sync` (2026-12-27 one-instance fix).
         """
-        ts = float(now if now is not None else time.time())
-        self.record_heartbeat(subject_id=subject_id, now=ts)
+        ts_initial = float(now if now is not None else time.time())
+        self.record_heartbeat(subject_id=subject_id, now=ts_initial)
 
         if not self.enabled:
             return {
@@ -701,62 +839,106 @@ class RunPodAutoscaler:
                 "heartbeat_fresh": True,
             }
 
-        # Keep-alive: honor ACTUAL live pods. Reconcile tracked state first so
-        # a restarted engine re-adopts its pods instead of double-spawning.
-        adopted = self.adopt_orphans_sync()
-        if self._managed_pods:
-            # J 2026-12-27 04:03 FIX: heartbeats protect pods ONLY while work
-            # runs. A foreground ping must NOT refresh the linger clock — that
-            # is what made an idle pod immortal for 5 hours. No linger refresh.
-            return {
-                "ok": True,
-                "result": "keepalive_noop",
-                "pods": len(self._managed_pods),
-                "heartbeat_fresh": True,
-                **({"adopted": adopted} if adopted else {}),
-            }
+        with self._reconcile_lock:
+            ts = float(now if now is not None else time.time())
+            # Keep-alive: honor ACTUAL live pods. Reconcile tracked state first so
+            # a restarted engine re-adopts its pods instead of double-spawning.
+            adopted = self.adopt_orphans_sync()
+            if self._managed_pods:
+                # J 2026-12-27 04:03 FIX: heartbeats protect pods ONLY while work
+                # runs. A foreground ping must NOT refresh the linger clock — that
+                # is what made an idle pod immortal for 5 hours. No linger refresh.
+                return {
+                    "ok": True,
+                    "result": "keepalive_noop",
+                    "pods": len(self._managed_pods),
+                    "heartbeat_fresh": True,
+                    **({"adopted": adopted} if adopted else {}),
+                }
 
-        if len(self._managed_pods) >= self.cfg.autoscaler_max_pods:
-            return {
-                "ok": True,
-                "result": "pods_at_max",
-                "pods": len(self._managed_pods),
-                "heartbeat_fresh": True,
-            }
-        if (ts - self._last_spawn_ts) < 30:
-            return {
-                "ok": True,
-                "result": "spawn_throttled",
-                "heartbeat_fresh": True,
-            }
-        gpu = gpu_id or GPU_4090  # FASHN + perception fit 24GB; fastest boot profile
-        run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_pw"
-        bootstrap_path = self._get_bootstrap_path()
-        try:
-            spawned = _spawn_runpod_worker(self.cfg, gpu, run_id, bootstrap_path)
-        except Exception as exc:
-            self._last_error = f"prewarm spawn: {exc}"
-            self._log(f"ERROR prewarm spawn failed: {exc}")
-            return {"ok": False, "error": str(exc)}
-        if spawned and spawned.get("id"):
-            pid = str(spawned["id"])
-            self._managed_pods[pid] = ManagedPod(
-                pod_id=pid,
-                name=str(spawned.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
-                gpu_id=gpu,
-                spawned_at=ts,
-                cost_per_hr=spawned.get("costPerHr"),
-            )
-            self._last_spawn_ts = ts
-            # A prewarm pod gets its full linger window from spawn (J 2026-12-24):
-            # it services the next ~180s of activity; if nothing arrives it dies.
-            self._last_job_activity_ts = ts
-            self._log(f"PREWARMED pod id={pid} gpu='{gpu}' (always-warm keepalive)")
-            return {"ok": True, "pod_id": pid, "gpu": gpu, "heartbeat_fresh": True}
-        return {"ok": False, "error": "spawn returned no pod id"}
+            if len(self._managed_pods) >= self.cfg.autoscaler_max_pods:
+                return {
+                    "ok": True,
+                    "result": "pods_at_max",
+                    "pods": len(self._managed_pods),
+                    "heartbeat_fresh": True,
+                }
+            if (ts - self._last_spawn_ts) < 30:
+                return {
+                    "ok": True,
+                    "result": "spawn_throttled",
+                    "heartbeat_fresh": True,
+                }
+
+            if gpu_id:
+                if gpu_label_for_type(gpu_id) not in GPU_WHITELIST_LABELS:
+                    return {
+                        "ok": False,
+                        "error": f"GPU '{gpu_id}' is not in GPU_WHITELIST_LABELS",
+                    }
+                candidate_gpus = [gpu_id]
+            else:
+                # Respect 4e171ef A40 -> L40 -> 4090 priority so a prewarmed pod
+                # can serve head_render / pose / outfit jobs without needing a 2nd pod.
+                candidate_gpus = [
+                    g
+                    for g in (GPU_A40, GPU_L40, GPU_4090)
+                    if gpu_label_for_type(g) in GPU_WHITELIST_LABELS
+                ]
+
+            run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S") + "_pw"
+            bootstrap_path = self._get_bootstrap_path()
+            spawned: Optional[Dict[str, Any]] = None
+            used_gpu: Optional[str] = None
+            last_exc: Optional[Exception] = None
+
+            for gpu in candidate_gpus:
+                if self.is_gpu_in_cooldown(gpu, now=ts):
+                    continue
+                try:
+                    resp = _spawn_runpod_worker(self.cfg, gpu, run_id, bootstrap_path)
+                except Exception as exc:
+                    last_exc = exc
+                    if _is_supply_constraint_error(exc):
+                        self.record_gpu_supply_failure(gpu, now=ts)
+                        continue
+                    self._last_error = f"prewarm spawn: {exc}"
+                    self._log(f"ERROR prewarm spawn failed: {exc}")
+                    return {"ok": False, "error": str(exc)}
+                if resp and resp.get("id"):
+                    spawned = resp
+                    used_gpu = gpu
+                    self.clear_gpu_supply_failure(gpu)
+                    break
+                self.record_gpu_supply_failure(gpu, now=ts)
+
+            if spawned and spawned.get("id") and used_gpu:
+                pid = str(spawned["id"])
+                self._managed_pods[pid] = ManagedPod(
+                    pod_id=pid,
+                    name=str(spawned.get("name") or f"{MANAGED_POD_PREFIX}{run_id}"),
+                    gpu_id=used_gpu,
+                    spawned_at=ts,
+                    cost_per_hr=spawned.get("costPerHr"),
+                )
+                self._last_spawn_ts = ts
+                # A prewarm pod gets its full linger window from spawn (J 2026-12-24):
+                # it services the next ~180s of activity; if nothing arrives it dies.
+                self._last_job_activity_ts = ts
+                self._log(f"PREWARMED pod id={pid} gpu='{used_gpu}' (always-warm keepalive)")
+                return {"ok": True, "pod_id": pid, "gpu": used_gpu, "heartbeat_fresh": True}
+            if last_exc is not None:
+                self._last_error = f"prewarm spawn: {last_exc}"
+                self._log(f"ERROR prewarm spawn failed: {last_exc}")
+                return {"ok": False, "error": str(last_exc)}
+            return {"ok": False, "error": "spawn returned no pod id"}
 
     def reconcile_once_sync(self, *, now: Optional[float] = None) -> Dict[str, Any]:
         """Single reconciliation tick: eager fan-out reconcile -> sync live pods -> scale up -> scale to zero."""
+        with self._reconcile_lock:
+            return self._reconcile_once_locked(now=now)
+
+    def _reconcile_once_locked(self, *, now: Optional[float] = None) -> Dict[str, Any]:
         ts = float(now if now is not None else time.time())
         self._last_tick_ts = ts
         summary: Dict[str, Any] = {"action": "noop", "pending": 0, "active": 0, "pods": len(self._managed_pods)}
@@ -792,6 +974,12 @@ class RunPodAutoscaler:
 
             for pid in list(self._managed_pods.keys()):
                 if pid not in live_by_id:
+                    mp = self._managed_pods[pid]
+                    # Brief visibility grace for pods we just spawned (<10s ago)
+                    # so RunPod's GraphQL list propagation lag cannot evict a
+                    # brand-new pod and trigger a phantom double-spawn.
+                    if not mp.adopted and (ts - mp.spawned_at) < 10.0:
+                        continue
                     self._log(f"pod {pid} no longer active on RunPod; removing from pool")
                     self._managed_pods.pop(pid, None)
 
@@ -804,7 +992,7 @@ class RunPodAutoscaler:
                     continue
                 if not _render_gpu_compliant(mp.gpu_id, mp.cost_per_hr):
                     self._log(
-                        f"COMPLIANCE KILL pod id={pid} gpu='" + "' + mp.gpu_id + '" + "' "
+                        f"COMPLIANCE KILL pod id={pid} gpu='{mp.gpu_id}' "
                         f"cost=${float(mp.cost_per_hr or 0):.2f}/hr — non-whitelisted family or over $1.00/hr cap"
                     )
                     try:
@@ -874,6 +1062,61 @@ class RunPodAutoscaler:
                 summary["pods"] = len(self._managed_pods)
                 return summary
 
+            # 2b. PIPELINE-STALL KILL (J 2026-12-27 04:03 — incident: a prewarm
+            # 4090 idled ~5h at $0.89/hr with ZERO output while 8 jobs sat
+            # pending). DB-truth watchdog, placed BEFORE #3 Scale UP early return:
+            # pending jobs + no job-row progress anywhere within the window =>
+            # pipeline provably dead => terminate ALL managed pods. Immune to
+            # app heartbeats/keep-alives, GPU cooldowns, and prewarm status.
+            # Work re-dispatches on fresh spawns when the pipeline livens.
+            if pending and self._managed_pods:
+                _stall_limit = float(getattr(self.cfg, 'autoscaler_pipeline_stall_kill_sec', 900) or 900)
+                try:
+                    def _row_ts(_row):
+                        for _k in ('updated_at', 'created_at'):
+                            _s = _parse_job_timestamp(_row.get(_k))
+                            if _s is not None:
+                                return _s
+                        return None
+
+                    _stamps = []
+                    for _j in list(pending) + list(active or []):
+                        _s = _row_ts(_j)
+                        if _s is not None:
+                            _stamps.append(_s)
+                    if _stamps:
+                        # Give newly spawned (non-adopted) pods their full stall window
+                        # before declaring them dead, avoiding spawn-kill thrash on older
+                        # queued rows; adopted pods still obey pure DB timestamps.
+                        for _mp in self._managed_pods.values():
+                            if not _mp.adopted and _mp.spawned_at:
+                                _stamps.append(float(_mp.spawned_at))
+                        _stalled_for = ts - max(_stamps)
+                        if _stalled_for >= _stall_limit:
+                            self._log(
+                                'PIPELINE STALL KILL: ' + str(len(pending)) + ' pending job(s), '
+                                'no pipeline progress for ' + format(_stalled_for, '.0f') + 's '
+                                '(>=' + format(_stall_limit, '.0f') + 's); terminating '
+                                + str(len(self._managed_pods)) + ' managed pod(s)'
+                            )
+                            for _mp in list(self._managed_pods.values()):
+                                _pid = _mp.pod_id
+                                try:
+                                    _terminate_runpod_worker(self.cfg.runpod_api_key, _pid)
+                                    self._log('TERMINATED stalled pod id=' + _pid)
+                                except Exception as _te:
+                                    self._log('WARN podTerminate(' + _pid + ') failed (stall): ' + str(_te))
+                                self._managed_pods.pop(_pid, None)
+                            self._last_spawn_ts = 0.0
+                            self._last_job_activity_ts = 0.0
+                            self._blocked_pending_since = None
+                            summary['action'] = 'pipeline_stall_kill'
+                            summary['stalled_for_sec'] = round(_stalled_for, 1)
+                            summary['pods'] = 0
+                            return summary
+                except Exception as _stall_exc:
+                    self._log('WARN pipeline-stall watchdog skipped this tick: ' + str(_stall_exc))
+
             # 3. Scale UP if pending queued jobs exist
             if pending:
                 self._queue_empty_since = None
@@ -887,16 +1130,24 @@ class RunPodAutoscaler:
                 if not has_pose_jobs or has_pose_gpu:
                     self._pose_wait_since = None
                     self._last_pose_wait_telemetry_ts = None
+                # J directive 2026-12-27 (one-instance invariant): scale to the
+                # number of distinct pending user/subject work bursts rather than
+                # raw pending job rows. A single tap (e.g. "Generate my previews"
+                # enqueuing 1-2 segmentation + 6 head_render for one user_ref)
+                # produces 1 burst -> 1 pod that drains its batch serially. A
+                # second concurrent user or distinct request burst scales up to
+                # `autoscaler_max_pods` (capped at 2 globally).
+                pending_bursts = count_pending_work_bursts(
+                    pending, burst_window_sec=self._burst_window_sec
+                )
+                target_pods = min(self.cfg.autoscaler_max_pods, max(1, pending_bursts))
+                summary["pending_bursts"] = pending_bursts
+                summary["target_pods"] = target_pods
                 need_spawn = False
-                # J directive 2026-12-24: scale with queue depth (1 pod per pending job,
-                # throttled), no more hard 2-pod bottleneck. RunPod handles supply;
-                # GPU cooldowns / supply-constraint tiers still apply per-GPU.
-                if len(self._managed_pods) == 0:
+                if len(self._managed_pods) == 0 and target_pods >= 1:
                     need_spawn = True
-                elif len(self._managed_pods) < min(
-                    self.cfg.autoscaler_max_pods, max(1, len(pending))
-                ):
-                    # One pod per Waiting job; pace spawns (>=30s) to stay gentle on RunPod API
+                elif len(self._managed_pods) < target_pods:
+                    # One pod per distinct pending burst; pace spawns (>=30s) to stay gentle on RunPod API
                     if (ts - self._last_spawn_ts) >= 30:
                         need_spawn = True
 
@@ -1007,7 +1258,9 @@ class RunPodAutoscaler:
                         self._log(
                             f"SPAWNED pod id={pid} gpu='{used_gpu}' label='{used_label}' "
                             f"costPerHr=${spawned_pod.get('costPerHr')} "
-                            f"pending_jobs={len(pending)} types={[j.get('job_type') for j in pending[:5]]}"
+                            f"pending_jobs={len(pending)} bursts={pending_bursts} "
+                            f"target_pods={target_pods} "
+                            f"types={[j.get('job_type') for j in pending[:5]]}"
                         )
                         summary["action"] = f"spawned:{pid}"
                         summary["spawned_gpu"] = used_gpu
@@ -1076,61 +1329,6 @@ class RunPodAutoscaler:
             # No pending jobs: reset pose-wait telemetry tracker
             self._pose_wait_since = None
             self._last_pose_wait_telemetry_ts = None
-
-            # 2b. PIPELINE-STALL KILL (J 2026-12-27 04:03 — incident: a prewarm
-            # 4090 idled ~5h at $0.89/hr with ZERO output while 8 jobs sat
-            # pending). DB-truth watchdog, placed BEFORE every early return:
-            # pending jobs + no job-row progress anywhere within the window =>
-            # pipeline provably dead => terminate ALL managed pods. Immune to
-            # app heartbeats/keep-alives, GPU cooldowns, and prewarm status.
-            # Work re-dispatches on fresh spawns when the pipeline liven.
-            if pending and self._managed_pods:
-                _stall_limit = float(getattr(self.cfg, 'autoscaler_pipeline_stall_kill_sec', 900) or 900)
-                try:
-                    from datetime import datetime as _dt
-
-                    def _row_ts(_row):
-                        for _k in ('updated_at', 'created_at'):
-                            _v = _row.get(_k)
-                            if not _v:
-                                continue
-                            try:
-                                return _dt.fromisoformat(str(_v).replace('Z', '+00:00')).timestamp()
-                            except Exception:
-                                continue
-                        return None
-
-                    _stamps = []
-                    for _j in list(pending) + list(active or []):
-                        _s = _row_ts(_j)
-                        if _s is not None:
-                            _stamps.append(_s)
-                    if _stamps:
-                        _stalled_for = ts - max(_stamps)
-                        if _stalled_for >= _stall_limit:
-                            self._log(
-                                'PIPELINE STALL KILL: ' + str(len(pending)) + ' pending job(s), '
-                                'no pipeline progress for ' + format(_stalled_for, '.0f') + 's '
-                                '(>=' + format(_stall_limit, '.0f') + 's); terminating '
-                                + str(len(self._managed_pods)) + ' managed pod(s)'
-                            )
-                            for _mp in list(self._managed_pods.values()):
-                                _pid = _mp.pod_id
-                                try:
-                                    _terminate_runpod_worker(self.cfg.runpod_api_key, _pid)
-                                    self._log('TERMINATED stalled pod id=' + _pid)
-                                except Exception as _te:
-                                    self._log('WARN podTerminate(' + _pid + ') failed (stall): ' + str(_te))
-                                self._managed_pods.pop(_pid, None)
-                            self._last_spawn_ts = 0.0
-                            self._last_job_activity_ts = 0.0
-                            self._blocked_pending_since = None
-                            summary['action'] = 'pipeline_stall_kill'
-                            summary['stalled_for_sec'] = round(_stalled_for, 1)
-                            summary['pods'] = 0
-                            return summary
-                except Exception as _stall_exc:
-                    self._log('WARN pipeline-stall watchdog skipped this tick: ' + str(_stall_exc))
 
             # 4. Scale TO ZERO when global queue (pending + running) is empty >= idle_terminate_sec
             if len(active) > 0 or pending:
