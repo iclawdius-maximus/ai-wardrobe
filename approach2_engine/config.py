@@ -35,6 +35,10 @@ class EngineConfig:
     engine_public_url: str = DEFAULT_ENGINE_PUBLIC_URL
     autoscaler_poll_sec: int = 15
     autoscaler_idle_terminate_sec: int = 60
+    # J directive 2026-12-26: if pending jobs hold NO running work for this
+    # long (e.g. stuck behind GPU-supply cooldowns), idle pods terminate —
+    # blocked jobs are not work; pods must not burn waiting on them.
+    autoscaler_blocked_idle_terminate_sec: int = 600
     autoscaler_max_pods: int = 2
     # Prewarmed pods (POST /v2/prewarm, no pending jobs) are protected from the
     # idle terminator until this age so the ~4-6min bootstrap can complete and
@@ -88,6 +92,9 @@ def load_engine_config() -> EngineConfig:
         ),
         autoscaler_poll_sec=max(5, int(os.environ.get("AUTOSCALER_POLL_SEC", "15"))),
         autoscaler_idle_terminate_sec=max(30, int(os.environ.get("AUTOSCALER_IDLE_TERMINATE_SEC", "60"))),
+        autoscaler_blocked_idle_terminate_sec=max(
+            60, int(os.environ.get("AUTOSCALER_BLOCKED_IDLE_TERMINATE_SEC", "600"))
+        ),
         # J directive 2026-12-24: no hard 2-pod ceiling — autoscale to queue depth.
         # Default 20 acts as a runaway guardrail only; env-overridable.
         autoscaler_max_pods=max(1, int(os.environ.get("AUTOSCALER_MAX_PODS", "20"))),

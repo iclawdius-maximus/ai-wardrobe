@@ -417,6 +417,10 @@ class RunPodAutoscaler:
         self._pose_wait_telemetry_sec: float = float(
             getattr(cfg, "autoscaler_pose_wait_telemetry_sec", POSE_WAIT_TELEMETRY_SEC)
         )
+        # J directive 2026-12-26: pods must never linger while doing nothing.
+        # Tracks the first observed moment of "pending jobs exist but NOTHING
+        # is running" — the blocked-idle fuse uses it (see reconcile).
+        self._blocked_pending_since: Optional[float] = None
 
     def is_gpu_in_cooldown(self, gpu_id: str, *, now: Optional[float] = None) -> bool:
         """Return True if `gpu_id` recently failed with SUPPLY_CONSTRAINT within cooldown."""
@@ -759,6 +763,63 @@ class RunPodAutoscaler:
             summary["active"] = len(active)
             summary["pods"] = len(self._managed_pods)
 
+            # J directive 2026-12-26 BLOCKED-IDLE FUSE: pending jobs with
+            # NOTHING running are not work. If pending-but-undispatchable
+            # state (e.g. GPU-supply cooldowns) persists past the window AND
+            # no foreground session is actively waiting, idle pods terminate
+            # autonomously — they must not burn while blocked; the work
+            # re-dispatches when supply returns. (Tonight's 5-pod incident:
+            # waiting jobs refreshed the linger clock for hours.)
+            blocked_pending = bool(pending) and not active
+            if blocked_pending:
+                if self._blocked_pending_since is None:
+                    self._blocked_pending_since = ts
+            else:
+                self._blocked_pending_since = None
+
+            blocked_limit = float(
+                getattr(self.cfg, "autoscaler_blocked_idle_terminate_sec", 600) or 600
+            )
+            blocked_for = (
+                (ts - self._blocked_pending_since)
+                if self._blocked_pending_since is not None
+                else 0.0
+            )
+            blocked_idle_fuse = (
+                blocked_pending
+                and bool(self._managed_pods)
+                and blocked_for >= blocked_limit
+                and not self.fresh_heartbeat_subjects(now=ts)
+            )
+            if blocked_idle_fuse:
+                hb_ages_bi = {
+                    k: round(ts - v, 1) for k, v in list(self._heartbeats.items())
+                }
+                fuse_reason_bi = (
+                    f"last heartbeat {max(hb_ages_bi.values()):.0f}s ago"
+                    if hb_ages_bi
+                    else "no heartbeats recorded"
+                )
+                self._log(
+                    f"BLOCKED-IDLE FUSE: {len(pending)} pending job(s) with nothing "
+                    f"running for {blocked_for:.0f}s (limit {blocked_limit:.0f}s; "
+                    f"{fuse_reason_bi}); terminating {len(self._managed_pods)} idle pod(s)"
+                )
+                for mp in list(self._managed_pods.values()):
+                    pid = mp.pod_id
+                    try:
+                        _terminate_runpod_worker(self.cfg.runpod_api_key, pid)
+                        self._managed_pods.pop(pid, None)
+                        self._log(f"TERMINATED idle pod id={pid} (blocked-idle fuse)")
+                    except Exception as term_exc:
+                        self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
+                self._last_spawn_ts = 0.0
+                self._last_job_activity_ts = 0.0
+                summary["action"] = "blocked_idle_terminate"
+                summary["blocked_idle_fuse"] = True
+                summary["pods"] = len(self._managed_pods)
+                return summary
+
             # 3. Scale UP if pending queued jobs exist
             if pending:
                 self._queue_empty_since = None
@@ -872,6 +933,10 @@ class RunPodAutoscaler:
                         )
                         self._last_spawn_ts = ts
                         self._last_job_activity_ts = ts  # new pod gets its linger window
+                        # Fresh pod: reset the blocked-idle clock so its
+                        # bootstrap window (4-6 min) is not eaten by a fuse
+                        # armed before it existed.
+                        self._blocked_pending_since = None
                         if _is_pose_capable_gpu(used_gpu):
                             self._pose_wait_since = None
                             self._last_pose_wait_telemetry_ts = None
