@@ -680,6 +680,92 @@ class RunPodAutoscaler:
         self._bootstrap_grace_logged: set[str] = set()
         # De-dupe stale-burst spawn-refusal logs across 15s ticks for the same dead burst
         self._stale_spawn_refused_key: Optional[tuple[str, ...]] = None
+        # D1 (2026-12-27): track latest prewarm spawn timestamp for release guard
+        self._last_prewarm_spawn_ts: float = 0.0
+        # D2 (2026-12-27): per-subject burst spawn-attempt mirror (merged with
+        # shared Postgres `__autoscaler_spawn_lease__.measurements_cm.burst_attempts`)
+        # so the pre-spawn freshness gate distinguishes never-served bursts from
+        # bursts that WERE served by a pod and failed to claim.
+        self._burst_attempts: Dict[str, Dict[str, Any]] = {}
+
+    def _prewarm_release_guard_sec(self) -> float:
+        val = getattr(self.cfg, "autoscaler_prewarm_release_guard_sec", 15)
+        try:
+            return max(0.0, float(val if val is not None else 15))
+        except (TypeError, ValueError):
+            return 15.0
+
+    def _sync_burst_attempts(self) -> None:
+        """Merge shared Postgres burst spawn-attempt history into local cache."""
+        read_fn = getattr(self.store, "read_autoscaler_burst_attempts", None)
+        if not callable(read_fn):
+            return
+        try:
+            shared = read_fn()
+        except Exception:
+            return
+        if not isinstance(shared, dict):
+            return
+        for key, entry in shared.items():
+            if not isinstance(entry, dict):
+                continue
+            local = dict(self._burst_attempts.get(key) or {})
+            for num_k in ("last_spawn_ts", "burst_newest_ts", "stalled_kill_ts"):
+                if entry.get(num_k) is not None:
+                    try:
+                        val = float(entry[num_k])
+                        if val > float(local.get(num_k, 0.0)):
+                            local[num_k] = val
+                            if num_k == "last_spawn_ts" and entry.get("pod_id"):
+                                local["pod_id"] = str(entry["pod_id"])
+                    except (TypeError, ValueError):
+                        pass
+            if "pod_id" not in local and entry.get("pod_id"):
+                local["pod_id"] = str(entry["pod_id"])
+            if local:
+                self._burst_attempts[key] = local
+
+    def _record_burst_attempt(
+        self,
+        subject_key: str,
+        *,
+        spawn_ts: Optional[float] = None,
+        burst_newest_ts: Optional[float] = None,
+        stalled_kill_ts: Optional[float] = None,
+        pod_id: Optional[str] = None,
+        now: Optional[float] = None,
+    ) -> None:
+        key = str(subject_key or "").strip()
+        if not key:
+            return
+        ts = float(now if now is not None else time.time())
+        local = dict(self._burst_attempts.get(key) or {})
+        if spawn_ts is not None:
+            local["last_spawn_ts"] = max(float(local.get("last_spawn_ts", 0.0)), float(spawn_ts))
+        if burst_newest_ts is not None:
+            local["burst_newest_ts"] = max(
+                float(local.get("burst_newest_ts", 0.0)), float(burst_newest_ts)
+            )
+        if stalled_kill_ts is not None:
+            local["stalled_kill_ts"] = max(
+                float(local.get("stalled_kill_ts", 0.0)), float(stalled_kill_ts)
+            )
+        if pod_id:
+            local["pod_id"] = str(pod_id)
+        self._burst_attempts[key] = local
+        record_fn = getattr(self.store, "record_autoscaler_burst_attempt", None)
+        if callable(record_fn):
+            try:
+                record_fn(
+                    key,
+                    spawn_ts=spawn_ts,
+                    burst_newest_ts=burst_newest_ts,
+                    stalled_kill_ts=stalled_kill_ts,
+                    pod_id=pod_id,
+                    now=ts,
+                )
+            except Exception:
+                pass
 
     def _pipeline_stall_kill_sec(self) -> float:
         val = getattr(
@@ -780,9 +866,15 @@ class RunPodAutoscaler:
         Uses `compute_pipeline_staleness_sec` (without `managed_pods`) — the exact
         same DB staleness computation and stall window (`autoscaler_pipeline_stall_kill_sec`,
         default 900s) used by the pipeline-stall watchdog (one source of truth).
-        Evaluates per owning subject so one user's dead burst never triggers spawns
-        AND never blocks a different user's fresh tap.
+        D2 livelock fix (2026-12-27): distinguishes "burst never served" (zero pods
+        have ever attempted it, e.g. during a >15m RunPod supply dry spell) from
+        "burst served and stalled" (a pod WAS spawned for this burst and died or
+        was stall-killed without advancing DB progress). Unserved bursts are
+        allowed ONE spawn attempt; served-and-stalled bursts are refused to break
+        the kill->respawn->kill loop. Evaluates per owning subject so one user's
+        dead burst never triggers spawns AND never blocks a different user's tap.
         """
+        self._sync_burst_attempts()
         stall_limit = self._pipeline_stall_kill_sec()
         by_subject_pending: Dict[str, List[Dict[str, Any]]] = {}
         for job in pending:
@@ -806,9 +898,33 @@ class RunPodAutoscaler:
                 subj_pending, subj_active, now=ts
             )
             if not has_running and staleness is not None and staleness >= stall_limit:
-                stale_pending.extend(subj_pending)
-                if max_stale_sec is None or staleness > max_stale_sec:
-                    max_stale_sec = staleness
+                burst_newest_ts = ts - staleness
+                attempt = self._burst_attempts.get(subject_key) or {}
+                last_spawn_ts = float(attempt.get("last_spawn_ts", 0.0))
+                stalled_kill_ts = float(attempt.get("stalled_kill_ts", 0.0))
+                attempt_pod_id = str(attempt.get("pod_id") or "")
+                pod_still_live = bool(attempt_pod_id and attempt_pod_id in self._managed_pods)
+
+                # Refuse ONLY when a pod actually attempted THIS burst (after or
+                # covering `burst_newest_ts`) and failed to advance DB progress:
+                #   1. Stall watchdog explicitly killed a pod for this burst, OR
+                #   2. A pod spawned for this burst is no longer live (or has
+                #      exceeded the stall window) with zero DB progress.
+                served_and_stalled = (
+                    (stalled_kill_ts > 0.0 and stalled_kill_ts >= burst_newest_ts)
+                    or (
+                        last_spawn_ts > 0.0
+                        and last_spawn_ts >= burst_newest_ts
+                        and (not pod_still_live or (ts - last_spawn_ts) >= stall_limit)
+                    )
+                )
+                if served_and_stalled:
+                    stale_pending.extend(subj_pending)
+                    if max_stale_sec is None or staleness > max_stale_sec:
+                        max_stale_sec = staleness
+                else:
+                    # Never-served burst (e.g. RunPod supply dry >15m): allow one spawn.
+                    fresh_pending.extend(subj_pending)
             else:
                 fresh_pending.extend(subj_pending)
 
@@ -1015,17 +1131,45 @@ class RunPodAutoscaler:
         subject_id: Optional[str] = None,
         *,
         now: Optional[float] = None,
+        force: bool = False,
     ) -> Dict[str, Any]:
         """Withdraw keep-alive protection immediately when app backgrounds.
 
-        NEVER spawns any pod. Marks the subject's heartbeat stale immediately
-        (locally and in shared Postgres state); if no fresh heartbeats remain,
-        the hard fuse fires in the very next reconcile tick for pods past the
-        bootstrap grace window.
+        NEVER spawns any pod. D1 guard (2026-12-27): ignores premature release
+        calls arriving within `autoscaler_prewarm_release_guard_sec` (default 15s)
+        of a `/v2/prewarm` ping or spawn when the autoscaler is active, preventing
+        transient AppState bounces or out-of-order release calls from disarming a
+        brand-new pod seconds after spawn. Past the guard window, marks the
+        subject's heartbeat stale immediately (locally and in shared Postgres);
+        if no fresh heartbeats remain, the hard fuse fires in the next reconcile
+        tick for pods past bootstrap grace.
         """
         ts = float(now if now is not None else time.time())
         sid = str(subject_id or "").strip()
         key = sid or "__global__"
+        self._sync_shared_heartbeats()
+
+        guard_sec = self._prewarm_release_guard_sec()
+        if not force and self.enabled and guard_sec > 0.0:
+            recent_hb_ts = float(self._heartbeats.get(key, 0.0))
+            newest_prewarm_ts = max(recent_hb_ts, self._last_prewarm_spawn_ts)
+            if newest_prewarm_ts > 0.0:
+                age_sec = max(0.0, ts - newest_prewarm_ts)
+                if age_sec < guard_sec:
+                    remaining = self.fresh_heartbeat_subjects(now=ts)
+                    self._log(
+                        f"keep-alive release IGNORED (subject={sid or 'global'}): "
+                        f"within {guard_sec:.0f}s prewarm guard ({age_sec:.1f}s since prewarm)"
+                    )
+                    return {
+                        "ok": True,
+                        "result": "release_ignored_prewarm_guard",
+                        "subject_id": sid or None,
+                        "guard_remaining_sec": round(guard_sec - age_sec, 1),
+                        "active_heartbeats": len(remaining),
+                        "keepalive_protected": len(remaining) > 0,
+                    }
+
         self._heartbeats.pop(key, None)
         release_shared = getattr(self.store, "release_autoscaler_heartbeat", None)
         if callable(release_shared):
@@ -1191,9 +1335,22 @@ class RunPodAutoscaler:
             else:
                 # Respect 4e171ef A40 -> L40 -> 4090 priority so a prewarmed pod
                 # can serve head_render / pose / outfit jobs without needing a 2nd pod.
+                # If pending work consists ONLY of 48GB mosaic-free pose/head jobs
+                # (no segmentation/non-pose jobs), honor POSE_GPU_LADDER (A40/L40 only)
+                # so prewarm does not bypass the 48GB ladder onto a 24GB 4090.
+                pending_for_pw: List[Dict[str, Any]] = []
+                try:
+                    pending_for_pw = self.store.list_pending_queued_jobs() or []
+                except Exception:
+                    pending_for_pw = []
+                pw_pose_only = bool(pending_for_pw) and all(
+                    str(j.get("job_type") or "") in MOSAIC_FREE_L40_JOB_TYPES
+                    for j in pending_for_pw
+                )
+                raw_candidates = POSE_GPU_LADDER if pw_pose_only else (GPU_A40, GPU_L40, GPU_4090)
                 candidate_gpus = [
                     g
-                    for g in (GPU_A40, GPU_L40, GPU_4090)
+                    for g in raw_candidates
                     if gpu_label_for_type(g) in GPU_WHITELIST_LABELS
                 ]
 
@@ -1260,9 +1417,27 @@ class RunPodAutoscaler:
                         cost_per_hr=spawned.get("costPerHr"),
                     )
                     self._last_spawn_ts = ts
+                    self._last_prewarm_spawn_ts = ts
                     # A prewarm pod gets its full linger window from spawn (J 2026-12-24):
                     # it services the next ~180s of activity; if nothing arrives it dies.
                     self._last_job_activity_ts = ts
+                    # Record burst spawn attempt for any currently pending subjects
+                    try:
+                        pw_pending = self.store.list_pending_queued_jobs() or []
+                    except Exception:
+                        pw_pending = []
+                    pw_by_subj: Dict[str, List[Dict[str, Any]]] = {}
+                    for pj in pw_pending:
+                        pw_by_subj.setdefault(_job_burst_subject_key(pj), []).append(pj)
+                    for skey, sjobs in pw_by_subj.items():
+                        s_stale = compute_pipeline_staleness_sec(sjobs, None, now=ts)
+                        self._record_burst_attempt(
+                            skey,
+                            spawn_ts=ts,
+                            burst_newest_ts=(ts - s_stale) if s_stale is not None else ts,
+                            pod_id=pid,
+                            now=ts,
+                        )
                     self._log(f"PREWARMED pod id={pid} gpu='{used_gpu}' (always-warm keepalive)")
                     return {"ok": True, "pod_id": pid, "gpu": used_gpu, "heartbeat_fresh": True}
                 if last_exc is not None:
@@ -1443,7 +1618,13 @@ class RunPodAutoscaler:
                             '(>=' + format(_stall_limit, '.0f') + 's); terminating '
                             + str(len(self._managed_pods)) + ' managed pod(s)'
                         )
-                        for _mp in list(self._managed_pods.values()):
+                        killed_pods = list(self._managed_pods.values())
+                        max_pod_spawn_ts = max(
+                            (self._pod_created_at(_mp) for _mp in killed_pods),
+                            default=ts,
+                        )
+                        last_killed_pid = killed_pods[-1].pod_id if killed_pods else None
+                        for _mp in killed_pods:
                             _pid = _mp.pod_id
                             try:
                                 _terminate_runpod_worker(self.cfg.runpod_api_key, _pid)
@@ -1451,6 +1632,23 @@ class RunPodAutoscaler:
                             except Exception as _te:
                                 self._log('WARN podTerminate(' + _pid + ') failed (stall): ' + str(_te))
                             self._managed_pods.pop(_pid, None)
+                        # D2: record that every pending subject burst WAS served by a pod
+                        # that stalled and was killed — so the pre-spawn freshness gate
+                        # refuses further respawns for this dead burst (breaking kill->respawn
+                        # loops while still allowing genuinely unserved bursts to spawn once).
+                        _stall_by_subj: Dict[str, List[Dict[str, Any]]] = {}
+                        for _pj in pending:
+                            _stall_by_subj.setdefault(_job_burst_subject_key(_pj), []).append(_pj)
+                        for _skey, _sjobs in _stall_by_subj.items():
+                            _s_age = compute_pipeline_staleness_sec(_sjobs, active, now=ts)
+                            self._record_burst_attempt(
+                                _skey,
+                                spawn_ts=max_pod_spawn_ts,
+                                burst_newest_ts=(ts - _s_age) if _s_age is not None else None,
+                                stalled_kill_ts=ts,
+                                pod_id=last_killed_pid,
+                                now=ts,
+                            )
                         self._last_spawn_ts = 0.0
                         self._last_job_activity_ts = 0.0
                         self._blocked_pending_since = None
@@ -1649,6 +1847,20 @@ class RunPodAutoscaler:
                             )
                             self._last_spawn_ts = ts
                             self._last_job_activity_ts = ts  # new pod gets its linger window
+                            # D2: record per-subject spawn attempt so the pre-spawn freshness
+                            # gate knows this burst HAS been served by pod `pid`.
+                            spawn_by_subj: Dict[str, List[Dict[str, Any]]] = {}
+                            for fj in fresh_pending:
+                                spawn_by_subj.setdefault(_job_burst_subject_key(fj), []).append(fj)
+                            for skey, sjobs in spawn_by_subj.items():
+                                s_age = compute_pipeline_staleness_sec(sjobs, active, now=ts)
+                                self._record_burst_attempt(
+                                    skey,
+                                    spawn_ts=ts,
+                                    burst_newest_ts=(ts - s_age) if s_age is not None else ts,
+                                    pod_id=pid,
+                                    now=ts,
+                                )
                             # Fresh pod: reset the blocked-idle clock so its
                             # bootstrap window (4-6 min) is not eaten by a fuse
                             # armed before it existed.
@@ -1907,6 +2119,7 @@ class RunPodAutoscaler:
             "idle_terminate_sec": self.cfg.autoscaler_idle_terminate_sec,
             "bootstrap_grace_sec": self._bootstrap_grace_sec(),
             "heartbeat_fresh_sec": self.cfg.autoscaler_heartbeat_fresh_sec,
+            "prewarm_release_guard_sec": self._prewarm_release_guard_sec(),
             "pipeline_stall_kill_sec": self._pipeline_stall_kill_sec(),
             "stale_job_expiry_sec": self._stale_job_expiry_sec(),
             "active_heartbeats": len(fresh_hb),

@@ -15,6 +15,9 @@ import { traceEvent } from '../lib/approach2/trace';
 import {
   ENGINE_BASE_URL,
   KEEP_ALIVE_INTERVAL_MS,
+  PREWARM_RELEASE_GUARD_MS,
+  getLastPrewarmTriggerAtMs,
+  markPrewarmTrigger,
   releasePodKeepAlive,
   sendPodKeepAlive,
 } from './staged/services/stagedPipeline';
@@ -45,18 +48,29 @@ function RootNavigator() {
   subjectIdRef.current = effectiveSubjectId;
   const lastKeepAliveSubjectRef = useRef(effectiveSubjectId);
 
-  // Always-warm pod keep-alive (J directive 2026-12-05, Spec §2; 2026-12-27 dual-engine fix):
+  // Always-warm pod keep-alive (J directive 2026-12-05, Spec §2; 2026-12-27 dual-engine + D1 fix):
   // - Ping POST /v2/prewarm (both engines) on launch, foreground-refocus, and every <60s
   //   (45s) while AppState !== 'background' (single interval, cleared immediately on background).
-  // - On AppState -> background, fire-and-forget POST /v2/prewarm/release so keep-alive protection
-  //   is withdrawn immediately.
+  // - On AppState -> background, withdraw keep-alive protection ONLY on genuine background:
+  //   if a foreground/Generate prewarm trigger fired within PREWARM_RELEASE_GUARD_MS (15s),
+  //   defer release until the guard expires and re-verify AppState is still 'background'.
+  //   Effect cleanup/unmount NEVER fires release.
   useEffect(() => {
     let intervalId: ReturnType<typeof setInterval> | null = null;
+    let pendingReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastObservedState: string = AppState.currentState || 'active';
 
     const clearKeepAliveTimer = () => {
       if (intervalId !== null) {
         clearInterval(intervalId);
         intervalId = null;
+      }
+    };
+
+    const clearPendingReleaseTimer = () => {
+      if (pendingReleaseTimer !== null) {
+        clearTimeout(pendingReleaseTimer);
+        pendingReleaseTimer = null;
       }
     };
 
@@ -68,22 +82,39 @@ function RootNavigator() {
     };
 
     if (AppState.currentState !== 'background') {
+      markPrewarmTrigger();
       sendPodKeepAlive(subjectIdRef.current);
       startKeepAliveTimer();
     }
 
     const sub = AppState.addEventListener('change', (nextState) => {
+      lastObservedState = nextState;
       if (nextState === 'active') {
+        clearPendingReleaseTimer();
+        markPrewarmTrigger();
         sendPodKeepAlive(subjectIdRef.current);
         startKeepAliveTimer();
       } else if (nextState === 'background') {
         clearKeepAliveTimer();
-        releasePodKeepAlive(subjectIdRef.current);
+        clearPendingReleaseTimer();
+        const elapsedSinceTrigger = Date.now() - getLastPrewarmTriggerAtMs();
+        const remainingGuardMs = PREWARM_RELEASE_GUARD_MS - elapsedSinceTrigger;
+        if (remainingGuardMs > 0 && getLastPrewarmTriggerAtMs() > 0) {
+          pendingReleaseTimer = setTimeout(() => {
+            pendingReleaseTimer = null;
+            if (lastObservedState === 'background' && AppState.currentState !== 'active') {
+              releasePodKeepAlive(subjectIdRef.current);
+            }
+          }, remainingGuardMs);
+        } else {
+          releasePodKeepAlive(subjectIdRef.current);
+        }
       }
     });
 
     return () => {
       clearKeepAliveTimer();
+      clearPendingReleaseTimer();
       sub.remove();
     };
   }, []);
@@ -97,6 +128,7 @@ function RootNavigator() {
       AppState.currentState !== 'background'
     ) {
       lastKeepAliveSubjectRef.current = effectiveSubjectId;
+      markPrewarmTrigger();
       sendPodKeepAlive(effectiveSubjectId);
     } else {
       lastKeepAliveSubjectRef.current = effectiveSubjectId;

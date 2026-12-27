@@ -53,7 +53,11 @@ import {
   triggerHairPreviewGeneration,
 } from '../services/hairRenderGate';
 import { scheduleHairPreviewsReadyNotification } from '../services/hairNotifications';
-import { KEEP_ALIVE_INTERVAL_MS, sendPodKeepAlive } from '../services/stagedPipeline';
+import {
+  KEEP_ALIVE_INTERVAL_MS,
+  markPrewarmTrigger,
+  sendPodKeepAlive,
+} from '../services/stagedPipeline';
 import { useOptionalAuth } from '../../../lib/authContext';
 import type { AvatarProfile } from '../types';
 
@@ -407,6 +411,9 @@ export function HairstylePickerScreen({
         setGenerateError('Sign in to generate your private hairstyle previews');
         setGenerationTriggered(false);
         return;
+      }
+      if (typeof markPrewarmTrigger === 'function') {
+        markPrewarmTrigger();
       }
       if (typeof sendPodKeepAlive === 'function') {
         sendPodKeepAlive(userRef);

@@ -1,0 +1,458 @@
+"""Focused regression tests for the 2026-12-27 headshot generation deadlock fixes:
+
+  (a) D1 — No premature keep-alive release within N seconds (default 15s) of a
+      prewarm ping/spawn across paired engines; genuine release past guard works.
+  (b) D2 — Spawn-gate livelock fixed: unserved bursts (>15m old, e.g. RunPod
+      supply dry spell) are allowed ONE spawn attempt (deadlock impossible);
+      served-and-stalled bursts (pod attempted and died/stall-killed with zero
+      DB progress) are refused to prevent kill->respawn->kill loops; re-tap
+      unblocks cleanly.
+  (c) D3 — Idempotent admission on POST /v2/avatar/{id}/plates and /head:
+      pressing Generate 5x produces exactly ONE pending job per (user_ref,
+      job_type, style, color), returning the existing job_id every time.
+  (d) 5-hour-burn invariant STILL holds: blocked-idle fuse kills idle pods at
+      10m even with continuous fresh app heartbeats.
+  (e) Worker claim covers avatar_plate_segmentation (and head_render) on ALL
+      whitelisted GPUs (zero GPU_LABEL filtering), and runpod/bootstrap.sh uses
+      authenticated Supabase Storage headers for private-bucket bundle downloads.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List
+from unittest.mock import MagicMock
+
+from approach2_engine.app import create_app
+from approach2_engine.autoscaler import (
+    GPU_4090,
+    GPU_A40,
+    GPU_L40,
+    GPU_WHITELIST_LABELS,
+    RunPodAutoscaler,
+)
+from approach2_engine.config import EngineConfig
+from approach2_engine.models import HeadRenderRequest, PlateSegmentationRequest
+from approach2_engine.storage import Approach2Repository
+from approach2_worker.supabase_client import Approach2SupabaseClient
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def _make_cfg(**overrides: Any) -> EngineConfig:
+    base: Dict[str, Any] = dict(
+        supabase_url="https://supa.test",
+        supabase_service_key="svc-key",
+        gemini_api_key="",
+        vlm_provider="none",
+        runpod_api_key="rp-test-key",
+        autoscaler_max_pods=2,
+        autoscaler_gpu_cooldown_sec=600,
+        autoscaler_heartbeat_fresh_sec=120,
+        autoscaler_prewarm_release_guard_sec=15,
+        autoscaler_bootstrap_grace_sec=480,
+        autoscaler_blocked_idle_terminate_sec=600,
+        autoscaler_pipeline_stall_kill_sec=900,
+        autoscaler_stale_job_expiry_sec=7200,
+    )
+    base.update(overrides)
+    return EngineConfig(**base)
+
+
+def _make_batch(user_ref: str, *, base_ts: float, num_seg: int = 1, num_head: int = 6) -> List[Dict[str, Any]]:
+    jobs: List[Dict[str, Any]] = []
+    for i in range(num_seg):
+        jobs.append(
+            {
+                "id": f"seg-{user_ref}-{i}-{int(base_ts)}",
+                "job_type": "avatar_plate_segmentation",
+                "status": "pending",
+                "stage": "queued",
+                "created_at": _iso(base_ts + i),
+                "updated_at": _iso(base_ts + i),
+                "error": None,
+                "payload": {
+                    "user_ref": user_ref,
+                    "subject_id": user_ref,
+                    "avatar_id": f"av_{user_ref}",
+                },
+            }
+        )
+    for i in range(num_head):
+        jobs.append(
+            {
+                "id": f"head-{user_ref}-{i}-{int(base_ts)}",
+                "job_type": "head_render",
+                "status": "pending",
+                "stage": "queued",
+                "created_at": _iso(base_ts + num_seg + i),
+                "updated_at": _iso(base_ts + num_seg + i),
+                "error": None,
+                "payload": {
+                    "user_ref": user_ref,
+                    "avatar_id": f"av_{user_ref}",
+                    "hairstyle_id": f"style_{i}",
+                    "hair_color": "black",
+                },
+            }
+        )
+    return jobs
+
+
+def _wire_repo(jobs: List[Dict[str, Any]]) -> Approach2Repository:
+    repo = Approach2Repository()
+    repo.use_supabase = True
+    for j in jobs:
+        repo._jobs[j["id"]] = dict(j)
+    repo.list_pending_queued_jobs = MagicMock(  # type: ignore[method-assign]
+        side_effect=lambda: [
+            dict(j)
+            for j in repo._jobs.values()
+            if j.get("status") == "pending" and j.get("stage") == "queued"
+        ]
+    )
+    repo.list_active_jobs = MagicMock(  # type: ignore[method-assign]
+        side_effect=lambda: [
+            dict(j)
+            for j in repo._jobs.values()
+            if j.get("status") in ("pending", "running")
+        ]
+    )
+    return repo
+
+
+def test_d1_release_ignored_within_prewarm_guard_across_paired_engines(monkeypatch) -> None:
+    """(a) D1: Release arriving 2s after prewarm spawn is ignored on BOTH paired
+    engines (heartbeat stays fresh, hard fuse NOT armed); genuine release after
+    the guard window (20s >= 15s) succeeds and clears heartbeats on both engines.
+    """
+    t0 = 1_798_412_761.0
+    shared_repo = _wire_repo([])
+    cfg = _make_cfg(autoscaler_prewarm_release_guard_sec=15)
+    eng1 = RunPodAutoscaler(cfg=cfg, store=shared_repo)
+    eng2 = RunPodAutoscaler(cfg=cfg, store=shared_repo)
+
+    live_pods: List[Dict[str, Any]] = []
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
+
+    def _spawn(_c, gpu: str, rid: str, _bs=None) -> Dict[str, Any]:
+        pod = {
+            "id": "pod-pw-d1",
+            "name": f"a2-worker-as-{rid}",
+            "costPerHr": 0.79,
+            "machine": {"gpuDisplayName": gpu},
+            "desiredStatus": "RUNNING",
+        }
+        live_pods.append(pod)
+        return pod
+
+    monkeypatch.setattr("approach2_engine.autoscaler._spawn_runpod_worker", _spawn)
+
+    pw = eng1.request_prewarm(subject_id="auth_15cea000", now=t0)
+    assert pw["ok"] is True
+    assert pw["pod_id"] == "pod-pw-d1"
+    assert eng1.has_fresh_heartbeat(now=t0 + 1.0) is True
+    assert eng2.has_fresh_heartbeat(now=t0 + 1.0) is True
+
+    # Premature release 2s later (incident 23:06:02Z -> 23:06:04Z) on BOTH engines -> IGNORED
+    rel1 = eng1.release_prewarm(subject_id="auth_15cea000", now=t0 + 2.0)
+    rel2 = eng2.release_prewarm(subject_id="auth_15cea000", now=t0 + 2.5)
+    assert rel1["result"] == "release_ignored_prewarm_guard"
+    assert rel2["result"] == "release_ignored_prewarm_guard"
+    assert eng1.has_fresh_heartbeat(now=t0 + 5.0) is True
+    assert eng2.has_fresh_heartbeat(now=t0 + 5.0) is True
+    assert eng1._managed_pods["pod-pw-d1"].prewarm_released is False
+
+    # Genuine background release at t0 + 20s (>= 15s guard) -> SUCCEEDS on both engines
+    rel_real = eng1.release_prewarm(subject_id="auth_15cea000", now=t0 + 20.0)
+    assert rel_real["result"] == "released"
+    assert eng1.has_fresh_heartbeat(now=t0 + 21.0) is False
+    assert eng2.has_fresh_heartbeat(now=t0 + 21.0) is False
+
+
+def test_d2_unserved_stale_burst_allowed_one_spawn_while_served_stalled_burst_refused(
+    monkeypatch,
+) -> None:
+    """(b) D2:
+      1. Burst sits >15m (e.g. 25m) while RunPod supply was dry — ZERO pods ever
+         attempted it. When supply returns, gate MUST allow ONE spawn (no deadlock!).
+      2. If that pod then dies / is stall-killed without advancing DB progress,
+         subsequent ticks on BOTH paired engines refuse further spawns (breaks loop).
+      3. If a new job is enqueued (or pending row refreshed) after the stall,
+         the burst is fresh again and allowed to spawn.
+    """
+    t0 = 1_798_410_000.0
+    batch = _make_batch("auth_owner", base_ts=t0, num_seg=1, num_head=6)
+    shared_repo = _wire_repo(batch)
+    cfg = _make_cfg(autoscaler_pipeline_stall_kill_sec=900, autoscaler_stale_job_expiry_sec=7200)
+    eng1 = RunPodAutoscaler(cfg=cfg, store=shared_repo)
+    eng2 = RunPodAutoscaler(cfg=cfg, store=shared_repo)
+
+    live_pods: List[Dict[str, Any]] = []
+    spawns: List[str] = []
+    terminated: List[str] = []
+
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
+    monkeypatch.setattr(
+        "approach2_engine.autoscaler._terminate_runpod_worker",
+        lambda _k, pid: (
+            terminated.append(pid),
+            live_pods.__setitem__(slice(None), [p for p in live_pods if p["id"] != pid]),
+        ),
+    )
+
+    def _spawn(_c, gpu: str, rid: str, _bs=None) -> Dict[str, Any]:
+        spawns.append(gpu)
+        pod = {
+            "id": f"pod-d2-{len(spawns)}",
+            "name": f"a2-worker-as-{rid}",
+            "costPerHr": 0.79,
+            "machine": {"gpuDisplayName": gpu},
+            "desiredStatus": "RUNNING",
+        }
+        live_pods.append(pod)
+        return pod
+
+    monkeypatch.setattr("approach2_engine.autoscaler._spawn_runpod_worker", _spawn)
+
+    # 1. Supply returns 25 minutes (1500s >= 900s) after enqueue; NEVER served before -> MUST SPAWN ONCE
+    t_supply_back = t0 + 1500.0
+    s1 = eng1.reconcile_once_sync(now=t_supply_back)
+    assert s1["action"] == "spawned:pod-d2-1"
+    assert s1["spawned_gpu"] == GPU_A40
+    assert len(spawns) == 1
+
+    # 2. Pod runs 15m+ (t_supply_back + 910s) with ZERO DB progress -> stall watchdog kills it
+    s_kill = eng1.reconcile_once_sync(now=t_supply_back + 910.0)
+    assert s_kill["action"] == "pipeline_stall_kill"
+    assert terminated == ["pod-d2-1"]
+
+    # 3. Next tick on BOTH engine-1 AND peer engine-2: burst WAS served and stalled -> REFUSED
+    s_ref1 = eng1.reconcile_once_sync(now=t_supply_back + 925.0)
+    s_ref2 = eng2.reconcile_once_sync(now=t_supply_back + 926.0)
+    assert s_ref1["action"] == "spawn_refused_stale_burst"
+    assert s_ref2["action"] == "spawn_refused_stale_burst"
+    assert len(spawns) == 1
+
+    # 4. Also verify early pod death (pod dies 3 min after spawn without claiming on an already >15m burst)
+    #    does NOT respawn a second pod for the same dead burst.
+    batch2 = _make_batch("auth_early_die", base_ts=t0, num_seg=1, num_head=2)
+    repo2 = _wire_repo(batch2)
+    eng_early = RunPodAutoscaler(cfg=cfg, store=repo2)
+    live_pods.clear()
+    spawns.clear()
+    s_try = eng_early.reconcile_once_sync(now=t0 + 1500.0)
+    assert s_try["action"] == "spawned:pod-d2-1"
+    # Pod vanishes on RunPod at +180s without advancing DB progress
+    live_pods.clear()
+    s_after_die = eng_early.reconcile_once_sync(now=t0 + 1680.0)
+    assert s_after_die["action"] == "spawn_refused_stale_burst"
+    assert len(spawns) == 1
+
+
+def test_d3_idempotent_hair_admission_five_taps_create_one_job_per_combo(monkeypatch) -> None:
+    """(c) D3: Pressing Generate 5x creates exactly 1 avatar_plate_segmentation
+    and 1 head_render per (user_ref, hairstyle_id, hair_color) — 7 rows total,
+    returning identical job_ids on every repeat call.
+    """
+    repo = Approach2Repository()
+    app = create_app(
+        config=EngineConfig(
+            supabase_url="",
+            supabase_service_key="",
+            gemini_api_key="",
+            vlm_provider="none",
+        ),
+        repo=repo,
+    )
+
+    def _find_route(method: str, path: str):
+        for r in app.routes:
+            if getattr(r, "path", None) == path and method in (getattr(r, "methods", None) or set()):
+                return r.endpoint
+        raise AssertionError(f"Route {method} {path} not found")
+
+    post_plates = _find_route("POST", "/v2/avatar/{avatar_id}/plates")
+    post_head = _find_route("POST", "/v2/avatar/{avatar_id}/head")
+
+    styles = ["buzz", "crop_fade", "curtains", "man_bun_long", "textured_quiff", "waves"]
+    user_ref = "auth_15cea000-58b0-4c1b-b2ee-eb45f5ea9a9d"
+    avatar_id = f"av_{user_ref}"
+
+    first_seg_id: str | None = None
+    first_head_ids: Dict[str, str] = {}
+
+    # Simulate 5 taps of "Generate my previews"
+    for tap in range(5):
+        seg_res = post_plates(
+            avatar_id,
+            PlateSegmentationRequest(
+                user_ref=user_ref,
+                avatar_id=avatar_id,
+                source_image_uri="r2://ai-wardrobe/captures/auth_15cea000/avatar_twin.png",
+            ),
+        )
+        if tap == 0:
+            first_seg_id = seg_res.job_id
+        else:
+            assert seg_res.job_id == first_seg_id
+
+        for style in styles:
+            h_res = post_head(
+                avatar_id,
+                HeadRenderRequest(
+                    user_ref=user_ref,
+                    avatar_id=avatar_id,
+                    base_head_plate_uri="r2://ai-wardrobe/captures/auth_15cea000/hair_headshot.jpg",
+                    hairstyle_id=style,
+                    hair_color="black",
+                ),
+            )
+            if tap == 0:
+                first_head_ids[style] = h_res.job_id
+            else:
+                assert h_res.job_id == first_head_ids[style]
+
+    assert len(repo._jobs) == 7  # 1 seg + 6 head_render (NOT 35!)
+
+    # Different color for same user creates a new distinct job
+    blonde_res = post_head(
+        avatar_id,
+        HeadRenderRequest(
+            user_ref=user_ref,
+            avatar_id=avatar_id,
+            base_head_plate_uri="r2://ai-wardrobe/captures/auth_15cea000/hair_headshot.jpg",
+            hairstyle_id="buzz",
+            hair_color="blonde",
+        ),
+    )
+    assert blonde_res.job_id != first_head_ids["buzz"]
+    assert len(repo._jobs) == 8
+
+    # Different user creates a separate distinct job
+    other_res = post_head(
+        "av_auth_other",
+        HeadRenderRequest(
+            user_ref="auth_other",
+            avatar_id="av_auth_other",
+            base_head_plate_uri="r2://ai-wardrobe/captures/auth_other/hair_headshot.jpg",
+            hairstyle_id="buzz",
+            hair_color="black",
+        ),
+    )
+    assert other_res.job_id != first_head_ids["buzz"]
+    assert len(repo._jobs) == 9
+
+    # Running job is also deduped (never doubled mid-run)
+    repo.update_job(first_head_ids["buzz"], {"status": "running", "stage": "rendering"})
+    running_tap = post_head(
+        avatar_id,
+        HeadRenderRequest(
+            user_ref=user_ref,
+            avatar_id=avatar_id,
+            base_head_plate_uri="r2://ai-wardrobe/captures/auth_15cea000/hair_headshot.jpg",
+            hairstyle_id="buzz",
+            hair_color="black",
+        ),
+    )
+    assert running_tap.job_id == first_head_ids["buzz"]
+    assert running_tap.status == "running"
+    assert len(repo._jobs) == 9
+
+
+def test_five_hour_burn_invariant_still_holds_with_fresh_heartbeats(monkeypatch) -> None:
+    """(d) Blocked-idle fuse kills idle pods at 10m even with continuous fresh heartbeats."""
+    t0 = 1_798_420_000.0
+    batch = _make_batch("auth_burn_check", base_ts=t0, num_seg=1, num_head=6)
+    repo = _wire_repo(batch)
+    repo.list_active_jobs = MagicMock(return_value=[])  # type: ignore[method-assign]
+    cfg = _make_cfg(autoscaler_blocked_idle_terminate_sec=600)
+    autoscaler = RunPodAutoscaler(cfg=cfg, store=repo)
+
+    live_pods: List[Dict[str, Any]] = []
+    terminated: List[str] = []
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
+    monkeypatch.setattr(
+        "approach2_engine.autoscaler._terminate_runpod_worker",
+        lambda _k, pid: (
+            terminated.append(pid),
+            live_pods.__setitem__(slice(None), [p for p in live_pods if p["id"] != pid]),
+        ),
+    )
+    monkeypatch.setattr(
+        "approach2_engine.autoscaler._spawn_runpod_worker",
+        lambda _c, gpu, rid, _bs=None: (
+            live_pods.append(
+                {
+                    "id": "pod-burn-1",
+                    "name": f"a2-worker-as-{rid}",
+                    "costPerHr": 0.79,
+                    "machine": {"gpuDisplayName": gpu},
+                    "desiredStatus": "RUNNING",
+                }
+            )
+            or live_pods[-1]
+        ),
+    )
+
+    s_spawn = autoscaler.reconcile_once_sync(now=t0 + 5.0)
+    assert s_spawn["action"] == "spawned:pod-burn-1"
+
+    autoscaler.reconcile_once_sync(now=t0 + 20.0)
+    for step in range(45, 650, 45):
+        autoscaler.record_heartbeat(subject_id="auth_burn_check", now=t0 + float(step))
+    assert autoscaler.has_fresh_heartbeat(now=t0 + 625.0) is True
+
+    s_kill = autoscaler.reconcile_once_sync(now=t0 + 625.0)
+    assert s_kill["action"] == "blocked_idle_terminate"
+    assert s_kill["blocked_idle_fuse"] is True
+    assert terminated == ["pod-burn-1"]
+
+
+def test_worker_claim_covers_segmentation_on_all_whitelisted_gpus_and_bootstrap_auth(
+    monkeypatch,
+) -> None:
+    """(e) Verify Approach2SupabaseClient.fetch_next_pending_job claims
+    avatar_plate_segmentation on EVERY whitelisted GPU_LABEL (no GPU filter),
+    and runpod/bootstrap.sh authenticates private Supabase Storage bundle fetches.
+    """
+    seg_row = {
+        "id": "seg-claim-1",
+        "job_type": "avatar_plate_segmentation",
+        "status": "pending",
+        "stage": "queued",
+        "payload": {"user_ref": "auth_claim_test", "avatar_id": "av_auth_claim_test"},
+    }
+
+    for gpu_label in sorted(GPU_WHITELIST_LABELS):
+        monkeypatch.setenv("GPU_LABEL", gpu_label)
+        client = Approach2SupabaseClient(url="https://supa.test", service_role_key="svc")
+        captured_params: List[Dict[str, str]] = []
+
+        class _Resp:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> Any:
+                return [seg_row]
+
+        def _get(_url: str, *, params: Dict[str, str], **_kw: Any) -> _Resp:
+            captured_params.append(dict(params))
+            return _Resp()
+
+        client.session.get = _get  # type: ignore[assignment]
+        claimed = client.fetch_next_pending_job()
+        assert claimed is not None
+        assert claimed["id"] == "seg-claim-1"
+        assert "gpu_label" not in str(captured_params[0]).lower()
+        assert "avatar_plate_segmentation" not in captured_params[0].get("job_type", "")
+
+    # Verify bootstrap.sh handles private-bucket authenticated bundle fetch
+    bootstrap_text = (
+        Path(__file__).resolve().parents[2] / "runpod" / "bootstrap.sh"
+    ).read_text(encoding="utf-8")
+    assert "/storage/v1/object/authenticated/" in bootstrap_text
+    assert "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" in bootstrap_text

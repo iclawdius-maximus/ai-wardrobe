@@ -439,6 +439,140 @@ class Approach2Repository:
         except Exception:
             pass
 
+    def read_autoscaler_burst_attempts(self) -> Dict[str, Dict[str, Any]]:
+        """Read per-subject burst spawn-attempt records from the shared lease row.
+
+        Stored in `approach2_subjects` row `__autoscaler_spawn_lease__`'s
+        `measurements_cm.burst_attempts` JSONB so paired Fly engines share
+        whether a stale burst has actually been attempted by a pod (D2 fix).
+        Never raises.
+        """
+        row: Optional[Dict[str, Any]] = None
+        if not self.use_supabase or self.session is None:
+            row = self._subjects.get(AUTOSCALER_SPAWN_LEASE_SUBJECT_ID)
+        else:
+            try:
+                row = self._select_one(
+                    "approach2_subjects",
+                    {"subject_id": f"eq.{AUTOSCALER_SPAWN_LEASE_SUBJECT_ID}"},
+                )
+            except Exception:
+                return {}
+        if not isinstance(row, dict):
+            return {}
+        blob = row.get("measurements_cm")
+        if not isinstance(blob, dict):
+            return {}
+        raw = blob.get("burst_attempts")
+        if not isinstance(raw, dict):
+            return {}
+        out: Dict[str, Dict[str, Any]] = {}
+        for key, entry in raw.items():
+            if not isinstance(entry, dict):
+                continue
+            parsed: Dict[str, Any] = {}
+            for num_k in ("last_spawn_ts", "burst_newest_ts", "stalled_kill_ts"):
+                if entry.get(num_k) is not None:
+                    try:
+                        parsed[num_k] = float(entry[num_k])
+                    except (TypeError, ValueError):
+                        pass
+            if entry.get("pod_id"):
+                parsed["pod_id"] = str(entry["pod_id"])
+            if parsed:
+                out[str(key)] = parsed
+        return out
+
+    def record_autoscaler_burst_attempt(
+        self,
+        subject_key: str,
+        *,
+        spawn_ts: Optional[float] = None,
+        burst_newest_ts: Optional[float] = None,
+        stalled_kill_ts: Optional[float] = None,
+        pod_id: Optional[str] = None,
+        now: Optional[float] = None,
+    ) -> None:
+        """Persist a per-subject burst spawn/stall record into `__autoscaler_spawn_lease__`.
+
+        Updates ONLY `measurements_cm` (never `avatar_id`), so it never interferes
+        with the CAS distributed spawn lease tag. Never raises.
+        """
+        key = str(subject_key or "").strip()
+        if not key:
+            return
+        ts = float(now if now is not None else time.time())
+        attempts = self.read_autoscaler_burst_attempts()
+        existing = dict(attempts.get(key) or {})
+        if spawn_ts is not None:
+            existing["last_spawn_ts"] = max(float(existing.get("last_spawn_ts", 0.0)), float(spawn_ts))
+        if burst_newest_ts is not None:
+            existing["burst_newest_ts"] = max(
+                float(existing.get("burst_newest_ts", 0.0)), float(burst_newest_ts)
+            )
+        if stalled_kill_ts is not None:
+            existing["stalled_kill_ts"] = max(
+                float(existing.get("stalled_kill_ts", 0.0)), float(stalled_kill_ts)
+            )
+        if pod_id:
+            existing["pod_id"] = str(pod_id)
+        attempts[key] = existing
+
+        # Prune entries older than 4h to keep JSONB compact
+        cutoff = ts - 14400.0
+        pruned: Dict[str, Dict[str, Any]] = {}
+        for k, v in attempts.items():
+            newest_marker = max(
+                float(v.get("last_spawn_ts", 0.0)),
+                float(v.get("stalled_kill_ts", 0.0)),
+                float(v.get("burst_newest_ts", 0.0)),
+            )
+            if newest_marker >= cutoff:
+                pruned[k] = v
+
+        if not self.use_supabase or self.session is None:
+            row = self._subjects.get(AUTOSCALER_SPAWN_LEASE_SUBJECT_ID)
+            if row is None:
+                row = {
+                    "subject_id": AUTOSCALER_SPAWN_LEASE_SUBJECT_ID,
+                    "avatar_id": AUTOSCALER_SPAWN_LEASE_RELEASED_TAG,
+                    "measurements_cm": {},
+                }
+                self._subjects[AUTOSCALER_SPAWN_LEASE_SUBJECT_ID] = row
+            blob = dict(row.get("measurements_cm") or {}) if isinstance(row.get("measurements_cm"), dict) else {}
+            blob["burst_attempts"] = pruned
+            row["measurements_cm"] = blob
+            return
+
+        try:
+            row = self._select_one(
+                "approach2_subjects",
+                {"subject_id": f"eq.{AUTOSCALER_SPAWN_LEASE_SUBJECT_ID}"},
+            )
+            if row is None:
+                self.session.post(
+                    self._rest("approach2_subjects"),
+                    headers={"Prefer": "resolution=ignore-duplicates,return=minimal"},
+                    json={
+                        "subject_id": AUTOSCALER_SPAWN_LEASE_SUBJECT_ID,
+                        "avatar_id": AUTOSCALER_SPAWN_LEASE_RELEASED_TAG,
+                        "measurements_cm": {"burst_attempts": pruned},
+                    },
+                    timeout=min(self.timeout, 10),
+                )
+            else:
+                blob = dict(row.get("measurements_cm") or {}) if isinstance(row.get("measurements_cm"), dict) else {}
+                blob["burst_attempts"] = pruned
+                self.session.patch(
+                    self._rest("approach2_subjects"),
+                    params={"subject_id": f"eq.{AUTOSCALER_SPAWN_LEASE_SUBJECT_ID}"},
+                    headers={"Prefer": "return=minimal"},
+                    json={"measurements_cm": blob},
+                    timeout=min(self.timeout, 10),
+                )
+        except Exception:
+            pass
+
     def get_subject_by_avatar_id(self, avatar_id: str) -> Optional[Dict[str, Any]]:
         if not avatar_id:
             return None
@@ -992,6 +1126,75 @@ class Approach2Repository:
             and (j.get("payload") or {}).get("avatar_id") == aid
             and (j.get("payload") or {}).get("garment_id") == gid
             and normalize_pose_id((j.get("payload") or {}).get("pose_id")) == clean_pose
+        ]
+        if not active:
+            return None
+        return max(active, key=lambda j: str(j.get("created_at") or ""))
+
+    def find_active_plate_segmentation_job(
+        self,
+        user_ref: str,
+        avatar_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Find any pending/running `avatar_plate_segmentation` job for `(user_ref, avatar_id)` (D3 dedupe)."""
+        uref = (user_ref or "").strip()
+        aid = (avatar_id or "").strip()
+        if not uref:
+            return None
+        if self.use_supabase:
+            params: Dict[str, str] = {
+                "job_type": "eq.avatar_plate_segmentation",
+                "status": "in.(pending,running)",
+                "payload->>user_ref": f"eq.{uref}",
+                "order": "created_at.desc",
+            }
+            if aid:
+                params["payload->>avatar_id"] = f"eq.{aid}"
+            return self._select_one("approach2_jobs", params)
+        active = [
+            j
+            for j in self._jobs.values()
+            if j.get("job_type") == "avatar_plate_segmentation"
+            and j.get("status") in ("pending", "running")
+            and str((j.get("payload") or {}).get("user_ref") or "").strip() == uref
+            and (not aid or str((j.get("payload") or {}).get("avatar_id") or "").strip() == aid)
+        ]
+        if not active:
+            return None
+        return max(active, key=lambda j: str(j.get("created_at") or ""))
+
+    def find_active_head_render_job(
+        self,
+        user_ref: str,
+        hairstyle_id: str,
+        hair_color: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Find any pending/running `head_render` job for `(user_ref, hairstyle_id, hair_color)` (D3 dedupe)."""
+        uref = (user_ref or "").strip()
+        style = (hairstyle_id or "").strip()
+        color = (hair_color or "").strip()
+        if not uref or not style or not color:
+            return None
+        if self.use_supabase:
+            return self._select_one(
+                "approach2_jobs",
+                {
+                    "job_type": "eq.head_render",
+                    "status": "in.(pending,running)",
+                    "payload->>user_ref": f"eq.{uref}",
+                    "payload->>hairstyle_id": f"eq.{style}",
+                    "payload->>hair_color": f"eq.{color}",
+                    "order": "created_at.desc",
+                },
+            )
+        active = [
+            j
+            for j in self._jobs.values()
+            if j.get("job_type") == "head_render"
+            and j.get("status") in ("pending", "running")
+            and str((j.get("payload") or {}).get("user_ref") or "").strip() == uref
+            and str((j.get("payload") or {}).get("hairstyle_id") or "").strip() == style
+            and str((j.get("payload") or {}).get("hair_color") or "").strip() == color
         ]
         if not active:
             return None

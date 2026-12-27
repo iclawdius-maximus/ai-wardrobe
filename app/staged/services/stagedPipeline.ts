@@ -61,7 +61,22 @@ export const POLL_INTERVAL_MS = 10_000;
 export const DIGITIZE_POLL_INTERVAL_MS = 2_000;
 export const LIVE_STAGE_POLL_INTERVAL_MS = 2_000;
 export const KEEP_ALIVE_INTERVAL_MS = 45_000; // <60s so both engines stay well inside the 120s hard-fuse window
+export const PREWARM_RELEASE_GUARD_MS = 15_000; // D1 fix: never release within 15s of a foreground/Generate prewarm trigger
 export const ENGINE_POST_TIMEOUT_MS = 45_000; // hard cap on engine submits — stalled fetches never hang the stage
+
+let lastPrewarmTriggerAtMs = 0;
+
+export function markPrewarmTrigger(nowMs: number = Date.now()): void {
+  lastPrewarmTriggerAtMs = nowMs;
+}
+
+export function getLastPrewarmTriggerAtMs(): number {
+  return lastPrewarmTriggerAtMs;
+}
+
+export function resetPrewarmTriggerTimestampForTests(): void {
+  lastPrewarmTriggerAtMs = 0;
+}
 
 function withPostTimeout(signal?: AbortSignal): AbortSignal {
   // Hermes (RN) has NO AbortSignal.timeout and NO DOMException — both crashed the

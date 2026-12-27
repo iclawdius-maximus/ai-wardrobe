@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import asyncio
+import time
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -957,6 +958,26 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             )
         if not (req.source_image_uri or "").strip():
             raise HTTPException(status_code=422, detail="source_image_uri is required")
+        # D3 (2026-12-27): idempotent admission — reuse existing pending/running
+        # segmentation job for (user_ref, avatar_id) instead of stacking duplicates.
+        existing = store.find_active_plate_segmentation_job(
+            user_ref=user_ref,
+            avatar_id=aid,
+        )
+        if existing is not None and existing.get("id"):
+            if str(existing.get("status") or "").strip().lower() == "pending":
+                from .autoscaler import compute_pipeline_staleness_sec as _stale_sec
+
+                age = _stale_sec([existing], None, now=time.time())
+                if age is not None and age >= autoscaler._pipeline_stall_kill_sec():
+                    store.update_job(str(existing["id"]), {"stage": existing.get("stage") or "queued"})
+            autoscaler.nudge()
+            return PlateSegmentationAdmission(
+                avatar_id=aid,
+                job_id=str(existing["id"]),
+                status=str(existing.get("status") or "pending"),
+                estimated_sec=90,
+            )
         outputs = req.outputs or {}
         job = store.enqueue_job(
             job_type="avatar_plate_segmentation",
@@ -999,6 +1020,30 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
         style = _resolve_hair_style(req.hairstyle_id)
         if style is None:
             raise HTTPException(status_code=422, detail=f"Unknown hairstyle_id '{req.hairstyle_id}'")
+        # D3 (2026-12-27): idempotent admission — reuse existing pending/running
+        # head_render job for (user_ref, hairstyle_id, hair_color) instead of
+        # creating duplicate waves when the user re-taps Generate.
+        existing = store.find_active_head_render_job(
+            user_ref=user_ref,
+            hairstyle_id=req.hairstyle_id,
+            hair_color=req.hair_color,
+        )
+        if existing is not None and existing.get("id"):
+            if str(existing.get("status") or "").strip().lower() == "pending":
+                from .autoscaler import compute_pipeline_staleness_sec as _stale_sec
+
+                age = _stale_sec([existing], None, now=time.time())
+                if age is not None and age >= autoscaler._pipeline_stall_kill_sec():
+                    store.update_job(str(existing["id"]), {"stage": existing.get("stage") or "queued"})
+            autoscaler.nudge()
+            return HeadRenderAdmission(
+                avatar_id=aid,
+                job_id=str(existing["id"]),
+                status=str(existing.get("status") or "pending"),
+                hairstyle_id=req.hairstyle_id,
+                hair_color=req.hair_color,
+                estimated_sec=90,
+            )
         payload: Dict[str, Any] = {
             "user_ref": user_ref,
             "avatar_id": aid,

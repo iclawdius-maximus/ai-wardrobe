@@ -64,6 +64,10 @@ class EngineConfig:
     # IS the kill deadline: once no fresh heartbeat remains, managed pods terminate
     # in the same reconcile tick — no stacking with idle_terminate or prewarm grace.
     autoscaler_heartbeat_fresh_sec: int = 120
+    # Guard window (2026-12-27 D1 fix): ignore spurious /v2/prewarm/release calls
+    # arriving within N seconds of a /v2/prewarm ping or spawn (prevents transient
+    # iOS AppState bounces / out-of-order release calls from disarming a brand-new pod).
+    autoscaler_prewarm_release_guard_sec: int = 15
     # Per-GPU SUPPLY_CONSTRAINT backoff cooldown (seconds) before re-probing a dry tier.
     autoscaler_gpu_cooldown_sec: int = 600
     # Emit pose wait telemetry log once pose jobs stay queued past this threshold (seconds).
@@ -123,6 +127,9 @@ def load_engine_config() -> EngineConfig:
         autoscaler_prewarm_grace_sec=max(180, int(os.environ.get("AUTOSCALER_PREWARM_GRACE_SEC", "480"))),
         autoscaler_bootstrap_grace_sec=max(60, int(os.environ.get("AUTOSCALER_BOOTSTRAP_GRACE_SEC", "480"))),
         autoscaler_heartbeat_fresh_sec=max(30, int(os.environ.get("AUTOSCALER_HEARTBEAT_FRESH_SEC", "120"))),
+        autoscaler_prewarm_release_guard_sec=max(
+            0, int(os.environ.get("AUTOSCALER_PREWARM_RELEASE_GUARD_SEC", "15"))
+        ),
         autoscaler_gpu_cooldown_sec=max(0, int(os.environ.get("AUTOSCALER_GPU_COOLDOWN_SEC", "600"))),
         autoscaler_pose_wait_telemetry_sec=max(
             30, int(os.environ.get("AUTOSCALER_POSE_WAIT_TELEMETRY_SEC", "300"))

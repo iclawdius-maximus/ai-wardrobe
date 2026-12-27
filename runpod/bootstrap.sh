@@ -470,7 +470,16 @@ df -h / /workspace || true
 du -sh /workspace/* /workspace/a2-cache/* 2>/dev/null || true
 
 echo "[bootstrap] fetching bundle: $BUNDLE_URL"
-curl -fsSL -o /workspace/bundle.zip "$BUNDLE_URL"
+if [[ "$BUNDLE_URL" == *"/storage/v1/object/public/"* ]] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
+  AUTH_BUNDLE_URL="$(printf '%s' "$BUNDLE_URL" | sed 's|/storage/v1/object/public/|/storage/v1/object/authenticated/|')"
+  echo "[bootstrap] using authenticated Supabase Storage fetch for private bucket"
+  curl -fsSL \
+    -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+    -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+    -o /workspace/bundle.zip "$AUTH_BUNDLE_URL"
+else
+  curl -fsSL -o /workspace/bundle.zip "$BUNDLE_URL"
+fi
 python3 - <<'PY'
 import os, zipfile
 z = zipfile.ZipFile('/workspace/bundle.zip')

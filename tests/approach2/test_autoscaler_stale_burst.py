@@ -39,6 +39,7 @@ from approach2_engine.autoscaler import (
 )
 from approach2_engine.config import EngineConfig, load_engine_config
 from approach2_engine.storage import (
+    AUTOSCALER_SPAWN_LEASE_RELEASED_TAG,
     AUTOSCALER_SPAWN_LEASE_SUBJECT_ID,
     STALE_BURST_EXPIRED_ERROR,
     Approach2Repository,
@@ -199,7 +200,8 @@ def test_stale_burst_refuses_spawn_after_stall_window_and_breaks_kill_respawn_lo
     assert s_refuse_1["spawn_refused_stale"] is True
     assert s_refuse_1["pods"] == 0
     assert spawns == []
-    assert AUTOSCALER_SPAWN_LEASE_SUBJECT_ID not in repo._subjects
+    lease_row = repo._subjects.get(AUTOSCALER_SPAWN_LEASE_SUBJECT_ID)
+    assert lease_row is None or lease_row.get("avatar_id") == AUTOSCALER_SPAWN_LEASE_RELEASED_TAG
 
     # Repeated ticks do NOT spawn and do NOT spam the event log
     s_refuse_2 = autoscaler.reconcile_once_sync(now=pod_ts + 936.0)
@@ -388,11 +390,20 @@ def test_fresh_burst_still_spawns_and_mixed_queue_ignores_stale_burst(monkeypatc
     assert s_fresh["target_pods"] == 1
     assert spawns == [GPU_A40]
 
-    # 2. Mixed queue: stale User A (30m old) + fresh User B (10s old) -> 1 pod ONLY
+    # 2. Mixed queue: served-and-stalled User A (30m old, prior pod stall-killed)
+    #    + fresh User B (10s old) -> 1 pod ONLY
     now_mix = t0 + 1800.0
     stale_user_a = _make_batch("auth_stale_a", base_ts=t0, num_seg=1, num_head=6)
     fresh_user_b = _make_batch("auth_fresh_b", base_ts=now_mix - 10.0, num_seg=1, num_head=6)
     repo_mix = _wire_in_memory_jobs_repo(stale_user_a + fresh_user_b)
+    repo_mix.record_autoscaler_burst_attempt(
+        "auth_stale_a",
+        spawn_ts=t0 + 10.0,
+        burst_newest_ts=t0 + 6.0,
+        stalled_kill_ts=t0 + 915.0,
+        pod_id="pod-stale-a-dead",
+        now=t0 + 915.0,
+    )
     autoscaler_mix = RunPodAutoscaler(cfg=_make_cfg(autoscaler_max_pods=2), store=repo_mix)
 
     live_pods.clear()
