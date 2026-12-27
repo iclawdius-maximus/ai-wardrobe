@@ -39,6 +39,11 @@ class EngineConfig:
     # long (e.g. stuck behind GPU-supply cooldowns), idle pods terminate —
     # blocked jobs are not work; pods must not burn waiting on them.
     autoscaler_blocked_idle_terminate_sec: int = 600
+    # J directive 2026-12-27 04:03 (incident: worker idled ~5h, $0 output):
+    # DB-truth watchdog — pending jobs + no job-row progress anywhere for this
+    # long => pipeline provably dead => kill all pods. Immune to app
+    # keep-alives, GPU cooldowns, and prewarm status.
+    autoscaler_pipeline_stall_kill_sec: int = 900
     autoscaler_max_pods: int = 2
     # Prewarmed pods (POST /v2/prewarm, no pending jobs) are protected from the
     # idle terminator until this age so the ~4-6min bootstrap can complete and
@@ -94,6 +99,9 @@ def load_engine_config() -> EngineConfig:
         autoscaler_idle_terminate_sec=max(30, int(os.environ.get("AUTOSCALER_IDLE_TERMINATE_SEC", "60"))),
         autoscaler_blocked_idle_terminate_sec=max(
             60, int(os.environ.get("AUTOSCALER_BLOCKED_IDLE_TERMINATE_SEC", "600"))
+        ),
+        autoscaler_pipeline_stall_kill_sec=max(
+            120, int(os.environ.get("AUTOSCALER_PIPELINE_STALL_KILL_SEC", "900"))
         ),
         # J directive 2026-12-24: no hard 2-pod ceiling — autoscale to queue depth.
         # Default 20 acts as a runaway guardrail only; env-overridable.

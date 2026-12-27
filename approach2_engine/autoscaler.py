@@ -483,8 +483,13 @@ class RunPodAutoscaler:
         return rem
 
     def record_gpu_supply_failure(self, gpu_id: str, *, now: Optional[float] = None) -> None:
+        # J 2026-12-27 04:03 deadlock fix: re-failing the same tier must NOT
+        # reset its cooldown (first-failure-wins; clear_gpu_supply_failure on
+        # success is the only reset). Prevents the self-sustaining deadlock
+        # that left pods idle against never-expiring supply cooldowns.
         ts = float(now if now is not None else time.time())
-        self._gpu_supply_failures[gpu_id] = ts
+        if gpu_id not in self._gpu_supply_failures:
+            self._gpu_supply_failures[gpu_id] = ts
 
     def clear_gpu_supply_failure(self, gpu_id: str) -> None:
         self._gpu_supply_failures.pop(gpu_id, None)
@@ -699,9 +704,9 @@ class RunPodAutoscaler:
         # a restarted engine re-adopts its pods instead of double-spawning.
         adopted = self.adopt_orphans_sync()
         if self._managed_pods:
-            # J 2026-12-24: a prewarm request is foreground activity — refresh the
-            # last-pod linger clock so the warm pod serves the imminent flow.
-            self._last_job_activity_ts = ts
+            # J 2026-12-27 04:03 FIX: heartbeats protect pods ONLY while work
+            # runs. A foreground ping must NOT refresh the linger clock — that
+            # is what made an idle pod immortal for 5 hours. No linger refresh.
             return {
                 "ok": True,
                 "result": "keepalive_noop",
@@ -1069,12 +1074,67 @@ class RunPodAutoscaler:
             self._pose_wait_since = None
             self._last_pose_wait_telemetry_ts = None
 
+            # 2b. PIPELINE-STALL KILL (J 2026-12-27 04:03 — incident: a prewarm
+            # 4090 idled ~5h at $0.89/hr with ZERO output while 8 jobs sat
+            # pending). DB-truth watchdog, placed BEFORE every early return:
+            # pending jobs + no job-row progress anywhere within the window =>
+            # pipeline provably dead => terminate ALL managed pods. Immune to
+            # app heartbeats/keep-alives, GPU cooldowns, and prewarm status.
+            # Work re-dispatches on fresh spawns when the pipeline liven.
+            if pending and self._managed_pods:
+                _stall_limit = float(getattr(self.cfg, 'autoscaler_pipeline_stall_kill_sec', 900) or 900)
+                try:
+                    from datetime import datetime as _dt
+
+                    def _row_ts(_row):
+                        for _k in ('updated_at', 'created_at'):
+                            _v = _row.get(_k)
+                            if not _v:
+                                continue
+                            try:
+                                return _dt.fromisoformat(str(_v).replace('Z', '+00:00')).timestamp()
+                            except Exception:
+                                continue
+                        return None
+
+                    _stamps = []
+                    for _j in list(pending) + list(active or []):
+                        _s = _row_ts(_j)
+                        if _s is not None:
+                            _stamps.append(_s)
+                    if _stamps:
+                        _stalled_for = ts - max(_stamps)
+                        if _stalled_for >= _stall_limit:
+                            self._log(
+                                'PIPELINE STALL KILL: ' + str(len(pending)) + ' pending job(s), '
+                                'no pipeline progress for ' + format(_stalled_for, '.0f') + 's '
+                                '(>=' + format(_stall_limit, '.0f') + 's); terminating '
+                                + str(len(self._managed_pods)) + ' managed pod(s)'
+                            )
+                            for _mp in list(self._managed_pods.values()):
+                                _pid = _mp.pod_id
+                                try:
+                                    _terminate_runpod_worker(self.cfg.runpod_api_key, _pid)
+                                    self._log('TERMINATED stalled pod id=' + _pid)
+                                except Exception as _te:
+                                    self._log('WARN podTerminate(' + _pid + ') failed (stall): ' + str(_te))
+                                self._managed_pods.pop(_pid, None)
+                            self._last_spawn_ts = 0.0
+                            self._last_job_activity_ts = 0.0
+                            self._blocked_pending_since = None
+                            summary['action'] = 'pipeline_stall_kill'
+                            summary['stalled_for_sec'] = round(_stalled_for, 1)
+                            summary['pods'] = 0
+                            return summary
+                except Exception as _stall_exc:
+                    self._log('WARN pipeline-stall watchdog skipped this tick: ' + str(_stall_exc))
+
             # 4. Scale TO ZERO when global queue (pending + running) is empty >= idle_terminate_sec
             if len(active) > 0 or pending:
                 self._queue_empty_since = None
-                # J directive 2026-12-24: any job activity (running job or waiting job)
-                # refreshes the last-pod linger clock.
-                self._last_job_activity_ts = ts
+                # J 2026-12-27 04:03 FIX: app keep-alive pings must NOT refresh
+                # the linger clock (foreground app + dead pipeline = 5-hour burn).
+                # Only real job transitions may; the watchdog above owns deadness.
                 return summary
 
             if not self._managed_pods:
