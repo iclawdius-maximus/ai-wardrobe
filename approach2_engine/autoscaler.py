@@ -64,7 +64,7 @@ MAX_POD_COST_USD_HR: float = 1.0
 # Ordered mosaic-free GPU availability ladder for pose/head jobs:
 # Tier 1: L40 48GB ($0.82/hr) — J directive 2026-12-26: whitelist + \$1/hr cap.
 # Tier 2: wait (`waiting_l40`) — A100-80 ($2.09/hr billed) is BANNED.
-POSE_GPU_LADDER: tuple[str, ...] = (GPU_L40,)
+POSE_GPU_LADDER: tuple[str, ...] = (GPU_A40, GPU_L40)
 POSE_L40_JOB_TYPES = frozenset({"avatar_pose", "garment_pose_render"})
 # Hair v1.2 (2026-12-25, v104): `head_render` runs the same Track-1 Qwen edit
 # at headshot scale. On the 24GB RTX 4090 the mosaic-free int8 config OOMs at
@@ -114,7 +114,7 @@ def _render_gpu_compliant(gpu_id: str, cost_per_hr: object = None) -> bool:
 
 def _is_pose_capable_gpu(gpu_id: str) -> bool:
     """Return True when `gpu_id` (or RunPod display name) can run mosaic-free pose jobs."""
-    return gpu_label_for_type(gpu_id) in ("L40",)
+    return gpu_label_for_type(gpu_id) in ("L40", "A40")
 
 
 def _is_supply_constraint_error(exc: Exception) -> bool:
@@ -350,7 +350,7 @@ def _spawn_runpod_worker(
     if gpu_label == "A100-80":
         stack_env["APPROACH2_TOTAL_VRAM_GB"] = "80.0"
         stack_env["APPROACH2_PEAK_VRAM_GB"] = "75.0"
-    elif gpu_label == "L40":
+    elif gpu_label in ("A40", "L40"):
         stack_env["APPROACH2_TOTAL_VRAM_GB"] = "48.0"
         stack_env["APPROACH2_PEAK_VRAM_GB"] = "45.0"
     env_vars.append({"key": "GPU_LABEL", "value": gpu_label})
@@ -395,18 +395,19 @@ def _terminate_runpod_worker(api_key: str, pod_id: str) -> None:
 
 
 def choose_gpu_for_pending(pending_jobs: List[Dict[str, Any]]) -> str:
-    """Pick L40 (48GB, $0.82/hr) for Track 1 INT8 outfit renders and pose jobs
-    (`avatar_pose`, `garment_pose_render`); RTX 4090 (24GB, $0.89/hr) for
-    avatar/perception/digitize/track2. L40 ($0.82/hr) is cheaper than 4090 ($0.89/hr)
-    while keeping pose twins mosaic-free in INT8.
+    """Pick A40/L40 (48GB class) for Track 1 INT8 outfit renders and pose
+    jobs (`avatar_pose`, `garment_pose_render`, `avatar_plate_segmentation`,
+    `head_render`). J directive 2026-12-27 11:57: A40 and L40 are the
+    PREFERRED families (48GB, well under the $1.00/hr cap); RTX 4090 (24GB,
+    $0.89/hr) remains a fallback only. A40 matches L40's 48GB VRAM envelope.
     """
     for j in pending_jobs:
         jt = str(j.get("job_type") or "")
         eng = str(j.get("engine") or "")
         if jt in MOSAIC_FREE_L40_JOB_TYPES:
-            return GPU_L40
+            return GPU_A40
         if jt == "outfit_render" and not eng.startswith("track2_"):
-            return GPU_L40
+            return GPU_A40
     return GPU_4090
 
 
@@ -905,21 +906,23 @@ class RunPodAutoscaler:
                     # Pose jobs (`avatar_pose`, `garment_pose_render`) follow the 3-tier
                     # mosaic-free ladder: L40 (48GB, $0.82/hr, int8+skip-modules) ->
                     # A100-80GB PCIe ($1.19/hr, full bf16 H3 oracle) -> wait (`waiting_l40`).
-                    # When only pose jobs are waiting (or a non-pose pod is already running),
-                    # NEVER fall back to 24GB RTX 4090.
+                    # J directive 2026-12-27 11:57: 48GB class (A40, L40) is the
+                    # PREFERRED tier — A40 first, L40 backing it up; both whitelisted
+                    # and well under the $1.00/hr cap. RTX 4090 stays last resort.
+                    preferred_48g = desired_gpu in (GPU_A40, GPU_L40)
                     skip_4090_fallback = (
-                        desired_gpu == GPU_L40
+                        preferred_48g
                         and has_pose_jobs
                         and (not has_non_pose_jobs or len(self._managed_pods) > 0)
                     )
-                    if desired_gpu == GPU_L40 and has_pose_jobs:
+                    if preferred_48g and has_pose_jobs:
                         candidate_gpus: List[str] = (
                             list(POSE_GPU_LADDER)
                             if skip_4090_fallback
                             else [*POSE_GPU_LADDER, GPU_4090]
                         )
-                    elif desired_gpu == GPU_L40:
-                        candidate_gpus = [GPU_L40, GPU_4090]
+                    elif preferred_48g:
+                        candidate_gpus = [GPU_A40, GPU_L40, GPU_4090]
                     else:
                         candidate_gpus = [GPU_4090, GPU_L40]
                     # J directive 2026-12-26 22:16: never attempt non-whitelisted tiers
