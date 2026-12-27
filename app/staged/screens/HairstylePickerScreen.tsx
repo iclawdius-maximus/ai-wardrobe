@@ -361,9 +361,20 @@ export function HairstylePickerScreen({
         setGenerateError(HAIR_GENERATE_OFFLINE_MESSAGE);
       }
     } catch (err) {
-      console.warn('[hairPicker] explicit preview generation failed:', err);
+      // Owner directive: never mask the real failure as 'render engine offline'
+      // (both engines were healthy while phones showed that tonight).
+      const msg = String((err as Error)?.message ?? err);
+      console.warn('[hairPicker] explicit preview generation failed:', msg.slice(0, 200));
+      if (msg.includes('HEADSHOT_UNAVAILABLE') || msg.includes('NO_AVATAR')) {
+        setGenerateError('Add a body photo in Avatar Upload first — previews render from your photo');
+      } else if (msg.includes('AUTH_REQUIRED')) {
+        setGenerateError('Sign in to generate your private hairstyle previews');
+      } else if (/Network|fetch|timeout|timed out/i.test(msg)) {
+        setGenerateError('Network hiccup — tap Generate again');
+      } else {
+        setGenerateError("Couldn't start previews — tap Generate to try again");
+      }
       setGenerationTriggered(false);
-      setGenerateError(HAIR_GENERATE_OFFLINE_MESSAGE);
     } finally {
       setGeneratingPreviews(false);
     }
