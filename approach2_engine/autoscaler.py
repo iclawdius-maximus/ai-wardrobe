@@ -454,6 +454,20 @@ def _job_burst_subject_key(job: Dict[str, Any]) -> str:
     return "__anonymous__"
 
 
+_POD_NAME_TS_RE = re.compile(r"a2-worker-as-(\d{8}_\d{6})")
+
+
+def _parse_pod_name_timestamp(pod_name: str) -> Optional[float]:
+    """Extract UTC epoch creation time from a managed pod name (`a2-worker-as-YYYYMMDD_HHMMSS*`)."""
+    m = _POD_NAME_TS_RE.search(str(pod_name or ""))
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y%m%d_%H%M%S").replace(tzinfo=timezone.utc).timestamp()
+    except Exception:
+        return None
+
+
 def _parse_job_timestamp(raw: Any) -> Optional[float]:
     """Parse an ISO-8601 timestamp or numeric epoch into float seconds."""
     if raw is None:
@@ -1085,12 +1099,18 @@ class RunPodAutoscaler:
                         if _s is not None:
                             _stamps.append(_s)
                     if _stamps:
-                        # Give newly spawned (non-adopted) pods their full stall window
-                        # before declaring them dead, avoiding spawn-kill thrash on older
-                        # queued rows; adopted pods still obey pure DB timestamps.
+                        # Give each pod its full stall window from its true creation time
+                        # (own `spawned_at` or timestamp embedded in adopted pod name
+                        # `a2-worker-as-YYYYMMDD_HHMMSS*`) so a second Fly engine adopting
+                        # a newly-spawned pod never kills it prematurely in a thrash loop,
+                        # while genuinely stalled pods (>= stall_limit old) still die.
                         for _mp in self._managed_pods.values():
                             if not _mp.adopted and _mp.spawned_at:
                                 _stamps.append(float(_mp.spawned_at))
+                            else:
+                                _name_ts = _parse_pod_name_timestamp(_mp.name)
+                                if _name_ts is not None:
+                                    _stamps.append(_name_ts)
                         _stalled_for = ts - max(_stamps)
                         if _stalled_for >= _stall_limit:
                             self._log(

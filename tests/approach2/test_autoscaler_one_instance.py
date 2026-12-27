@@ -347,6 +347,29 @@ def test_guardrails_preserved_compliance_sweep_and_stall_watchdog(monkeypatch) -
     assert "pod-ok-a40" in terminated
     assert s2["pods"] == 0
 
+    # Cross-engine adoption anti-thrash: an adopted pod freshly spawned 15s ago by the
+    # paired Fly engine (timestamp in pod name) MUST NOT be killed on older pending jobs.
+    fresh_ts = t0 + 980.0
+    fresh_name = "a2-worker-as-" + datetime.fromtimestamp(fresh_ts, tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
+    live_pods[:] = [
+        {
+            "id": "pod-fresh-peer",
+            "name": fresh_name,
+            "desiredStatus": "RUNNING",
+            "costPerHr": 0.79,
+            "machine": {"gpuDisplayName": GPU_A40},
+        }
+    ]
+    s3 = autoscaler.reconcile_once_sync(now=fresh_ts + 15.0)
+    assert s3["action"] == "noop"
+    assert s3["pods"] == 1
+    assert "pod-fresh-peer" not in terminated
+    # Once THAT pod also stalls for >=900s with zero DB progress, it IS killed.
+    s4 = autoscaler.reconcile_once_sync(now=fresh_ts + 920.0)
+    assert s4["action"] == "pipeline_stall_kill"
+    assert "pod-fresh-peer" in terminated
+    assert s4["pods"] == 0
+
 
 def test_a40_to_l40_fallback_and_blocked_idle_fuse(monkeypatch) -> None:
     """Verify A40 -> L40 priority (4e171ef) and blocked-idle fuse (94aef03/abc1c49)."""
