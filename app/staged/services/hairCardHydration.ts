@@ -66,7 +66,27 @@ const SIGNED_URL_CACHE_TTL_MS = 20 * 60 * 60 * 1000;
 /** In-flight dedupe: one enqueue per (userRef|style@color) per session. */
 const inflight = new Set<string>();
 const cardCache = new Map<string, HairCardRender>();
+const sessionResetListeners = new Set<() => void>();
 let cacheLoaded = false;
+let cacheLoadPromise: Promise<void> | null = null;
+
+/** Register a session-state reset hook (kept in sync with auth switches & tests). */
+export function registerHairSessionResetListener(listener: () => void): void {
+  sessionResetListeners.add(listener);
+}
+
+/** Read current in-memory card state without network probes (e.g. right after hydrateHairCard). */
+export function peekHairCardRender(
+  userRef: string,
+  styleId: string,
+  color: string,
+): HairCardRender {
+  if (!isAuthenticatedHairRef(userRef)) {
+    return { status: 'pending', imageUri: null, error: null };
+  }
+  const entry = cardCache.get(scopedCardKey(userRef, styleId, color));
+  return entry ?? { status: 'pending', imageUri: null, error: null };
+}
 
 /** Marker-row convention shared with hairApplyFlow (cache key truncated). */
 export function hairCardCacheMarker(
@@ -184,28 +204,34 @@ export async function reconcileQueuedHairCard(
 
 async function loadDiskCache(): Promise<void> {
   if (cacheLoaded) return;
-  cacheLoaded = true;
-  try {
-    const raw = await AsyncStorage.getItem(CACHE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, HairCardRender>;
-    for (const [k, v] of Object.entries(parsed)) {
-      // Owner directive 12/26: ONLY completed renders persist. Pending/queued
-      // states are transient — restoring them faked the Generating UI and
-      // suppressed real enqueues after backend cleanups. Rebuild from live
-      // probes instead.
-      if (
-        v &&
-        v.status === 'completed' &&
-        typeof v.imageUri === 'string' &&
-        (typeof v.expiresAt !== 'number' || Date.now() < v.expiresAt)
-      ) {
-        cardCache.set(k, v);
+  if (!cacheLoadPromise) {
+    cacheLoadPromise = (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(CACHE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as Record<string, HairCardRender>;
+        for (const [k, v] of Object.entries(parsed)) {
+          // Owner directive 12/26: ONLY completed renders persist. Pending/queued
+          // states are transient — restoring them faked the Generating UI and
+          // suppressed real enqueues after backend cleanups. Rebuild from live
+          // probes instead.
+          if (
+            v &&
+            v.status === 'completed' &&
+            typeof v.imageUri === 'string' &&
+            (typeof v.expiresAt !== 'number' || Date.now() < v.expiresAt)
+          ) {
+            cardCache.set(k, v);
+          }
+        }
+      } catch {
+        // best-effort cache
+      } finally {
+        cacheLoaded = true;
       }
-    }
-  } catch {
-    // best-effort cache
+    })();
   }
+  await cacheLoadPromise;
 }
 
 async function persistDiskCache(): Promise<void> {
@@ -227,6 +253,14 @@ export async function clearHairCardCache(): Promise<void> {
   cardCache.clear();
   inflight.clear();
   cacheLoaded = false;
+  cacheLoadPromise = null;
+  for (const listener of sessionResetListeners) {
+    try {
+      listener();
+    } catch {
+      // best-effort listener cleanup
+    }
+  }
   try {
     await AsyncStorage.removeItem?.(CACHE_KEY);
     await AsyncStorage.removeItem?.(LEGACY_CACHE_KEY);
@@ -407,6 +441,16 @@ export async function hydrateHairCard(
   if (inflight.has(key)) return;
   inflight.add(key);
   try {
+    // Pending-state dedupe: if this combo already has a non-stale `queued:<jobId>`
+    // marker in memory, reconcile against local age & DB status; only re-enqueue
+    // if the previous job expired/failed/cancelled. Keeps N presses idempotent.
+    if (extractQueuedJobId(cached)) {
+      const cleared = await reconcileQueuedHairCard(userRef, styleId, color);
+      if (!cleared) {
+        return;
+      }
+    }
+
     // Remote-completed check (storage probe) before any enqueue.
     const existing = await getHairCardRender(userRef, styleId, color, {
       skipMarkerRow: true,
@@ -537,6 +581,14 @@ export function resetHairCardSessionState(): void {
   cardCache.clear();
   inflight.clear();
   cacheLoaded = false;
+  cacheLoadPromise = null;
+  for (const listener of sessionResetListeners) {
+    try {
+      listener();
+    } catch {
+      // best-effort listener cleanup
+    }
+  }
 }
 
 export { HEAD_RENDER_JOB_TYPE };

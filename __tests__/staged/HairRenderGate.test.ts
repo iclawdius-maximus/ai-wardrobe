@@ -14,8 +14,11 @@
  *    - Triggers `avatar_plate_segmentation` when head plate is missing
  *      (preferring worker-downloadable remote avatar URI over `file://`).
  *    - Skips `avatar_plate_segmentation` when already segmented.
- *    - Batches `head_render` across the 6 catalog styles for the active color
+ *    - Batches `head_render` across ALL catalog styles × ALL catalog colorways
+ *      (6 styles × 8 colors = 48 unique combos per tap; active color first)
  *      and returns pending (`queued:<jobId>`) states.
+ *    - Stays strictly idempotent across N presses (both sequential and
+ *      concurrent): creates exactly 48 unique pending `head_render` jobs.
  * 4. Source invariants:
  *    - `HairstylePickerScreen.tsx` NEVER calls `hydrateHairCard` (deck open
  *      and swiping/browsing are strictly read-only).
@@ -98,11 +101,17 @@ import { supabase } from '../../lib/supabase';
 import { uploadBytesToR2 } from '../../lib/approach2/r2Storage';
 import { resetHairCardSessionState } from '../../app/staged/services/hairCardHydration';
 import { AUTH_REQUIRED_FOR_HEAD_RENDER } from '../../app/staged/services/hairJobs';
-import { HAIRSTYLE_CATALOG } from '../../app/staged/services/hairstyleCatalog';
+import {
+  HAIRSTYLE_CATALOG,
+  HAIR_COLOR_PALETTE,
+} from '../../app/staged/services/hairstyleCatalog';
 import {
   HAIR_GENERATE_BUTTON_LABEL,
+  HAIR_GENERATE_PENDING_LABEL,
   RENDER_GATE_MARKER,
+  buildAllCatalogHairCombos,
   countCompletedHairRenders,
+  getCatalogHairColors,
   hasQueuedHairRenders,
   probeDeckHairRenders,
   shouldShowGeneratePreviewsButton,
@@ -329,8 +338,12 @@ describe('Render Gate v1 — explicit button trigger', () => {
     expect(enqueueJob).not.toHaveBeenCalled();
   });
 
-  it('when unsegmented: queues avatar_plate_segmentation (remote source URI) + 6 head_render jobs', async () => {
+  it('when unsegmented: queues avatar_plate_segmentation (remote source URI) + all 48 style × color head_render jobs', async () => {
     mockSupabasePlatesAndMarkers({ segmented: false });
+    const expectedCombos = buildAllCatalogHairCombos('black');
+    expect(expectedCombos).toHaveLength(48);
+    expect(getCatalogHairColors()).toEqual([...HAIR_COLOR_PALETTE]);
+
     const result = await triggerHairPreviewGeneration({
       avatar,
       userRef: 'auth_user-1',
@@ -341,8 +354,10 @@ describe('Render Gate v1 — explicit button trigger', () => {
     expect(result.segmentQueued).toBe(true);
     expect(result.segmentJobId).toBeTruthy();
     expect(result.alreadySegmented).toBe(false);
-    expect(result.combosAttempted).toHaveLength(HAIRSTYLE_CATALOG.length);
-    expect(result.combosQueued).toHaveLength(HAIRSTYLE_CATALOG.length);
+    expect(result.targetColors).toEqual([...HAIR_COLOR_PALETTE]);
+    expect(result.combosAttempted).toHaveLength(48);
+    expect(result.combosQueued).toHaveLength(48);
+    expect(new Set(result.combosQueued).size).toBe(48);
     expect(result.allFailed).toBe(false);
 
     const calls = (enqueueJob as jest.Mock).mock.calls;
@@ -352,14 +367,85 @@ describe('Render Gate v1 — explicit button trigger', () => {
       'https://cdn.test/front.jpg',
     );
     const headCalls = calls.slice(1);
-    expect(headCalls).toHaveLength(HAIRSTYLE_CATALOG.length);
+    expect(headCalls).toHaveLength(48);
     expect(headCalls.every((c) => c[0] === 'head_render')).toBe(true);
-    expect(
-      headCalls.map((c) => (c[1] as Record<string, unknown>).hairstyle_id),
-    ).toEqual(HAIRSTYLE_CATALOG.map((s) => s.id));
+    const queuedPairs = headCalls.map((c) => {
+      const payload = c[1] as Record<string, unknown>;
+      return `${payload.hairstyle_id}@${payload.hair_color}`;
+    });
+    expect(new Set(queuedPairs).size).toBe(48);
+    expect(queuedPairs).toEqual(expectedCombos.map((c) => c.combo));
   });
 
-  it('when already segmented: skips avatar_plate_segmentation and enqueues only unrendered head_render jobs', async () => {
+  it('prioritizes the currently selected color first while still enqueueing all 48 catalog combos', async () => {
+    mockSupabasePlatesAndMarkers({ segmented: true, headPlateUri: 'plates/auth_user-1/head.png' });
+    const result = await triggerHairPreviewGeneration({
+      avatar,
+      userRef: 'auth_user-1',
+      headshot,
+      targetColor: 'blonde',
+    });
+
+    expect(result.targetColor).toBe('blonde');
+    expect(result.targetColors[0]).toBe('blonde');
+    expect(result.targetColors).toHaveLength(HAIR_COLOR_PALETTE.length);
+    expect(result.combosQueued).toHaveLength(48);
+    // First 6 jobs belong to the active 'blonde' color wave
+    expect(result.combosQueued.slice(0, HAIRSTYLE_CATALOG.length)).toEqual(
+      HAIRSTYLE_CATALOG.map((s) => `${s.id}@blonde`),
+    );
+  });
+
+  it('N presses (sequential + concurrent) create EXACTLY 48 unique pending head_render jobs and 1 segmentation job', async () => {
+    mockSupabasePlatesAndMarkers({ segmented: false });
+
+    // 3 concurrent presses + 2 sequential presses = 5 total presses
+    const [c1, c2, c3] = await Promise.all([
+      triggerHairPreviewGeneration({ avatar, userRef: 'auth_user-1', headshot, targetColor: 'black' }),
+      triggerHairPreviewGeneration({ avatar, userRef: 'auth_user-1', headshot, targetColor: 'black' }),
+      triggerHairPreviewGeneration({ avatar, userRef: 'auth_user-1', headshot, targetColor: 'black' }),
+    ]);
+    const s4 = await triggerHairPreviewGeneration({
+      avatar,
+      userRef: 'auth_user-1',
+      headshot,
+      targetColor: 'blonde',
+    });
+    const s5 = await triggerHairPreviewGeneration({
+      avatar,
+      userRef: 'auth_user-1',
+      headshot,
+      targetColor: 'platinum',
+    });
+
+    for (const res of [c1, c2, c3, s4, s5]) {
+      expect(res.segmentQueued).toBe(true);
+      expect(res.segmentJobId).toBe(c1.segmentJobId);
+      expect(res.combosQueued).toHaveLength(48);
+      expect(new Set(res.combosQueued).size).toBe(48);
+    }
+
+    // Verify exact job IDs stayed identical across all 5 presses
+    for (const combo of c1.combosQueued) {
+      expect(s4.rendersByCombo[combo]?.error).toBe(c1.rendersByCombo[combo]?.error);
+      expect(s5.rendersByCombo[combo]?.error).toBe(c1.rendersByCombo[combo]?.error);
+    }
+
+    const calls = (enqueueJob as jest.Mock).mock.calls;
+    const segCalls = calls.filter((c) => c[0] === 'avatar_plate_segmentation');
+    const headCalls = calls.filter((c) => c[0] === 'head_render');
+    expect(segCalls).toHaveLength(1);
+    expect(headCalls).toHaveLength(48);
+    const uniqueCombos = new Set(
+      headCalls.map((c) => {
+        const p = c[1] as Record<string, unknown>;
+        return `${p.hairstyle_id}@${p.hair_color}`;
+      }),
+    );
+    expect(uniqueCombos.size).toBe(48);
+  });
+
+  it('when already segmented: skips avatar_plate_segmentation and enqueues only the 47 unrendered head_render jobs', async () => {
     mockSupabasePlatesAndMarkers({
       segmented: true,
       headPlateUri: 'plates/auth_user-1/head.png',
@@ -377,11 +463,11 @@ describe('Render Gate v1 — explicit button trigger', () => {
     expect(result.alreadySegmented).toBe(true);
     expect(result.segmentQueued).toBe(false);
     expect(result.combosCompleted).toEqual(['buzz@black']);
-    expect(result.combosQueued).toHaveLength(HAIRSTYLE_CATALOG.length - 1);
+    expect(result.combosQueued).toHaveLength(47);
 
     const types = (enqueueJob as jest.Mock).mock.calls.map((c) => c[0]);
     expect(types).not.toContain('avatar_plate_segmentation');
-    expect(types).toHaveLength(HAIRSTYLE_CATALOG.length - 1);
+    expect(types).toHaveLength(47);
     expect(types.every((t) => t === 'head_render')).toBe(true);
   });
 
@@ -415,9 +501,10 @@ describe('Render Gate v1 — source-level invariants', () => {
     expect(picker).toMatch(/RENDER_GATE_MARKER/);
   });
 
-  it('delivery marker and button label match spec', () => {
+  it('delivery marker, button label, and all-colors pending copy match spec', () => {
     expect(RENDER_GATE_MARKER).toBe('Render Gate v1');
     expect(HAIR_GENERATE_BUTTON_LABEL).toBe('Generate my previews');
+    expect(HAIR_GENERATE_PENDING_LABEL).toBe('Generating all styles × colors…');
   });
 
   it('body-photo upload & onboarding stages NEVER trigger hair segmentation or head_render', () => {

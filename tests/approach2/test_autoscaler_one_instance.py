@@ -477,3 +477,92 @@ def test_paired_fly_engines_distributed_spawn_lease_prevents_double_spawn(
     assert len(spawns) == 1, f"Expected 1 pod across paired engines, got {spawns}"
     assert r1["action"].startswith("spawned:")
     assert r2["action"] == "lease_held"
+
+
+def test_single_tap_all_colors_48_jobs_spawns_only_one_pod(monkeypatch) -> None:
+    """All-colors generation (2026-12-27): one tap enqueuing 1 segmentation +
+    48 head_render jobs (6 styles × 8 catalog colors) for a single user_ref
+    MUST count as 1 burst and spawn EXACTLY ONE pod that drains serially.
+    """
+    t0 = 1_760_000_000.0
+    user_ref = "auth_all_colors_user"
+    styles = ["buzz", "crop_fade", "curtains", "man_bun_long", "textured_quiff", "waves"]
+    colors = ["black", "dark_brown", "chestnut", "blonde", "auburn", "gray", "silver", "platinum"]
+
+    jobs: List[Dict[str, Any]] = [
+        {
+            "id": "seg-all-colors-0",
+            "job_type": "avatar_plate_segmentation",
+            "status": "pending",
+            "stage": "queued",
+            "created_at": _iso(t0),
+            "updated_at": _iso(t0),
+            "payload": {
+                "user_ref": user_ref,
+                "subject_id": user_ref,
+                "avatar_id": f"av_{user_ref}",
+            },
+        }
+    ]
+    offset = 0.5
+    for color in colors:
+        for style in styles:
+            jobs.append(
+                {
+                    "id": f"head-{style}-{color}",
+                    "job_type": "head_render",
+                    "status": "pending",
+                    "stage": "queued",
+                    "created_at": _iso(t0 + offset),
+                    "updated_at": _iso(t0 + offset),
+                    "payload": {
+                        "user_ref": user_ref,
+                        "avatar_id": f"av_{user_ref}",
+                        "hairstyle_id": style,
+                        "hair_color": color,
+                    },
+                }
+            )
+            offset += 0.2
+
+    assert len(jobs) == 49
+    assert count_pending_work_bursts(jobs) == 1
+
+    pending_box: Dict[str, List[Dict[str, Any]]] = {"jobs": list(jobs)}
+    autoscaler = _make_autoscaler(pending_box, max_pods=2)
+
+    live_pods: List[Dict[str, Any]] = []
+    spawn_calls: List[str] = []
+
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
+
+    def _fake_spawn(_cfg, gpu_id: str, run_id: str, _bs=None) -> Dict[str, Any]:
+        spawn_calls.append(gpu_id)
+        pod = {
+            "id": f"pod-48-{len(spawn_calls)}",
+            "name": f"a2-worker-as-{run_id}",
+            "costPerHr": 0.59,
+            "machine": {"gpuDisplayName": gpu_id},
+            "desiredStatus": "RUNNING",
+        }
+        live_pods.append(pod)
+        return pod
+
+    monkeypatch.setattr("approach2_engine.autoscaler._spawn_runpod_worker", _fake_spawn)
+
+    s1 = autoscaler.reconcile_once_sync(now=t0 + 15.0)
+    assert s1["action"] == "spawned:pod-48-1"
+    assert s1["spawned_gpu"] == GPU_A40
+    assert s1["pending"] == 49
+    assert s1["pending_bursts"] == 1
+    assert s1["target_pods"] == 1
+    assert s1["pods"] == 1
+
+    # Repeated ticks past scale-out throttle while all 49 jobs are queued -> STILL 1 pod!
+    for delta in (60.0, 120.0, 240.0):
+        st = autoscaler.reconcile_once_sync(now=t0 + delta)
+        assert st["action"] == "noop"
+        assert st["pending_bursts"] == 1
+        assert st["target_pods"] == 1
+        assert st["pods"] == 1
+        assert len(spawn_calls) == 1

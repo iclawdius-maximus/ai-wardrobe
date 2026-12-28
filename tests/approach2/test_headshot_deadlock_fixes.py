@@ -689,3 +689,93 @@ def test_running_job_never_linger_killed_and_failed_job_allows_idempotent_retry(
     assert r1.status == "pending"
 
 
+def test_d3_all_colors_n_presses_create_exactly_48_unique_pending_head_render_jobs() -> None:
+    """All-colors generation (2026-12-27): pressing Generate N=3 times across all
+    6 catalog styles × 8 catalog colorways creates EXACTLY 1 segmentation job +
+    48 unique pending head_render jobs (49 total rows, never 147), returning the
+    exact same job_id per (style, color) on every press.
+    """
+    import json
+
+    catalog_path = (
+        Path(__file__).resolve().parents[2]
+        / "assets"
+        / "catalog"
+        / "hairstyle_catalog.json"
+    )
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    styles = catalog["styles"]
+    expected_combos = [
+        (s["id"], color)
+        for s in styles
+        for color in s["colorways"]
+    ]
+    assert len(expected_combos) == 48
+
+    repo = Approach2Repository()
+    app = create_app(
+        config=EngineConfig(
+            supabase_url="",
+            supabase_service_key="",
+            gemini_api_key="",
+            vlm_provider="none",
+        ),
+        repo=repo,
+    )
+    post_plates = next(
+        r.endpoint
+        for r in app.routes
+        if getattr(r, "path", None) == "/v2/avatar/{avatar_id}/plates"
+        and "POST" in (getattr(r, "methods", None) or set())
+    )
+    post_head = next(
+        r.endpoint
+        for r in app.routes
+        if getattr(r, "path", None) == "/v2/avatar/{avatar_id}/head"
+        and "POST" in (getattr(r, "methods", None) or set())
+    )
+
+    user_ref = "auth_all_colors_idempotent"
+    avatar_id = f"av_{user_ref}"
+    seg_id_first: str | None = None
+    head_ids_first: Dict[tuple[str, str], str] = {}
+
+    for press in range(3):
+        seg_res = post_plates(
+            avatar_id,
+            PlateSegmentationRequest(
+                user_ref=user_ref,
+                avatar_id=avatar_id,
+                source_image_uri=f"r2://ai-wardrobe/captures/{user_ref}/body_front.jpg",
+            ),
+        )
+        if press == 0:
+            seg_id_first = seg_res.job_id
+        else:
+            assert seg_res.job_id == seg_id_first
+
+        for style_id, hair_color in expected_combos:
+            res = post_head(
+                avatar_id,
+                HeadRenderRequest(
+                    user_ref=user_ref,
+                    avatar_id=avatar_id,
+                    base_head_plate_uri=f"r2://ai-wardrobe/captures/{user_ref}/headshot.jpg",
+                    hairstyle_id=style_id,
+                    hair_color=hair_color,
+                ),
+            )
+            if press == 0:
+                head_ids_first[(style_id, hair_color)] = res.job_id
+            else:
+                assert res.job_id == head_ids_first[(style_id, hair_color)]
+
+    seg_rows = [j for j in repo._jobs.values() if j["job_type"] == "avatar_plate_segmentation"]
+    head_rows = [j for j in repo._jobs.values() if j["job_type"] == "head_render"]
+    assert len(seg_rows) == 1
+    assert len(head_rows) == 48
+    assert len(set(head_ids_first.values())) == 48
+    assert all(j["status"] == "pending" for j in head_rows)
+
+
+

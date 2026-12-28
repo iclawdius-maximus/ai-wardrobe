@@ -50,7 +50,7 @@ jest.mock('../../app/staged/services/hairCardHydration', () => ({
 jest.mock('../../app/staged/services/hairRenderGate', () => ({
   RENDER_GATE_MARKER: 'Render Gate v1',
   HAIR_GENERATE_BUTTON_LABEL: 'Generate my previews',
-  HAIR_GENERATE_PENDING_LABEL: 'Generating previews…',
+  HAIR_GENERATE_PENDING_LABEL: 'Generating all styles × colors…',
   HAIR_GENERATE_OFFLINE_MESSAGE: 'Offline',
   countCompletedHairRenders: jest.fn(() => 0),
   hasQueuedHairRenders: jest.fn(() => false),

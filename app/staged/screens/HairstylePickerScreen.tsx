@@ -38,6 +38,7 @@ import {
 } from '../services/hairHeadshot';
 import {
   getHairCardRender,
+  peekHairCardRender,
   settleHairCards,
   type HairCardRender,
 } from '../services/hairCardHydration';
@@ -162,14 +163,28 @@ export function HairstylePickerScreen({
   const [generationTriggered, setGenerationTriggered] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
   const viewedKeysRef = useRef<Set<string>>(new Set());
+  const cardRendersRef = useRef<Record<string, HairCardRender>>({});
   const generatingPreviewsRef = useRef(false);
   const hadPendingGenerationRef = useRef(false);
   const notifiedBatchRef = useRef(false);
   const flatRef = useRef<FlatList<{ id: string; name: string; definition: string }>>(null);
 
   useEffect(() => {
+    cardRendersRef.current = cardRenders;
+  }, [cardRenders]);
+
+  useEffect(() => {
     generatingPreviewsRef.current = generatingPreviews;
   }, [generatingPreviews]);
+
+  const totalCatalogCombos = useMemo(
+    () =>
+      HAIRSTYLE_CATALOG.reduce(
+        (sum, style) => sum + (style.colorways?.length ?? 0),
+        0,
+      ),
+    [],
+  );
 
   const renderedCount = useMemo(
     () => countCompletedHairRenders(cardRenders),
@@ -356,10 +371,44 @@ export function HairstylePickerScreen({
       if (probe.completedCount > 0) {
         setGenerationTriggered(false);
       } else if (!generatingPreviewsRef.current && !stillQueued) {
-        // All queued jobs expired/failed without producing renders: revert cleanly
-        // back to the Generate CTA rather than staying stuck on queued text.
-        setGenerationTriggered(false);
-        hadPendingGenerationRef.current = false;
+        // Active deck queued markers cleared (e.g. stale burst expiry): also reconcile
+        // any remaining queued combos from the 48-combo all-colors batch so stale
+        // `queued:` markers in other colors do not pin the button in pending state.
+        const extraQueued = Object.entries(cardRendersRef.current)
+          .filter(
+            ([comboKey, entry]) =>
+              !(comboKey in probe.rendersByCombo) &&
+              entry?.status === 'pending' &&
+              Boolean(entry.error?.startsWith('queued:')),
+          )
+          .map(([comboKey]) => comboKey);
+        if (extraQueued.length > 0) {
+          await settleHairCards(userRef, extraQueued);
+          const refreshedExtras: Record<string, HairCardRender> = {};
+          for (const comboKey of extraQueued) {
+            const [sid, clr] = comboKey.split('@');
+            if (sid && clr) {
+              refreshedExtras[comboKey] =
+                typeof peekHairCardRender === 'function'
+                  ? peekHairCardRender(userRef, sid, clr)
+                  : { status: 'pending', imageUri: null, error: null };
+            }
+          }
+          setCardRenders((prev) => ({
+            ...prev,
+            ...probe.rendersByCombo,
+            ...refreshedExtras,
+          }));
+          if (!hasQueuedHairRenders(refreshedExtras)) {
+            setGenerationTriggered(false);
+            hadPendingGenerationRef.current = false;
+          }
+        } else {
+          // All queued jobs expired/failed without producing renders: revert cleanly
+          // back to the Generate CTA rather than staying stuck on queued text.
+          setGenerationTriggered(false);
+          hadPendingGenerationRef.current = false;
+        }
       }
       const activeBatchComplete = HAIRSTYLE_CATALOG.every(
         (s) => probe.rendersByCombo[`${s.id}@${activeColor}`]?.status === 'completed',
@@ -780,9 +829,9 @@ export function HairstylePickerScreen({
             {headshot != null && (
               <Text style={styles.progressNote} testID="hair-progress-note">
                 {renderedCount > 0
-                  ? `${renderedCount} of ${HAIRSTYLE_CATALOG.length} styles previewing on you`
+                  ? `${renderedCount} of ${totalCatalogCombos} style × color previews ready`
                   : isGenerating
-                    ? 'Generating your hairstyle previews…'
+                    ? HAIR_GENERATE_PENDING_LABEL
                     : 'No hairstyle previews generated yet'}
               </Text>
             )}
