@@ -30,15 +30,63 @@ import { hairCardAsset, HAIR_TEMPLATE_REQUIRE } from '../../app/staged/services/
 const repoRoot = path.resolve(__dirname, '..', '..');
 
 describe('Hairstyles v1 catalog integrity', () => {
-  it('ships exactly the vote-tally lanes (6 styles, men scope)', () => {
-    expect(HAIRSTYLE_DECK_IDS).toEqual([
-      'buzz',
-      'crop_fade',
-      'curtains',
-      'man_bun_long',
-      'textured_quiff',
-      'waves',
-    ]);
+  const EXPECTED_LOOKBOOK_IDS = [
+    'high_and_tight',
+    'quiff',
+    'short_afro',
+    'stylish_mess',
+    'classic_taper',
+    'long_lifted',
+    'hard_part',
+    'curtains',
+    'full_bodied_combover',
+    'fringe',
+    'side_part',
+    'surfer_style',
+    'crew_cut',
+    'pompadour',
+    'bro_flow',
+    'fade',
+    'mid_length',
+    'under_cut',
+    'blow_out',
+    'long_middle_part',
+    'proper_curl',
+    'slicked_back',
+    'long_and_textured',
+    'faux_hawk',
+    'caesar',
+  ];
+
+  it('ships exactly the 25 men look-book styles (men scope)', () => {
+    expect(HAIRSTYLE_DECK_IDS).toEqual(EXPECTED_LOOKBOOK_IDS);
+    expect(HAIRSTYLE_CATALOG).toHaveLength(25);
+  });
+
+  it('features/hairstyles catalog, app asset copy, and worker hair_styles.py snapshot stay in exact sync', () => {
+    const featureCatalog = JSON.parse(
+      fs.readFileSync(
+        path.join(repoRoot, 'features', 'hairstyles', 'hairstyle_catalog.json'),
+        'utf8',
+      ),
+    ) as { styles: Array<{ id: string; name: string; definition: string; colorways: string[] }> };
+    const assetCatalog = JSON.parse(
+      fs.readFileSync(
+        path.join(repoRoot, 'assets', 'catalog', 'hairstyle_catalog.json'),
+        'utf8',
+      ),
+    ) as { styles: Array<{ id: string; name: string; definition: string; colorways: string[] }> };
+    expect(assetCatalog).toEqual(featureCatalog);
+
+    const workerSrc = fs.readFileSync(
+      path.join(repoRoot, 'approach2_worker', 'hair_styles.py'),
+      'utf8',
+    );
+    const workerIds = Array.from(
+      workerSrc.matchAll(/^\s{4}"([a-z0-9_]+)":\s*\{/gm),
+      (m) => m[1],
+    );
+    expect(workerIds).toEqual(featureCatalog.styles.map((s) => s.id));
   });
 
   it('catalog contains ZERO hairstyle exemplar image references', () => {
@@ -134,7 +182,7 @@ describe('Hairstyles v1 job invariants', () => {
 });
 
 describe('head-template batch manifest', () => {
-  it('covers styles × 8 natural colors (48 jobs), fireable later', () => {
+  it('covers 25 styles × 8 natural colors (200 jobs), fireable later', () => {
     const m = manifest as unknown as {
       job_type: string;
       palette: string[];
@@ -143,10 +191,10 @@ describe('head-template batch manifest', () => {
     expect(m.job_type).toBe('hair_catalog_batch');
     expect(m.palette).toEqual([...HAIR_COLOR_PALETTE]);
     expect(m.jobs.map((j) => j.hairstyle_id)).toEqual(HAIRSTYLE_DECK_IDS);
-    expect(m.jobs.length * m.palette.length).toBe(48);
+    expect(m.jobs.length * m.palette.length).toBe(200);
   });
 
-  it('dry-run script parses and emits 48 payloads', () => {
+  it('dry-run script parses and emits catalog batch payloads', () => {
     const script = fs.readFileSync(
       path.join(repoRoot, 'scripts', 'enqueue_hair_catalog_batch.mjs'),
       'utf8',
@@ -159,8 +207,8 @@ describe('head-template batch manifest', () => {
 describe('deck card source — zero exemplars / templates', () => {
   it('returns null for all exemplar/template lookups (strictly per-user headshot rendering)', () => {
     expect(HAIR_TEMPLATE_REQUIRE).toEqual({});
-    expect(hairCardAsset('buzz', 'black', 0)).toBeNull();
-    expect(hairCardAsset('waves', 'platinum', 0)).toBeNull();
+    expect(hairCardAsset('high_and_tight', 'black', 0)).toBeNull();
+    expect(hairCardAsset('surfer_style', 'platinum', 0)).toBeNull();
   });
 
   it('hairTemplateAssets does not require hairstyleAssetMap or any exemplar jpg', () => {

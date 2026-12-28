@@ -201,21 +201,21 @@ describe('Hair v1.2 card state machine', () => {
 
   it('absent render → PENDING (the resting card state)', async () => {
     markerRow(false);
-    const r = await getHairCardRender('auth_user-1', 'buzz', 'black');
+    const r = await getHairCardRender('auth_user-1', 'high_and_tight', 'black');
     expect(r.status).toBe('pending');
     expect(r.imageUri).toBeNull();
   });
 
   it('marker row present → COMPLETED with the rendered URI (Apply path included)', async () => {
     markerRow(true, 'https://cdn.test/rendered.png');
-    const r = await getHairCardRender('auth_user-1', 'waves', 'gray');
+    const r = await getHairCardRender('auth_user-1', 'surfer_style', 'gray');
     expect(r.status).toBe('completed');
     expect(r.imageUri).toBe('https://cdn.test/rendered.png');
   });
 
   it('hydrate COMPLETED short-circuits (no job enqueued for a cached combo)', async () => {
     markerRow(true);
-    await hydrateHairCard(avatar, 'auth_user-1', 'buzz', 'black', {
+    await hydrateHairCard(avatar, 'auth_user-1', 'high_and_tight', 'black', {
       localUri: 'file:///tmp/shot.jpg',
       remoteUri: 'https://cdn.test/headshot.jpg',
       sourceUri: avatar.frontImageUrl,
@@ -226,7 +226,7 @@ describe('Hair v1.2 card state machine', () => {
 
   it('LAZY ENQUEUE ON VIEW: hydrate enqueues exactly ONE head_render for auth_<uid>', async () => {
     markerRow(false);
-    await hydrateHairCard(avatar, 'auth_user-1', 'textured_quiff', 'chestnut', {
+    await hydrateHairCard(avatar, 'auth_user-1', 'quiff', 'chestnut', {
       localUri: 'file:///tmp/shot.jpg',
       remoteUri: 'https://cdn.test/headshot.jpg',
       sourceUri: avatar.frontImageUrl,
@@ -236,7 +236,7 @@ describe('Hair v1.2 card state machine', () => {
     const [type] = (enqueueJob as jest.Mock).mock.calls[0];
     expect(type).toBe('head_render');
     const payload = (enqueueJob as jest.Mock).mock.calls[0][1] as Record<string, unknown>;
-    expect(payload.hairstyle_id).toBe('textured_quiff');
+    expect(payload.hairstyle_id).toBe('quiff');
     expect(payload.hair_color).toBe('chestnut');
     expect(payload.user_ref).toBe('auth_user-1');
   });
@@ -244,7 +244,7 @@ describe('Hair v1.2 card state machine', () => {
   it('HARD-BLOCKS anonymous/non-auth enqueues at hydrateHairCard, enqueueHeadRenderJob, and queueAvatarPlateSegmentation', async () => {
     markerRow(false);
     for (const badRef of ['', 'anon_abc', 'subj_123', 'iclawd', 'auth_']) {
-      await hydrateHairCard(avatar, badRef, 'buzz', 'black', {
+      await hydrateHairCard(avatar, badRef, 'high_and_tight', 'black', {
         localUri: 'file:///tmp/shot.jpg',
         remoteUri: 'https://cdn.test/headshot.jpg',
         sourceUri: avatar.frontImageUrl,
@@ -256,7 +256,7 @@ describe('Hair v1.2 card state machine', () => {
           avatarId: avatar.avatarId,
           headPlateUri: 'https://cdn.test/headshot.jpg',
           bodyPlateUri: null,
-          hairstyleId: 'buzz',
+          hairstyleId: 'high_and_tight',
           hairColor: 'black',
         }),
       ).rejects.toThrow(AUTH_REQUIRED_FOR_HEAD_RENDER);
@@ -269,13 +269,13 @@ describe('Hair v1.2 card state machine', () => {
 
   it('in-flight dedupe: a second hydrate for the same combo does NOT double-enqueue', async () => {
     markerRow(false);
-    const first = hydrateHairCard(avatar, 'auth_user-1', 'buzz', 'black', {
+    const first = hydrateHairCard(avatar, 'auth_user-1', 'high_and_tight', 'black', {
       localUri: 'file:///tmp/shot.jpg',
       remoteUri: 'https://cdn.test/headshot.jpg',
       sourceUri: avatar.frontImageUrl,
       avatarId: avatar.avatarId,
     });
-    const second = hydrateHairCard(avatar, 'auth_user-1', 'buzz', 'black', {
+    const second = hydrateHairCard(avatar, 'auth_user-1', 'high_and_tight', 'black', {
       localUri: 'file:///tmp/shot.jpg',
       remoteUri: 'https://cdn.test/headshot.jpg',
       sourceUri: avatar.frontImageUrl,
@@ -289,14 +289,14 @@ describe('Hair v1.2 card state machine', () => {
     markerRow(false);
     (enqueueJob as jest.Mock).mockRejectedValue(new Error('network down'));
     await expect(
-      hydrateHairCard(avatar, 'auth_user-1', 'crew_like', 'blonde', {
+      hydrateHairCard(avatar, 'auth_user-1', 'crew_cut', 'blonde', {
         localUri: 'file:///tmp/shot.jpg',
         remoteUri: 'https://cdn.test/headshot.jpg',
         sourceUri: avatar.frontImageUrl,
         avatarId: avatar.avatarId,
       }),
     ).resolves.toBeUndefined(); // graceful: no throw, card stays pending
-    const r = await getHairCardRender('auth_user-1', 'crew_like', 'blonde', {
+    const r = await getHairCardRender('auth_user-1', 'crew_cut', 'blonde', {
       skipMarkerRow: true,
     });
     expect(r.status).toBe('pending');
@@ -308,16 +308,16 @@ describe('Hair v1.2 card state machine', () => {
   });
 
   it('cache marker convention matches hairApplyFlow (hair_<user>_<style>_<color>)', () => {
-    expect(hairCardCacheMarker('auth_user-1', 'buzz', 'black')).toBe(
-      'hair_auth_user-1_buzz_black',
+    expect(hairCardCacheMarker('auth_user-1', 'high_and_tight', 'black')).toBe(
+      'hair_auth_user-1_high_and_tight_black',
     );
   });
 
   it('settle sweep flips queued cards to completed from the marker row', async () => {
     markerRow(true, 'https://cdn.test/landed.png');
-    const landed = await settleHairCards('auth_user-1', ['buzz@black']);
+    const landed = await settleHairCards('auth_user-1', ['high_and_tight@black']);
     expect(landed).toBe(1);
-    const r = await getHairCardRender('auth_user-1', 'buzz', 'black', {
+    const r = await getHairCardRender('auth_user-1', 'high_and_tight', 'black', {
       skipMarkerRow: true,
     });
     expect(r.status).toBe('completed');
@@ -326,20 +326,20 @@ describe('Hair v1.2 card state machine', () => {
   it('signed-in auth_<uid> probe awaits session restore, signs auth path ONLY (no iclawd fallback), and scopes cache by userRef', async () => {
     markerRow(false);
     const createSignedUrl = jest.fn(async (p: string) => {
-      if (p === 'hair_plates/auth_user-123/buzz@black.png') {
-        return { data: { signedUrl: 'https://signed.test/auth_user-123/buzz@black.png' }, error: null };
+      if (p === 'hair_plates/auth_user-123/high_and_tight@black.png') {
+        return { data: { signedUrl: 'https://signed.test/auth_user-123/high_and_tight@black.png' }, error: null };
       }
       return { data: null, error: { message: 'Object not found' } };
     });
     (supabase.storage.from as jest.Mock).mockReturnValue({ createSignedUrl });
 
-    const rAuth = await getHairCardRender('auth_user-123', 'buzz', 'black');
+    const rAuth = await getHairCardRender('auth_user-123', 'high_and_tight', 'black');
     expect(rAuth.status).toBe('completed');
-    expect(rAuth.imageUri).toBe('https://signed.test/auth_user-123/buzz@black.png');
+    expect(rAuth.imageUri).toBe('https://signed.test/auth_user-123/high_and_tight@black.png');
     expect((supabase.auth.getSession as jest.Mock)).toHaveBeenCalled();
 
     // Different userRef must NOT receive auth_user-123's cached URL and must NEVER probe iclawd.
-    const rOther = await getHairCardRender('auth_other-999', 'buzz', 'black');
+    const rOther = await getHairCardRender('auth_other-999', 'high_and_tight', 'black');
     expect(rOther.status).toBe('pending');
     expect(rOther.imageUri).toBeNull();
     expect(

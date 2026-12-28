@@ -304,8 +304,8 @@ describe('Render Gate v1 — button visibility predicate', () => {
 
   it('counts completed renders and detects queued pending jobs accurately', () => {
     const renders = {
-      'buzz@black': { status: 'completed' as const, imageUri: 'https://cdn.test/buzz.png', error: null },
-      'waves@black': { status: 'pending' as const, imageUri: null, error: 'queued:job-1' },
+      'high_and_tight@black': { status: 'completed' as const, imageUri: 'https://cdn.test/high_and_tight.png', error: null },
+      'quiff@black': { status: 'pending' as const, imageUri: null, error: 'queued:job-1' },
       'curtains@black': { status: 'pending' as const, imageUri: null, error: null },
     };
     expect(countCompletedHairRenders(renders)).toBe(1);
@@ -329,16 +329,16 @@ describe('Render Gate v1 — read-only deck probe', () => {
     expect(enqueueJob).not.toHaveBeenCalled();
   });
 
-  it('reads existing renders across all 6 catalog styles without enqueueing any job', async () => {
+  it('reads existing renders across all catalog styles without enqueueing any job', async () => {
     mockSupabasePlatesAndMarkers({
       completedStyles: {
-        hair_auth_user_1_buzz_black: 'https://cdn.test/buzz.png',
+        hair_auth_user_1_high_and_tight_black: 'https://cdn.test/high_and_tight.png',
       },
     });
     const res = await probeDeckHairRenders('auth_user_1', { colors: ['black'] });
     expect(Object.keys(res.rendersByCombo)).toHaveLength(HAIRSTYLE_CATALOG.length);
     expect(res.completedCount).toBe(1);
-    expect(res.rendersByCombo['buzz@black']?.status).toBe('completed');
+    expect(res.rendersByCombo['high_and_tight@black']?.status).toBe('completed');
     expect(enqueueJob).not.toHaveBeenCalled();
   });
 });
@@ -387,11 +387,13 @@ describe('Render Gate v1 — explicit button trigger', () => {
     expect(enqueueJob).not.toHaveBeenCalled();
   });
 
-  it('when unsegmented: queues avatar_plate_segmentation (remote source URI) + ONLY the 6 styles in the chosen Q1 hair color', async () => {
+  it('when unsegmented: queues avatar_plate_segmentation (remote source URI) + ONLY the catalog styles in the chosen Q1 hair color', async () => {
     mockSupabasePlatesAndMarkers({ segmented: false });
     const expectedCombos = buildCatalogHairCombosForColor('black');
     expect(expectedCombos).toHaveLength(HAIRSTYLE_CATALOG.length);
-    expect(buildAllCatalogHairCombos('black')).toHaveLength(48);
+    expect(buildAllCatalogHairCombos('black')).toHaveLength(
+      HAIRSTYLE_CATALOG.length * HAIR_COLOR_PALETTE.length,
+    );
     expect(getCatalogHairColors()).toEqual([...HAIR_COLOR_PALETTE]);
 
     const result = await triggerHairPreviewGeneration({
@@ -502,12 +504,12 @@ describe('Render Gate v1 — explicit button trigger', () => {
     expect(uniqueCombos.size).toBe(HAIRSTYLE_CATALOG.length);
   });
 
-  it('when already segmented: skips avatar_plate_segmentation and enqueues only the 5 unrendered head_render jobs in the chosen Q1 color', async () => {
+  it('when already segmented: skips avatar_plate_segmentation and enqueues only the unrendered head_render jobs in the chosen Q1 color', async () => {
     mockSupabasePlatesAndMarkers({
       segmented: true,
       headPlateUri: 'plates/auth_user-1/head.png',
       completedStyles: {
-        'hair_auth_user-1_buzz_black': 'https://cdn.test/buzz.png',
+        'hair_auth_user-1_high_and_tight_black': 'https://cdn.test/high_and_tight.png',
       },
     });
     const result = await triggerHairPreviewGeneration({
@@ -519,7 +521,7 @@ describe('Render Gate v1 — explicit button trigger', () => {
 
     expect(result.alreadySegmented).toBe(true);
     expect(result.segmentQueued).toBe(false);
-    expect(result.combosCompleted).toEqual(['buzz@black']);
+    expect(result.combosCompleted).toEqual(['high_and_tight@black']);
     expect(result.combosQueued).toHaveLength(HAIRSTYLE_CATALOG.length - 1);
 
     const types = (enqueueJob as jest.Mock).mock.calls.map((c) => c[0]);

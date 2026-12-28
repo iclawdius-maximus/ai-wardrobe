@@ -92,23 +92,23 @@ describe('hairPreferences (user_hair_preferences client)', () => {
     expect(await loadHairPrefs('s1')).toEqual({ hairstyleId: '', hairColor: '', favorites: [] });
     expect(c.select).toHaveBeenCalledWith('hairstyle_id, hair_color, favorites');
 
-    chainResult({ hairstyle_id: 'buzz', hair_color: 'blonde', favorites: ['buzz@blonde'] });
+    chainResult({ hairstyle_id: 'high_and_tight', hair_color: 'blonde', favorites: ['high_and_tight@blonde'] });
     expect(await loadHairPrefs('s1')).toEqual({
-      hairstyleId: 'buzz',
+      hairstyleId: 'high_and_tight',
       hairColor: 'blonde',
-      favorites: ['buzz@blonde'],
+      favorites: ['high_and_tight@blonde'],
     });
   });
 
   it('applyHairChoice upserts onConflict user_ref and mirrors locally', async () => {
     chainResult(null);
     const c = chainResult(null);
-    const next = await applyHairChoice('crop_fade', 'silver', 's1');
-    expect(next).toEqual({ hairstyleId: 'crop_fade', hairColor: 'silver', favorites: [] });
+    const next = await applyHairChoice('fade', 'silver', 's1');
+    expect(next).toEqual({ hairstyleId: 'fade', hairColor: 'silver', favorites: [] });
     expect(c.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         user_ref: 's1',
-        hairstyle_id: 'crop_fade',
+        hairstyle_id: 'fade',
         hair_color: 'silver',
       }),
       { onConflict: 'user_ref' },
@@ -116,10 +116,10 @@ describe('hairPreferences (user_hair_preferences client)', () => {
   });
 
   it('toggleHairFavorite adds then removes a styleId@color key', async () => {
-    // Seed: server has buzz@black already favorited (loadHairPrefs read).
-    chainResult({ hairstyle_id: '', hair_color: '', favorites: ['buzz@black'] });
-    const cRemove = chainResult({ hairstyle_id: '', hair_color: '', favorites: ['buzz@black'] });
-    let favs = await toggleHairFavorite('buzz@black', 's1');
+    // Seed: server has high_and_tight@black already favorited (loadHairPrefs read).
+    chainResult({ hairstyle_id: '', hair_color: '', favorites: ['high_and_tight@black'] });
+    const cRemove = chainResult({ hairstyle_id: '', hair_color: '', favorites: ['high_and_tight@black'] });
+    let favs = await toggleHairFavorite('high_and_tight@black', 's1');
     expect(favs).toEqual([]);
     expect(cRemove.upsert).toHaveBeenCalledWith(
       expect.objectContaining({ user_ref: 's1', favorites: [] }),
@@ -127,10 +127,10 @@ describe('hairPreferences (user_hair_preferences client)', () => {
     );
 
     const cAdd = chainResult(null); // no row → toggle adds fresh
-    favs = await toggleHairFavorite('buzz@black', 's1');
-    expect(favs).toEqual(['buzz@black']);
+    favs = await toggleHairFavorite('high_and_tight@black', 's1');
+    expect(favs).toEqual(['high_and_tight@black']);
     expect(cAdd.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ user_ref: 's1', favorites: ['buzz@black'] }),
+      expect.objectContaining({ user_ref: 's1', favorites: ['high_and_tight@black'] }),
       { onConflict: 'user_ref' },
     );
   });
@@ -139,10 +139,10 @@ describe('hairPreferences (user_hair_preferences client)', () => {
     (supabase.from as jest.Mock).mockImplementation(() => {
       throw new Error('network down');
     });
-    const mirror = JSON.stringify({ hairstyleId: 'waves', hairColor: 'auburn', favorites: [] });
+    const mirror = JSON.stringify({ hairstyleId: 'surfer_style', hairColor: 'auburn', favorites: [] });
     (AsyncStorage.getItem as jest.Mock).mockResolvedValue(mirror);
     expect(await loadHairPrefs('s1')).toEqual({
-      hairstyleId: 'waves',
+      hairstyleId: 'surfer_style',
       hairColor: 'auburn',
       favorites: [],
     });
@@ -151,6 +151,6 @@ describe('hairPreferences (user_hair_preferences client)', () => {
 
 describe('hairNotifications (outfitNotifications pattern, guarded no-op)', () => {
   it('resolves to null without the expo-notifications native module', async () => {
-    await expect(scheduleHairReadyNotification('buzz')).resolves.toBeNull();
+    await expect(scheduleHairReadyNotification('high_and_tight')).resolves.toBeNull();
   });
 });

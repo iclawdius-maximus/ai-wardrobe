@@ -278,7 +278,7 @@ def test_d3_idempotent_hair_admission_five_taps_create_one_job_per_combo(monkeyp
     post_plates = _find_route("POST", "/v2/avatar/{avatar_id}/plates")
     post_head = _find_route("POST", "/v2/avatar/{avatar_id}/head")
 
-    styles = ["buzz", "crop_fade", "curtains", "man_bun_long", "textured_quiff", "waves"]
+    styles = ["high_and_tight", "quiff", "curtains", "fade", "pompadour", "caesar"]
     user_ref = "auth_15cea000-58b0-4c1b-b2ee-eb45f5ea9a9d"
     avatar_id = f"av_{user_ref}"
 
@@ -325,11 +325,11 @@ def test_d3_idempotent_hair_admission_five_taps_create_one_job_per_combo(monkeyp
             user_ref=user_ref,
             avatar_id=avatar_id,
             base_head_plate_uri="r2://ai-wardrobe/captures/auth_15cea000/hair_headshot.jpg",
-            hairstyle_id="buzz",
+            hairstyle_id="high_and_tight",
             hair_color="blonde",
         ),
     )
-    assert blonde_res.job_id != first_head_ids["buzz"]
+    assert blonde_res.job_id != first_head_ids["high_and_tight"]
     assert len(repo._jobs) == 8
 
     # Different user creates a separate distinct job
@@ -339,26 +339,26 @@ def test_d3_idempotent_hair_admission_five_taps_create_one_job_per_combo(monkeyp
             user_ref="auth_other",
             avatar_id="av_auth_other",
             base_head_plate_uri="r2://ai-wardrobe/captures/auth_other/hair_headshot.jpg",
-            hairstyle_id="buzz",
+            hairstyle_id="high_and_tight",
             hair_color="black",
         ),
     )
-    assert other_res.job_id != first_head_ids["buzz"]
+    assert other_res.job_id != first_head_ids["high_and_tight"]
     assert len(repo._jobs) == 9
 
     # Running job is also deduped (never doubled mid-run)
-    repo.update_job(first_head_ids["buzz"], {"status": "running", "stage": "rendering"})
+    repo.update_job(first_head_ids["high_and_tight"], {"status": "running", "stage": "rendering"})
     running_tap = post_head(
         avatar_id,
         HeadRenderRequest(
             user_ref=user_ref,
             avatar_id=avatar_id,
             base_head_plate_uri="r2://ai-wardrobe/captures/auth_15cea000/hair_headshot.jpg",
-            hairstyle_id="buzz",
+            hairstyle_id="high_and_tight",
             hair_color="black",
         ),
     )
-    assert running_tap.job_id == first_head_ids["buzz"]
+    assert running_tap.job_id == first_head_ids["high_and_tight"]
     assert running_tap.status == "running"
     assert len(repo._jobs) == 9
 
@@ -630,21 +630,21 @@ def test_running_job_never_linger_killed_and_failed_job_allows_idempotent_retry(
     and re-enqueuing a failed head_render job admits a fresh retry job idempotently."""
     t0 = 1_798_417_000.0
     running_job = {
-        "id": "job-waves-running",
+        "id": "job-surfer-running",
         "job_type": "head_render",
         "status": "running",
         "stage": "rendering",
         "created_at": _iso(t0),
         "updated_at": _iso(t0 + 240.0),
         "error": None,
-        "payload": {"user_ref": "auth_15cea000", "hairstyle_id": "waves", "hair_color": "black"},
+        "payload": {"user_ref": "auth_15cea000", "hairstyle_id": "surfer_style", "hair_color": "black"},
     }
     repo = _wire_repo([running_job])
     cfg = _make_cfg()
     scaler = RunPodAutoscaler(cfg=cfg, store=repo)
     live_pods = [
         {
-            "id": "pod-running-waves",
+            "id": "pod-running-surfer",
             "name": "a2-worker-as-20261228_001000",
             "costPerHr": 0.79,
             "machine": {"gpuDisplayName": GPU_A40},
@@ -658,14 +658,14 @@ def test_running_job_never_linger_killed_and_failed_job_allows_idempotent_retry(
         lambda _k, pid: terminated.append(pid),
     )
 
-    # 300s after pod spawn, waves is actively running -> MUST NOT terminate
+    # 300s after pod spawn, surfer_style is actively running -> MUST NOT terminate
     s_run = scaler.reconcile_once_sync(now=t0 + 300.0)
     assert terminated == []
-    assert "pod-running-waves" in scaler._managed_pods
+    assert "pod-running-surfer" in scaler._managed_pods
 
-    # Simulate failure of waves -> POST /v2/avatar/{id}/head admits fresh retry & dedupes repeat taps
+    # Simulate failure of surfer_style -> POST /v2/avatar/{id}/head admits fresh retry & dedupes repeat taps
     repo.use_supabase = False
-    repo.update_job("job-waves-running", {"status": "failed", "stage": "failed", "error": "interrupted by pod termination"})
+    repo.update_job("job-surfer-running", {"status": "failed", "stage": "failed", "error": "interrupted by pod termination"})
     app = create_app(
         config=EngineConfig(supabase_url="", supabase_service_key="", gemini_api_key="", vlm_provider="none"),
         repo=repo,
@@ -679,20 +679,20 @@ def test_running_job_never_linger_killed_and_failed_job_allows_idempotent_retry(
         user_ref="auth_15cea000",
         avatar_id="av_auth_15cea000",
         base_head_plate_uri="r2://ai-wardrobe/captures/auth_15cea000/head.jpg",
-        hairstyle_id="waves",
+        hairstyle_id="surfer_style",
         hair_color="black",
     )
     r1 = post_head("av_auth_15cea000", req)
     r2 = post_head("av_auth_15cea000", req)
-    assert r1.job_id != "job-waves-running"
+    assert r1.job_id != "job-surfer-running"
     assert r2.job_id == r1.job_id
     assert r1.status == "pending"
 
 
-def test_d3_all_colors_n_presses_create_exactly_48_unique_pending_head_render_jobs() -> None:
-    """All-colors generation (2026-12-27): pressing Generate N=3 times across all
-    6 catalog styles × 8 catalog colorways creates EXACTLY 1 segmentation job +
-    48 unique pending head_render jobs (49 total rows, never 147), returning the
+def test_d3_all_colors_n_presses_create_unique_pending_head_render_jobs() -> None:
+    """All-colors generation: pressing Generate N=3 times across all
+    25 catalog styles × 8 catalog colorways creates EXACTLY 1 segmentation job +
+    200 unique pending head_render jobs (201 total rows, never 603), returning the
     exact same job_id per (style, color) on every press.
     """
     import json
@@ -710,7 +710,7 @@ def test_d3_all_colors_n_presses_create_exactly_48_unique_pending_head_render_jo
         for s in styles
         for color in s["colorways"]
     ]
-    assert len(expected_combos) == 48
+    assert len(expected_combos) == 200
 
     repo = Approach2Repository()
     app = create_app(
@@ -773,8 +773,8 @@ def test_d3_all_colors_n_presses_create_exactly_48_unique_pending_head_render_jo
     seg_rows = [j for j in repo._jobs.values() if j["job_type"] == "avatar_plate_segmentation"]
     head_rows = [j for j in repo._jobs.values() if j["job_type"] == "head_render"]
     assert len(seg_rows) == 1
-    assert len(head_rows) == 48
-    assert len(set(head_ids_first.values())) == 48
+    assert len(head_rows) == len(expected_combos)
+    assert len(set(head_ids_first.values())) == len(expected_combos)
     assert all(j["status"] == "pending" for j in head_rows)
 
 
