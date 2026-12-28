@@ -106,10 +106,12 @@ import {
   HAIR_COLOR_PALETTE,
 } from '../../app/staged/services/hairstyleCatalog';
 import {
+  HAIR_COLOR_REQUIRED_ERROR,
   HAIR_GENERATE_BUTTON_LABEL,
   HAIR_GENERATE_PENDING_LABEL,
   RENDER_GATE_MARKER,
   buildAllCatalogHairCombos,
+  buildCatalogHairCombosForColor,
   countCompletedHairRenders,
   getCatalogHairColors,
   hasQueuedHairRenders,
@@ -198,7 +200,7 @@ beforeEach(() => {
 });
 
 describe('Render Gate v1 — button visibility predicate', () => {
-  it('shows button ONLY when signed in, probe done, avatar present, and zero renders exist', () => {
+  it('shows button ONLY when signed in, probe done, avatar present, questionnaire complete, and zero renders exist', () => {
     expect(
       shouldShowGeneratePreviewsButton({
         authLoading: false,
@@ -206,8 +208,22 @@ describe('Render Gate v1 — button visibility predicate', () => {
         initialProbeDone: true,
         hasAvatar: true,
         completedRenderCount: 0,
+        questionnaireComplete: true,
       }),
     ).toBe(true);
+  });
+
+  it('hides button until all 3 questionnaire questions are answered', () => {
+    expect(
+      shouldShowGeneratePreviewsButton({
+        authLoading: false,
+        authUid: 'user-123',
+        initialProbeDone: true,
+        hasAvatar: true,
+        completedRenderCount: 0,
+        questionnaireComplete: false,
+      }),
+    ).toBe(false);
   });
 
   it('hides button once ANY hairstyle rendering exists (completedRenderCount > 0)', () => {
@@ -218,6 +234,7 @@ describe('Render Gate v1 — button visibility predicate', () => {
         initialProbeDone: true,
         hasAvatar: true,
         completedRenderCount: 1,
+        questionnaireComplete: true,
       }),
     ).toBe(false);
     expect(
@@ -227,6 +244,7 @@ describe('Render Gate v1 — button visibility predicate', () => {
         initialProbeDone: true,
         hasAvatar: true,
         completedRenderCount: 6,
+        questionnaireComplete: true,
       }),
     ).toBe(false);
   });
@@ -239,6 +257,7 @@ describe('Render Gate v1 — button visibility predicate', () => {
         initialProbeDone: true,
         hasAvatar: true,
         completedRenderCount: 0,
+        questionnaireComplete: true,
       }),
     ).toBe(false);
     expect(
@@ -248,6 +267,7 @@ describe('Render Gate v1 — button visibility predicate', () => {
         initialProbeDone: true,
         hasAvatar: true,
         completedRenderCount: 0,
+        questionnaireComplete: true,
       }),
     ).toBe(false);
     expect(
@@ -257,6 +277,7 @@ describe('Render Gate v1 — button visibility predicate', () => {
         initialProbeDone: true,
         hasAvatar: true,
         completedRenderCount: 0,
+        questionnaireComplete: true,
       }),
     ).toBe(false);
     expect(
@@ -266,6 +287,7 @@ describe('Render Gate v1 — button visibility predicate', () => {
         initialProbeDone: false,
         hasAvatar: true,
         completedRenderCount: 0,
+        questionnaireComplete: true,
       }),
     ).toBe(false);
     expect(
@@ -275,6 +297,7 @@ describe('Render Gate v1 — button visibility predicate', () => {
         initialProbeDone: true,
         hasAvatar: false,
         completedRenderCount: 0,
+        questionnaireComplete: true,
       }),
     ).toBe(false);
   });
@@ -325,23 +348,50 @@ describe('Render Gate v1 — explicit button trigger', () => {
     mockSupabasePlatesAndMarkers();
     for (const badRef of ['', 'anon_abc', 'subj_999', 'iclawd', 'auth_']) {
       await expect(
-        triggerHairPreviewGeneration({ avatar, userRef: badRef, headshot }),
+        triggerHairPreviewGeneration({
+          avatar,
+          userRef: badRef,
+          headshot,
+          targetColor: 'black',
+        }),
       ).rejects.toThrow(AUTH_REQUIRED_FOR_HEAD_RENDER);
     }
     expect(enqueueJob).not.toHaveBeenCalled();
   });
 
-  it('rejects when avatar is null', async () => {
+  it('rejects when avatar is null or targetColor is missing/invalid', async () => {
     await expect(
-      triggerHairPreviewGeneration({ avatar: null, userRef: 'auth_user-1', headshot }),
+      triggerHairPreviewGeneration({
+        avatar: null,
+        userRef: 'auth_user-1',
+        headshot,
+        targetColor: 'black',
+      }),
     ).rejects.toThrow('NO_AVATAR');
+    await expect(
+      triggerHairPreviewGeneration({
+        avatar,
+        userRef: 'auth_user-1',
+        headshot,
+        targetColor: '',
+      }),
+    ).rejects.toThrow(HAIR_COLOR_REQUIRED_ERROR);
+    await expect(
+      triggerHairPreviewGeneration({
+        avatar,
+        userRef: 'auth_user-1',
+        headshot,
+        targetColor: 'neon_green',
+      }),
+    ).rejects.toThrow(HAIR_COLOR_REQUIRED_ERROR);
     expect(enqueueJob).not.toHaveBeenCalled();
   });
 
-  it('when unsegmented: queues avatar_plate_segmentation (remote source URI) + all 48 style × color head_render jobs', async () => {
+  it('when unsegmented: queues avatar_plate_segmentation (remote source URI) + ONLY the 6 styles in the chosen Q1 hair color', async () => {
     mockSupabasePlatesAndMarkers({ segmented: false });
-    const expectedCombos = buildAllCatalogHairCombos('black');
-    expect(expectedCombos).toHaveLength(48);
+    const expectedCombos = buildCatalogHairCombosForColor('black');
+    expect(expectedCombos).toHaveLength(HAIRSTYLE_CATALOG.length);
+    expect(buildAllCatalogHairCombos('black')).toHaveLength(48);
     expect(getCatalogHairColors()).toEqual([...HAIR_COLOR_PALETTE]);
 
     const result = await triggerHairPreviewGeneration({
@@ -354,10 +404,11 @@ describe('Render Gate v1 — explicit button trigger', () => {
     expect(result.segmentQueued).toBe(true);
     expect(result.segmentJobId).toBeTruthy();
     expect(result.alreadySegmented).toBe(false);
-    expect(result.targetColors).toEqual([...HAIR_COLOR_PALETTE]);
-    expect(result.combosAttempted).toHaveLength(48);
-    expect(result.combosQueued).toHaveLength(48);
-    expect(new Set(result.combosQueued).size).toBe(48);
+    expect(result.targetColor).toBe('black');
+    expect(result.targetColors).toEqual(['black']);
+    expect(result.combosAttempted).toHaveLength(HAIRSTYLE_CATALOG.length);
+    expect(result.combosQueued).toHaveLength(HAIRSTYLE_CATALOG.length);
+    expect(new Set(result.combosQueued).size).toBe(HAIRSTYLE_CATALOG.length);
     expect(result.allFailed).toBe(false);
 
     const calls = (enqueueJob as jest.Mock).mock.calls;
@@ -367,17 +418,18 @@ describe('Render Gate v1 — explicit button trigger', () => {
       'https://cdn.test/front.jpg',
     );
     const headCalls = calls.slice(1);
-    expect(headCalls).toHaveLength(48);
+    expect(headCalls).toHaveLength(HAIRSTYLE_CATALOG.length);
     expect(headCalls.every((c) => c[0] === 'head_render')).toBe(true);
     const queuedPairs = headCalls.map((c) => {
       const payload = c[1] as Record<string, unknown>;
+      expect(payload.hair_color).toBe('black');
       return `${payload.hairstyle_id}@${payload.hair_color}`;
     });
-    expect(new Set(queuedPairs).size).toBe(48);
+    expect(new Set(queuedPairs).size).toBe(HAIRSTYLE_CATALOG.length);
     expect(queuedPairs).toEqual(expectedCombos.map((c) => c.combo));
   });
 
-  it('prioritizes the currently selected color first while still enqueueing all 48 catalog combos', async () => {
+  it('scopes generation strictly to the chosen Q1 hair color (zero jobs for unselected colors)', async () => {
     mockSupabasePlatesAndMarkers({ segmented: true, headPlateUri: 'plates/auth_user-1/head.png' });
     const result = await triggerHairPreviewGeneration({
       avatar,
@@ -387,42 +439,47 @@ describe('Render Gate v1 — explicit button trigger', () => {
     });
 
     expect(result.targetColor).toBe('blonde');
-    expect(result.targetColors[0]).toBe('blonde');
-    expect(result.targetColors).toHaveLength(HAIR_COLOR_PALETTE.length);
-    expect(result.combosQueued).toHaveLength(48);
-    // First 6 jobs belong to the active 'blonde' color wave
-    expect(result.combosQueued.slice(0, HAIRSTYLE_CATALOG.length)).toEqual(
+    expect(result.targetColors).toEqual(['blonde']);
+    expect(result.combosQueued).toEqual(
       HAIRSTYLE_CATALOG.map((s) => `${s.id}@blonde`),
     );
+
+    const headCalls = (enqueueJob as jest.Mock).mock.calls.filter(
+      (c) => c[0] === 'head_render',
+    );
+    expect(headCalls).toHaveLength(HAIRSTYLE_CATALOG.length);
+    for (const call of headCalls) {
+      expect((call[1] as Record<string, unknown>).hair_color).toBe('blonde');
+    }
   });
 
-  it('N presses (sequential + concurrent) create EXACTLY 48 unique pending head_render jobs and 1 segmentation job', async () => {
+  it('N presses (sequential + concurrent) for the same Q1 color create EXACTLY 6 unique pending head_render jobs and 1 segmentation job', async () => {
     mockSupabasePlatesAndMarkers({ segmented: false });
 
-    // 3 concurrent presses + 2 sequential presses = 5 total presses
+    // 3 concurrent presses + 2 sequential presses for the chosen color
     const [c1, c2, c3] = await Promise.all([
-      triggerHairPreviewGeneration({ avatar, userRef: 'auth_user-1', headshot, targetColor: 'black' }),
-      triggerHairPreviewGeneration({ avatar, userRef: 'auth_user-1', headshot, targetColor: 'black' }),
-      triggerHairPreviewGeneration({ avatar, userRef: 'auth_user-1', headshot, targetColor: 'black' }),
+      triggerHairPreviewGeneration({ avatar, userRef: 'auth_user-1', headshot, targetColor: 'chestnut' }),
+      triggerHairPreviewGeneration({ avatar, userRef: 'auth_user-1', headshot, targetColor: 'chestnut' }),
+      triggerHairPreviewGeneration({ avatar, userRef: 'auth_user-1', headshot, targetColor: 'chestnut' }),
     ]);
     const s4 = await triggerHairPreviewGeneration({
       avatar,
       userRef: 'auth_user-1',
       headshot,
-      targetColor: 'blonde',
+      targetColor: 'chestnut',
     });
     const s5 = await triggerHairPreviewGeneration({
       avatar,
       userRef: 'auth_user-1',
       headshot,
-      targetColor: 'platinum',
+      targetColor: 'chestnut',
     });
 
     for (const res of [c1, c2, c3, s4, s5]) {
       expect(res.segmentQueued).toBe(true);
       expect(res.segmentJobId).toBe(c1.segmentJobId);
-      expect(res.combosQueued).toHaveLength(48);
-      expect(new Set(res.combosQueued).size).toBe(48);
+      expect(res.combosQueued).toHaveLength(HAIRSTYLE_CATALOG.length);
+      expect(new Set(res.combosQueued).size).toBe(HAIRSTYLE_CATALOG.length);
     }
 
     // Verify exact job IDs stayed identical across all 5 presses
@@ -435,17 +492,17 @@ describe('Render Gate v1 — explicit button trigger', () => {
     const segCalls = calls.filter((c) => c[0] === 'avatar_plate_segmentation');
     const headCalls = calls.filter((c) => c[0] === 'head_render');
     expect(segCalls).toHaveLength(1);
-    expect(headCalls).toHaveLength(48);
+    expect(headCalls).toHaveLength(HAIRSTYLE_CATALOG.length);
     const uniqueCombos = new Set(
       headCalls.map((c) => {
         const p = c[1] as Record<string, unknown>;
         return `${p.hairstyle_id}@${p.hair_color}`;
       }),
     );
-    expect(uniqueCombos.size).toBe(48);
+    expect(uniqueCombos.size).toBe(HAIRSTYLE_CATALOG.length);
   });
 
-  it('when already segmented: skips avatar_plate_segmentation and enqueues only the 47 unrendered head_render jobs', async () => {
+  it('when already segmented: skips avatar_plate_segmentation and enqueues only the 5 unrendered head_render jobs in the chosen Q1 color', async () => {
     mockSupabasePlatesAndMarkers({
       segmented: true,
       headPlateUri: 'plates/auth_user-1/head.png',
@@ -463,11 +520,11 @@ describe('Render Gate v1 — explicit button trigger', () => {
     expect(result.alreadySegmented).toBe(true);
     expect(result.segmentQueued).toBe(false);
     expect(result.combosCompleted).toEqual(['buzz@black']);
-    expect(result.combosQueued).toHaveLength(47);
+    expect(result.combosQueued).toHaveLength(HAIRSTYLE_CATALOG.length - 1);
 
     const types = (enqueueJob as jest.Mock).mock.calls.map((c) => c[0]);
     expect(types).not.toContain('avatar_plate_segmentation');
-    expect(types).toHaveLength(47);
+    expect(types).toHaveLength(HAIRSTYLE_CATALOG.length - 1);
     expect(types.every((t) => t === 'head_render')).toBe(true);
   });
 
@@ -501,10 +558,10 @@ describe('Render Gate v1 — source-level invariants', () => {
     expect(picker).toMatch(/RENDER_GATE_MARKER/);
   });
 
-  it('delivery marker, button label, and all-colors pending copy match spec', () => {
+  it('delivery marker, button label, and color-scoped pending copy match spec', () => {
     expect(RENDER_GATE_MARKER).toBe('Render Gate v1');
     expect(HAIR_GENERATE_BUTTON_LABEL).toBe('Generate my previews');
-    expect(HAIR_GENERATE_PENDING_LABEL).toBe('Generating all styles × colors…');
+    expect(HAIR_GENERATE_PENDING_LABEL).toBe('Generating your hairstyle previews…');
   });
 
   it('body-photo upload & onboarding stages NEVER trigger hair segmentation or head_render', () => {

@@ -154,14 +154,14 @@ describe('Stale-queued hair card recovery', () => {
     > = {};
     mockSupabase({ jobsById });
 
-    // 1. User taps "Generate my previews" -> 1 seg + 48 head_render jobs queued (all styles × colors)
+    // 1. User taps "Generate my previews" -> 1 seg + 6 head_render jobs queued (chosen Q1 color only)
     const triggered = await triggerHairPreviewGeneration({
       avatar,
       userRef: 'auth_user-1',
       headshot,
       targetColor: 'black',
     });
-    expect(triggered.combosQueued).toHaveLength(48);
+    expect(triggered.combosQueued).toHaveLength(6);
     expect(hasQueuedHairRenders(triggered.rendersByCombo)).toBe(true);
 
     // Record jobs as freshly pending in DB -> probe keeps queued states intact
@@ -217,10 +217,11 @@ describe('Stale-queued hair card recovery', () => {
         initialProbeDone: true,
         hasAvatar: true,
         completedRenderCount: afterExpiry.completedCount,
+        questionnaireComplete: true,
       }),
     ).toBe(true);
 
-    // 3. Re-pressing Generate after expiry cleanly re-enqueues a fresh 1 seg + 48 head_render batch
+    // 3. Re-pressing Generate after expiry cleanly re-enqueues a fresh 1 seg + 6 head_render batch
     const callsBeforeRetry = (enqueueJob as jest.Mock).mock.calls.length;
     const retried = await triggerHairPreviewGeneration({
       avatar,
@@ -230,8 +231,8 @@ describe('Stale-queued hair card recovery', () => {
     });
     expect(retried.segmentQueued).toBe(true);
     expect(retried.segmentJobId).not.toBe(triggered.segmentJobId);
-    expect(retried.combosQueued).toHaveLength(48);
-    expect((enqueueJob as jest.Mock).mock.calls.length - callsBeforeRetry).toBe(49);
+    expect(retried.combosQueued).toHaveLength(6);
+    expect((enqueueJob as jest.Mock).mock.calls.length - callsBeforeRetry).toBe(7);
   });
 
   it('clears locally aged queued:<jobId> cards (>= 2h) even when DB is unreachable', async () => {
