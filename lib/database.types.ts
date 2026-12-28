@@ -1,9 +1,22 @@
 // profiles
+export type ProfileHairTexture = 'straight' | 'wavy' | 'curly';
+export type ProfileFaceShape =
+  | 'oval'
+  | 'square'
+  | 'oblong'
+  | 'triangular'
+  | 'round'
+  | 'diamond'
+  | 'heart';
+
 export type Profile = {
   id: string;
   body_scan_status: 'not_started' | 'uploaded' | 'processing' | 'complete' | 'failed';
   lora_url: string | null;
   lora_trained_at: string | null;
+  hair_color?: string | null;
+  hair_texture?: ProfileHairTexture | null;
+  face_shape?: ProfileFaceShape | null;
   created_at: string;
 };
 

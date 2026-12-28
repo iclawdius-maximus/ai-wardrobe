@@ -22,12 +22,11 @@
  *      enqueueing `avatar_plate_segmentation` via
  *      `queueAvatarPlateSegmentation` against a worker-downloadable avatar
  *      photo source.
- *    - Step (b): enqueues `head_render` for the full deck matrix
- *      (`HAIRSTYLE_CATALOG` styles × full catalog colorway list, 6 × 8 = 48
- *      combos per tap; active color first) via the existing `hydrateHairCard`
- *      helper (which routes through R2/Supabase storage helpers, skips
- *      already-completed and already-queued combos, and records
- *      `queued:<jobId>` pending states).
+ *    - Step (b): enqueues `head_render` for ONLY the user's chosen Q1 hair
+ *      color across `HAIRSTYLE_CATALOG` styles (6 styles × 1 selected color)
+ *      via the existing `hydrateHairCard` helper (which routes through
+ *      R2/Supabase storage helpers, skips already-completed and
+ *      already-queued combos, and records `queued:<jobId>` pending states).
  *    - Step (c): cards display pending states while workers run; live
  *      read-only polling + focus/view probes pick up landed renders and
  *      hydrate the cards.
@@ -37,12 +36,14 @@
  *        a. auth restoration has finished (`!authLoading`),
  *        b. the user is signed in (`authUid` non-empty),
  *        c. the initial read-only deck probe has completed (`initialProbeDone`),
- *        d. the user has an avatar photo source (`hasAvatar`), and
- *        e. ZERO hairstyle renderings exist for the user
+ *        d. the user has an avatar photo source (`hasAvatar`),
+ *        e. the 3-step hair intro questionnaire (Q1 color, Q2 texture,
+ *           Q3 face shape) is completely answered (`questionnaireComplete`), and
+ *        f. ZERO hairstyle renderings exist for the user
  *           (`completedRenderCount === 0`).
  *    - Once pressed, while jobs are queued/running and `completedRenderCount === 0`,
  *      the button remains in its busy/disabled pending state
- *      (`Generating all styles × colors…`) to prevent duplicate taps.
+ *      (`Generating your hairstyle previews…`) to prevent duplicate taps.
  *    - The moment ANY rendering exists or lands (`completedRenderCount > 0`),
  *      the button hides and stays hidden across restarts (initial probe finds
  *      cached/stored renders and sets `completedRenderCount > 0`).
@@ -84,9 +85,10 @@ import { HAIRSTYLE_CATALOG } from './hairstyleCatalog';
 export const RENDER_GATE_MARKER = 'Render Gate v1';
 
 export const HAIR_GENERATE_BUTTON_LABEL = 'Generate my previews';
-export const HAIR_GENERATE_PENDING_LABEL = 'Generating all styles × colors…';
+export const HAIR_GENERATE_PENDING_LABEL = 'Generating your hairstyle previews…';
 export const HAIR_GENERATE_OFFLINE_MESSAGE =
   'Render engine offline — tap to try again';
+export const HAIR_COLOR_REQUIRED_ERROR = 'HAIR_COLOR_REQUIRED';
 
 /** Session-scoped dedupe for pending segmentation jobs + concurrent trigger presses. */
 const queuedSegmentationByKey = new Map<string, { jobId: string; queuedAt: number }>();
@@ -123,10 +125,31 @@ export interface CatalogHairCombo {
 }
 
 /**
+ * `(style × single colorway)` combos derived from `HAIRSTYLE_CATALOG` for the
+ * user's chosen Q1 hair color ONLY.
+ */
+export function buildCatalogHairCombosForColor(
+  color: string,
+): CatalogHairCombo[] {
+  const normalized = color.trim();
+  if (!normalized) return [];
+  const combos: CatalogHairCombo[] = [];
+  for (const style of HAIRSTYLE_CATALOG) {
+    if ((style.colorways ?? []).includes(normalized)) {
+      combos.push({
+        styleId: style.id,
+        color: normalized,
+        combo: `${style.id}@${normalized}`,
+      });
+    }
+  }
+  return combos;
+}
+
+/**
  * Full `(style × colorway)` matrix derived from `HAIRSTYLE_CATALOG`.
- * Schedules `priorityColor` first (when present in the catalog) so the user's
- * selected colorway lands first, followed by all remaining colorways in
- * catalog order (6 styles × 8 colors = 48 combos).
+ * Kept for diagnostic/batch utilities; interactive preview generation uses
+ * `buildCatalogHairCombosForColor(selectedHairColor)` exclusively.
  */
 export function buildAllCatalogHairCombos(
   priorityColor?: string,
@@ -202,12 +225,18 @@ export interface GenerateButtonVisibilityInput {
   hasAvatar: boolean;
   /** Count of completed hairstyle renderings available for this user. */
   completedRenderCount: number;
+  /**
+   * True ONLY when all 3 intro questionnaire questions (Q1 hair color,
+   * Q2 hair texture, Q3 face shape) have been answered.
+   */
+  questionnaireComplete: boolean;
 }
 
 /**
  * Pure visibility predicate for the "Generate my previews" CTA.
- * Visible ONLY for signed-in users with an avatar who have ZERO completed
- * hairstyle renderings after the initial read-only probe finishes.
+ * Visible ONLY for signed-in users with an avatar who have answered all 3
+ * intro questionnaire questions and have ZERO completed hairstyle renderings
+ * after the initial read-only probe finishes.
  */
 export function shouldShowGeneratePreviewsButton(
   input: GenerateButtonVisibilityInput,
@@ -216,6 +245,7 @@ export function shouldShowGeneratePreviewsButton(
   if (!input.authUid || !input.authUid.trim()) return false;
   if (!input.initialProbeDone) return false;
   if (!input.hasAvatar) return false;
+  if (!input.questionnaireComplete) return false;
   return input.completedRenderCount === 0;
 }
 
@@ -347,8 +377,11 @@ export interface TriggerHairPreviewGenerationParams {
   avatar: AvatarProfile | null;
   userRef: string;
   headshot?: UserHeadshot | null;
-  /** Priority color scheduled first (defaults to first catalog color, `'black'`); all catalog colorways are enqueued. */
-  targetColor?: string;
+  /**
+   * REQUIRED Q1 hair color from the intro questionnaire. Headshot generation
+   * enqueues ONLY this single color across the catalog styles.
+   */
+  targetColor: string;
   /** Optional callback forwarded to `hydrateHairCard` when a cached combo settles. */
   onSettled?: (styleId: string, color: string) => void;
 }
@@ -369,14 +402,15 @@ export interface HairRenderGateTriggerResult {
 
 /**
  * Explicit user-triggered generation chain behind "Generate my previews":
- *   1. Enforces authenticated `auth_<uid>` user_ref (anon hard-block).
+ *   1. Enforces authenticated `auth_<uid>` user_ref (anon hard-block) and a
+ *      valid Q1 `targetColor` from the catalog.
  *   2. Ensures a local headshot crop exists (`resolveUserHeadshot`).
  *   3. Ensures the user's head plate exists (`loadAvatarPlates` →
  *      `queueAvatarPlateSegmentation` when missing/unsegmented).
- *   4. Enqueues `head_render` for the full deck matrix
- *      (`HAIRSTYLE_CATALOG` styles × all catalog colorways, 6 × 8 = 48 combos)
- *      via `hydrateHairCard` (which skips already-completed and non-stale
- *      already-queued combos, and routes through existing storage helpers).
+ *   4. Enqueues `head_render` for ONLY the chosen Q1 hair color across
+ *      `HAIRSTYLE_CATALOG` styles (6 styles × 1 color) via `hydrateHairCard`
+ *      (which skips already-completed and non-stale already-queued combos,
+ *      and routes through existing storage helpers).
  */
 export async function triggerHairPreviewGeneration(
   params: TriggerHairPreviewGenerationParams,
@@ -392,14 +426,24 @@ export async function triggerHairPreviewGeneration(
   if (!avatar) {
     throw new Error('NO_AVATAR');
   }
+  const catalogColors = getCatalogHairColors();
+  const requestedColor = (params.targetColor || '').trim();
+  if (!requestedColor || !catalogColors.includes(requestedColor)) {
+    throw new Error(HAIR_COLOR_REQUIRED_ERROR);
+  }
 
-  const triggerKey = `${userRef}|${avatar.avatarId}`;
+  const triggerKey = `${userRef}|${avatar.avatarId}|${requestedColor}`;
   const active = inflightTriggersByKey.get(triggerKey);
   if (active) {
     return active;
   }
 
-  const runPromise = runTriggerHairPreviewGeneration(params, avatar, userRef).finally(() => {
+  const runPromise = runTriggerHairPreviewGeneration(
+    params,
+    avatar,
+    userRef,
+    requestedColor,
+  ).finally(() => {
     if (inflightTriggersByKey.get(triggerKey) === runPromise) {
       inflightTriggersByKey.delete(triggerKey);
     }
@@ -412,6 +456,7 @@ async function runTriggerHairPreviewGeneration(
   params: TriggerHairPreviewGenerationParams,
   avatar: AvatarProfile,
   userRef: string,
+  targetColor: string,
 ): Promise<HairRenderGateTriggerResult> {
   const { onSettled } = params;
 
@@ -432,14 +477,8 @@ async function runTriggerHairPreviewGeneration(
     throw new Error('HEADSHOT_UNAVAILABLE');
   }
 
-  const catalogColors = getCatalogHairColors();
-  const requestedColor = (params.targetColor || '').trim();
-  const targetColor =
-    (requestedColor && catalogColors.includes(requestedColor)
-      ? requestedColor
-      : catalogColors[0]) || 'black';
-  const allCombos = buildAllCatalogHairCombos(targetColor);
-  const targetColors = Array.from(new Set(allCombos.map((c) => c.color)));
+  const scopedCombos = buildCatalogHairCombosForColor(targetColor);
+  const targetColors = [targetColor];
 
   // Step (a): ensure head plate segmentation is queued if missing (deduped across repeat taps).
   let segmentQueued = false;
@@ -494,39 +533,34 @@ async function runTriggerHairPreviewGeneration(
     }
   }
 
-  // Step (b): enqueue head_render across the full catalog (every style × every colorway)
-  // via hydrateHairCard (preserves R2/Supabase storage helpers + headshot upload +
-  // cache/pending dedupe + auth gate). Enqueued in color waves (active color first,
-  // 6 styles per wave) so all 48 jobs land well inside the 60s burst window and ride
-  // a single pod serially.
+  // Step (b): enqueue head_render ONLY for the chosen Q1 hair color across
+  // HAIRSTYLE_CATALOG via hydrateHairCard (preserves R2/Supabase storage
+  // helpers + headshot upload + cache/pending dedupe + auth gate).
   const combosAttempted: string[] = [];
   const combosQueued: string[] = [];
   const combosCompleted: string[] = [];
   const rendersByCombo: Record<string, HairCardRender> = {};
 
-  for (const color of targetColors) {
-    const wave = allCombos.filter((item) => item.color === color);
-    await Promise.all(
-      wave.map((item) =>
-        hydrateHairCard(
-          effectiveAvatar,
-          userRef,
-          item.styleId,
-          item.color,
-          batchHeadshot,
-          onSettled,
-        ),
+  await Promise.all(
+    scopedCombos.map((item) =>
+      hydrateHairCard(
+        effectiveAvatar,
+        userRef,
+        item.styleId,
+        item.color,
+        batchHeadshot,
+        onSettled,
       ),
-    );
-    for (const item of wave) {
-      combosAttempted.push(item.combo);
-      const state = peekHairCardRender(userRef, item.styleId, item.color);
-      rendersByCombo[item.combo] = state;
-      if (state.status === 'completed' && state.imageUri) {
-        combosCompleted.push(item.combo);
-      } else if (state.status === 'pending' && state.error?.startsWith('queued:')) {
-        combosQueued.push(item.combo);
-      }
+    ),
+  );
+  for (const item of scopedCombos) {
+    combosAttempted.push(item.combo);
+    const state = peekHairCardRender(userRef, item.styleId, item.color);
+    rendersByCombo[item.combo] = state;
+    if (state.status === 'completed' && state.imageUri) {
+      combosCompleted.push(item.combo);
+    } else if (state.status === 'pending' && state.error?.startsWith('queued:')) {
+      combosQueued.push(item.combo);
     }
   }
 
