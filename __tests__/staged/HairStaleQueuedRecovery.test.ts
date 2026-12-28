@@ -78,6 +78,7 @@ import {
   shouldShowGeneratePreviewsButton,
   triggerHairPreviewGeneration,
 } from '../../app/staged/services/hairRenderGate';
+import { HAIRSTYLE_CATALOG } from '../../app/staged/services/hairstyleCatalog';
 import type { AvatarProfile } from '../../app/staged/types';
 
 const asyncStore = jest.requireMock(
@@ -154,14 +155,14 @@ describe('Stale-queued hair card recovery', () => {
     > = {};
     mockSupabase({ jobsById });
 
-    // 1. User taps "Generate my previews" -> 1 seg + 6 head_render jobs queued (chosen Q1 color only)
+    // 1. User taps "Generate my previews" -> 1 seg + N head_render jobs queued (chosen Q1 color only)
     const triggered = await triggerHairPreviewGeneration({
       avatar,
       userRef: 'auth_user-1',
       headshot,
       targetColor: 'black',
     });
-    expect(triggered.combosQueued).toHaveLength(6);
+    expect(triggered.combosQueued).toHaveLength(HAIRSTYLE_CATALOG.length);
     expect(hasQueuedHairRenders(triggered.rendersByCombo)).toBe(true);
 
     // Record jobs as freshly pending in DB -> probe keeps queued states intact
@@ -221,7 +222,7 @@ describe('Stale-queued hair card recovery', () => {
       }),
     ).toBe(true);
 
-    // 3. Re-pressing Generate after expiry cleanly re-enqueues a fresh 1 seg + 6 head_render batch
+    // 3. Re-pressing Generate after expiry cleanly re-enqueues a fresh 1 seg + N head_render batch
     const callsBeforeRetry = (enqueueJob as jest.Mock).mock.calls.length;
     const retried = await triggerHairPreviewGeneration({
       avatar,
@@ -231,26 +232,28 @@ describe('Stale-queued hair card recovery', () => {
     });
     expect(retried.segmentQueued).toBe(true);
     expect(retried.segmentJobId).not.toBe(triggered.segmentJobId);
-    expect(retried.combosQueued).toHaveLength(6);
-    expect((enqueueJob as jest.Mock).mock.calls.length - callsBeforeRetry).toBe(7);
+    expect(retried.combosQueued).toHaveLength(HAIRSTYLE_CATALOG.length);
+    expect((enqueueJob as jest.Mock).mock.calls.length - callsBeforeRetry).toBe(
+      HAIRSTYLE_CATALOG.length + 1,
+    );
   });
 
   it('clears locally aged queued:<jobId> cards (>= 2h) even when DB is unreachable', async () => {
     mockSupabase();
-    await hydrateHairCard(avatar, 'auth_user-1', 'buzz', 'black', headshot);
+    await hydrateHairCard(avatar, 'auth_user-1', 'high_and_tight', 'black', headshot);
 
-    const before = await getHairCardRender('auth_user-1', 'buzz', 'black', {
+    const before = await getHairCardRender('auth_user-1', 'high_and_tight', 'black', {
       skipMarkerRow: true,
     });
     expect(before.error).toMatch(/^queued:/);
 
     // Simulate 2h + 1s elapsed locally while offline
-    const cleared = await reconcileQueuedHairCard('auth_user-1', 'buzz', 'black', {
+    const cleared = await reconcileQueuedHairCard('auth_user-1', 'high_and_tight', 'black', {
       nowMs: Date.now() + STALE_QUEUED_CARD_MS + 1000,
     });
     expect(cleared).toBe(true);
 
-    const after = await getHairCardRender('auth_user-1', 'buzz', 'black', {
+    const after = await getHairCardRender('auth_user-1', 'high_and_tight', 'black', {
       skipMarkerRow: true,
     });
     expect(after).toEqual({ status: 'pending', imageUri: null, error: null });
@@ -259,10 +262,10 @@ describe('Stale-queued hair card recovery', () => {
   it('ignores bogus queued: values in profiles marker rows rather than treating them as completed renders', async () => {
     mockSupabase({
       markerByAvatarId: {
-        'hair_auth_user-1_buzz_black': 'queued:dead-job-123',
+        'hair_auth_user-1_high_and_tight_black': 'queued:dead-job-123',
       },
     });
-    const res = await getHairCardRender('auth_user-1', 'buzz', 'black');
+    const res = await getHairCardRender('auth_user-1', 'high_and_tight', 'black');
     expect(res.status).toBe('pending');
     expect(res.imageUri).toBeNull();
     expect(res.error).toBeNull();

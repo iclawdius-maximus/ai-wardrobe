@@ -79,70 +79,203 @@ NECK_RISE_FRACTION = 0.62  # split sits this fraction up the chin->shoulder gap
 NECK_FEATHER_FRACTION = 0.02  # soft blend band around the split line
 HEAD_PLATE_MIN_HEIGHT = 768
 HEAD_PLATE_MAX_HEIGHT = 1024
-# Per-style v105 tuning (live subj_j1220 evidence, 2026-12-26): the catalog
-# definition alone under-specifies geometry for Qwen img2img at headshot
-# scale, and the exemplar plate competes with the user's own (buzz-ish)
-# headshot for "which hair is real". Each entry tunes:
-#   prompt  — concise geometry descriptors reinforcing the catalog lane.
+# Per-style geometry prompt tuning (25 men's look-book styles): the catalog
+# definition alone can under-specify geometry for Qwen img2img at headshot
+# scale. Each entry tunes:
+#   prompt  — concise geometry descriptors reinforcing the catalog lane and
+#             preserving framing / neckline continuity on longer cuts.
 #   ref_weight — reserved for future per-style exemplar weighting.
 STYLE_PROMPT_TUNING: Dict[str, Dict[str, Any]] = {
-    "buzz": {
-        # Anchor style (already passing — leave minimally touched).
-        "prompt": "",
+    "high_and_tight": {
+        "prompt": (
+            "very short closely shaved sides and back with a clean high fade "
+            "transition, short neat uniform length on the top crown, crisp "
+            "military silhouette"
+        ),
         "ref_weight": None,
     },
-    "crop_fade": {
+    "quiff": {
         "prompt": (
-            "short textured crop, a few centimeters on top with a blunt natural "
-            "fringe, tightly faded sides and back blending into the skin near "
-            "the ears, crisp but realistic density"
+            "voluminous front hair brushed up and back from the forehead with "
+            "natural matte texture, neat tapered short sides, balanced height"
+        ),
+        "ref_weight": None,
+    },
+    "short_afro": {
+        "prompt": (
+            "short natural coily afro with evenly rounded volume across the "
+            "crown and clean natural hairline, dense realistic curl texture"
+        ),
+        "ref_weight": None,
+    },
+    "stylish_mess": {
+        "prompt": (
+            "medium-length layered top with deliberately tousled piecey strands "
+            "and casual texture, neat tapered sides around the ears, natural "
+            "matte finish"
+        ),
+        "ref_weight": None,
+    },
+    "classic_taper": {
+        "prompt": (
+            "cleanly tapered short sides and back blending smoothly upward into "
+            "a short-to-medium top with slight natural lift, tidy low-maintenance "
+            "barbershop cut"
+        ),
+        "ref_weight": None,
+    },
+    "long_lifted": {
+        "prompt": (
+            "longer airy hair on top lifted and blown back for healthy natural "
+            "volume and loose movement, medium-short clean sides tucked neatly "
+            "above the ears"
+        ),
+        "ref_weight": None,
+    },
+    "hard_part": {
+        "prompt": (
+            "crisp shaved razor part line on one side of the crown with longer "
+            "top hair combed smoothly over to the opposite side, tight tapered "
+            "sides"
         ),
         "ref_weight": None,
     },
     "curtains": {
         "prompt": (
-            "hair parted at the center, falling to both sides framing the face "
-            "to ear/chin length, full coverage on top and sides, no skin "
-            "visible on the scalp through the part, length stays above the "
-            "neckline and off the neck"
+            "longer bangs parted at the center falling to both sides framing the "
+            "temples and cheekbones to ear length, full coverage on top and sides, "
+            "length stays above the neckline and off the neck"
         ),
         "ref_weight": None,
     },
-    "man_bun_long": {
-        # v107 autopsy (job 2f69020a, 2026-12-28): catalog definition ends with
-        # "or loose past shoulder"; under headshot-only conditioning Qwen obeyed
-        # that clause and draped loose black hair down both sides of the neck/
-        # shoulders + zoomed in, pushing neckline_continuity to 0.1713 (>0.16).
-        # Override the prompt definition so all hair stays pulled back & up in
-        # the crown bun with zero loose hair on the neck/shoulders.
-        "definition_override": (
-            "long hair pulled completely back and up into a single tied bun at "
-            "the crown, zero loose hair hanging down"
-        ),
+    "full_bodied_combover": {
         "prompt": (
-            "all hair slicked cleanly back and tied up into a single bun at the "
-            "crown/back of the head, no loose strands falling past the ears or "
-            "onto the neck or shoulders, clean hairline and short natural "
-            "sideburn edges, keep the exact same camera distance and framing "
-            "(no zoom-in), keep the original beard color and shape completely "
-            "unchanged"
+            "naturally wavy medium-length hair combed across the top with full "
+            "lift, soft natural wave body, and cleanly tapered sides"
         ),
         "ref_weight": None,
     },
-    "textured_quiff": {
+    "fringe": {
         "prompt": (
-            "top swept up and back with visible volume, tapered short sides, "
-            "natural matte texture"
+            "longer textured hair swept forward across the forehead forming a "
+            "natural layered fringe over the brow, shorter neatly tapered sides"
         ),
         "ref_weight": None,
     },
-    "waves": {
+    "side_part": {
         "prompt": (
-            "medium shoulder-length hair with a visible S-shaped wave pattern "
-            "tucked naturally behind the ears and framing the sides of the head, "
-            "keep the exact same camera distance and framing (no zoom-in), "
-            "the front neck skin, jaw shadow, beard, and shoulders stay "
-            "completely visible and unchanged"
+            "classic gentleman's haircut with a clean natural side part, neatly "
+            "combed top with subtle volume, and cleanly tapered sides and back"
+        ),
+        "ref_weight": None,
+    },
+    "surfer_style": {
+        "prompt": (
+            "medium-to-long relaxed beachy waves with natural scrunched texture "
+            "swept loosely around the temples and tucked behind the ears, keep "
+            "the exact same camera distance and framing (no zoom-in), front neck "
+            "skin, jaw shadow, and shoulders stay completely visible and unchanged"
+        ),
+        "ref_weight": None,
+    },
+    "crew_cut": {
+        "prompt": (
+            "short athletic military-adjacent crew cut with tightly tapered "
+            "sides and back and short upright textured hair slightly longer at "
+            "the front hairline"
+        ),
+        "ref_weight": None,
+    },
+    "pompadour": {
+        "prompt": (
+            "short tapered back and sides with a high sculpted voluminous top "
+            "sweeping smoothly upward and back from the forehead"
+        ),
+        "ref_weight": None,
+    },
+    "bro_flow": {
+        "prompt": (
+            "relaxed medium-to-long naturally wavy hair swept loosely back away "
+            "from the face and tucked naturally behind the ears, keep the exact "
+            "same camera distance and framing (no zoom-in), front neck skin, "
+            "jaw shadow, facial hair, and shoulders stay completely visible"
+        ),
+        "ref_weight": None,
+    },
+    "fade": {
+        "prompt": (
+            "clean seamless fade on the sides and back tapering smoothly down "
+            "to skin near the ears and temples, distinct textured length on top"
+        ),
+        "ref_weight": None,
+    },
+    "mid_length": {
+        "prompt": (
+            "70s-inspired mid-length layered haircut with relaxed textured volume "
+            "around the crown and ears, length stays cleanly above the neckline "
+            "with no zoom-in and neck/shoulders unchanged"
+        ),
+        "ref_weight": None,
+    },
+    "under_cut": {
+        "prompt": (
+            "closely shaved sides and back with a clean disconnection to "
+            "substantially longer styled hair on top, crisp contrast silhouette"
+        ),
+        "ref_weight": None,
+    },
+    "blow_out": {
+        "prompt": (
+            "tapered temple fade around the ears and sideburns with full, airy "
+            "blown-out volume lifted upward and back across the top"
+        ),
+        "ref_weight": None,
+    },
+    "long_middle_part": {
+        "prompt": (
+            "long hair parted cleanly down the middle framing the sides of the "
+            "face and falling cleanly behind the ears/back of head, keep the "
+            "exact same camera distance and framing (no zoom-in), front neck "
+            "skin, jaw shadow, and shoulders remain completely visible"
+        ),
+        "ref_weight": None,
+    },
+    "proper_curl": {
+        "prompt": (
+            "defined natural air-dried curls with controlled volume on top and "
+            "short cleanly tapered sides and back, realistic curl definition"
+        ),
+        "ref_weight": None,
+    },
+    "slicked_back": {
+        "prompt": (
+            "classic 1950s slicked-back hair combed straight back from the "
+            "forehead with subtle visible comb lines and natural healthy sheen, "
+            "neat tapered sides"
+        ),
+        "ref_weight": None,
+    },
+    "long_and_textured": {
+        "prompt": (
+            "long healthy layered hair with tousled natural texture swept back "
+            "and resting cleanly behind the ears, keep the exact same camera "
+            "distance and framing (no zoom-in), front neck skin, jaw shadow, "
+            "and shoulders stay completely visible and unchanged"
+        ),
+        "ref_weight": None,
+    },
+    "faux_hawk": {
+        "prompt": (
+            "short tapered sides framing a pronounced raised center strip of "
+            "textured hair running from forehead to crown, softer and more "
+            "wearable than a shaved mohawk"
+        ),
+        "ref_weight": None,
+    },
+    "caesar": {
+        "prompt": (
+            "short uniform haircut with a straight horizontal cropped fringe "
+            "resting high across the forehead and short neat sides"
         ),
         "ref_weight": None,
     },

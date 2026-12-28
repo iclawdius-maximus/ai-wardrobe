@@ -125,7 +125,7 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
 
   it('unsegmented avatar enqueues segmentation + head_render TOGETHER for auth_<uid>', async () => {
     supabaseEmpty(); // no cached plates
-    const result = await enqueueHairApplyJobs(avatar, 'buzz', 'black', 'auth_user-1');
+    const result = await enqueueHairApplyJobs(avatar, 'high_and_tight', 'black', 'auth_user-1');
     expect(result.outcome).toBe('queued');
     expect(result.segmentJobId).toBe('job-seg-1');
     expect(result.headJobId).toBe('job-seg-1');
@@ -148,7 +148,7 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
     (supabase.from as jest.Mock).mockImplementation(() => ({
       select: () => ({ eq: () => ({ maybeSingle }) }),
     }));
-    const result = await enqueueHairApplyJobs(avatar, 'waves', 'gray', 'auth_user-1');
+    const result = await enqueueHairApplyJobs(avatar, 'surfer_style', 'gray', 'auth_user-1');
     expect(result.outcome).toBe('queued');
     expect(result.segmentJobId).toBeNull();
     expect(result.headJobId).toBe('job-seg-1');
@@ -159,10 +159,10 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
   it('blocks anonymous/non-auth user_ref from enqueueing apply-time hair jobs', async () => {
     supabaseEmpty();
     await expect(
-      enqueueHairApplyJobs(avatar, 'buzz', 'black', 'subj-1'),
+      enqueueHairApplyJobs(avatar, 'high_and_tight', 'black', 'subj-1'),
     ).rejects.toThrow('AUTH_REQUIRED_FOR_HEAD_RENDER');
     await expect(
-      enqueueHairApplyJobs(avatar, 'buzz', 'black', 'anon_abc'),
+      enqueueHairApplyJobs(avatar, 'high_and_tight', 'black', 'anon_abc'),
     ).rejects.toThrow('AUTH_REQUIRED_FOR_HEAD_RENDER');
     expect(enqueueJob).not.toHaveBeenCalled();
   });
@@ -171,7 +171,7 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
     supabaseEmpty();
     (enqueueJob as jest.Mock).mockRejectedValue(new Error('network down'));
     await expect(
-      enqueueHairApplyJobs(avatar, 'buzz', 'black', 'auth_user-1'),
+      enqueueHairApplyJobs(avatar, 'high_and_tight', 'black', 'auth_user-1'),
     ).rejects.toThrow();
     // Preference path stays functional — the choice persists regardless.
     const c = jest.fn().mockResolvedValue({ error: null });
@@ -179,8 +179,8 @@ describe('Hair v1.1 apply-time enqueue behavior', () => {
       select: () => ({ eq: () => ({ maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }) }) }),
       upsert: c,
     }));
-    const saved = await applyHairChoice('buzz', 'black', 'auth_user-1');
-    expect(saved.hairstyleId).toBe('buzz');
+    const saved = await applyHairChoice('high_and_tight', 'black', 'auth_user-1');
+    expect(saved.hairstyleId).toBe('high_and_tight');
     expect(c).toHaveBeenCalled();
   });
 

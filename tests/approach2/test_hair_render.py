@@ -95,19 +95,36 @@ def _person_perc(h: int = 200, w: int = 120) -> FakePerc:
 
 
 def test_catalog_resolver_matches_app_locked_ids():
-    app_locked_ids = [
-        "buzz",
-        "crop_fade",
-        "curtains",
-        "man_bun_long",
-        "textured_quiff",
-        "waves",
-    ]
-    assert sorted(hair_styles.HAIRSTYLES.keys()) == sorted(app_locked_ids)
-    for sid in app_locked_ids:
+    import json
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    feature_catalog = json.loads(
+        (repo_root / "features" / "hairstyles" / "hairstyle_catalog.json").read_text(encoding="utf-8")
+    )
+    asset_catalog = json.loads(
+        (repo_root / "assets" / "catalog" / "hairstyle_catalog.json").read_text(encoding="utf-8")
+    )
+    assert asset_catalog == feature_catalog
+
+    json_styles = feature_catalog["styles"]
+    assert len(json_styles) == 25
+    json_ids = [s["id"] for s in json_styles]
+
+    assert list(hair_styles.HAIRSTYLES.keys()) == json_ids
+    assert sorted(hair_render.STYLE_PROMPT_TUNING.keys()) == sorted(json_ids)
+
+    for entry in json_styles:
+        sid = entry["id"]
         style = hair_styles.resolve_style(sid)
-        assert style is not None and style.get("definition")
+        assert style is not None
+        assert style["id"] == sid
+        assert style["name"] == entry["name"]
+        assert style["definition"] == entry["definition"]
         assert "primary_exemplar" not in style
+
+    for retired in ("buzz", "crop_fade", "man_bun_long", "textured_quiff", "waves"):
+        assert hair_styles.resolve_style(retired) is None
     assert hair_styles.resolve_style("nonexistent_lane") is None
 
 
@@ -202,7 +219,7 @@ def test_head_render_rejects_non_auth_user_ref():
                 "user_ref": bad_ref,
                 "avatar_id": "av_u1_mode3a",
                 "base_head_plate_uri": "https://cdn.test/base.png",
-                "hairstyle_id": "buzz",
+                "hairstyle_id": "high_and_tight",
                 "hair_color": "black",
             },
         )
@@ -234,18 +251,18 @@ def test_head_render_prompt_and_seam_pass_headshot_only():
             "avatar_id": "av_u1_mode3a",
             "base_head_plate_uri": "https://cdn.test/base.png",
             "hairstyle_ref_image_url": "https://cdn.test/exemplar.jpg",  # ignored (exemplars removed)
-            "hairstyle_id": "buzz",
+            "hairstyle_id": "high_and_tight",
             "hair_color": "platinum",
             "seam_check": True,
         },
     )
     assert outcome["status"] == "complete"
-    assert "guard length" in calls["prompt"]  # buzz's locked definition
+    assert "shaved or closely cut sides" in calls["prompt"].lower()
     assert calls["refs"] == 1  # headshot-only conditioning (exemplar ignored)
     assert calls["ref_mode"] == "single"
     res = outcome["result"]
     assert res["seam_check"] is True
-    assert res["head_plate_uri"].endswith("hair_plates/auth_u1/buzz@platinum.png")
+    assert res["head_plate_uri"].endswith("hair_plates/auth_u1/high_and_tight@platinum.png")
     assert outcome["render_uri"] == res["head_plate_uri"]
 
 
@@ -277,7 +294,7 @@ def test_head_render_seam_fail_semantics():
             "user_ref": "auth_u1",
             "avatar_id": "av_u1_mode3a",
             "base_head_plate_uri": "https://cdn.test/base.png",
-            "hairstyle_id": "waves",
+            "hairstyle_id": "surfer_style",
             "hair_color": "black",
             "seam_check": True,
         },
@@ -288,15 +305,14 @@ def test_head_render_seam_fail_semantics():
     assert not any(k.startswith("hair_plates/_seam_debug/") for k in saved)
 
 
-def test_man_bun_prompt_excludes_loose_past_shoulder_and_locks_framing():
-    """v107 regression: man_bun_long must not feed the contradictory 'or loose
-    past shoulder' text to Qwen (caused loose hair across neck -> 0.1713 seam fail)."""
-    style = hair_styles.resolve_style("man_bun_long")
-    assert style is not None
-    prompt = hair_render._hair_prompt(style, "black")
-    assert "loose past shoulder" not in prompt.lower()
-    assert "tied bun" in prompt.lower()
-    assert "no zoom-in" in prompt.lower() or "do not zoom in" in prompt.lower()
+def test_long_hair_prompts_lock_framing_and_neckline():
+    """Longer catalog styles must lock camera framing and keep neck/shoulders visible."""
+    for sid in ("surfer_style", "bro_flow", "long_middle_part", "long_and_textured"):
+        style = hair_styles.resolve_style(sid)
+        assert style is not None
+        prompt = hair_render._hair_prompt(style, "black")
+        assert "no zoom-in" in prompt.lower() or "do not zoom in" in prompt.lower()
+        assert "neck" in prompt.lower()
 
 
 def test_head_render_retries_once_on_seam_fail_and_passes():
@@ -326,7 +342,7 @@ def test_head_render_retries_once_on_seam_fail_and_passes():
             "user_ref": "auth_u1",
             "avatar_id": "av_u1_mode3a",
             "base_head_plate_uri": "https://cdn.test/base.png",
-            "hairstyle_id": "man_bun_long",
+            "hairstyle_id": "bro_flow",
             "hair_color": "black",
             "seam_check": True,
         },
@@ -384,14 +400,14 @@ def test_head_render_marker_row_written():
             "user_ref": "auth_user9",
             "avatar_id": "av_u1_mode3a",
             "base_head_plate_uri": "https://cdn.test/base.png",
-            "hairstyle_id": "crop_fade",
+            "hairstyle_id": "fade",
             "hair_color": "chestnut",
             "seam_check": False,
         },
     )
     assert outcome["status"] == "complete"
     keys = [m[0] for m in worker.supa.markers]
-    assert keys and keys[0].startswith("hair_auth_user9_crop_fade_chestnut")
+    assert keys and keys[0].startswith("hair_auth_user9_fade_chestnut")
 
 
 def test_engine_admission_rejects_non_auth_hair_enqueues():
@@ -406,7 +422,7 @@ def test_engine_admission_rejects_non_auth_hair_enqueues():
                 "user_ref": bad_ref,
                 "avatar_id": "av_1",
                 "base_head_plate_uri": "https://cdn.test/base.png",
-                "hairstyle_id": "buzz",
+                "hairstyle_id": "high_and_tight",
                 "hair_color": "black",
             },
         )
