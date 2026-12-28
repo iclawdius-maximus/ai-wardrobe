@@ -747,7 +747,7 @@ class Approach2Repository:
             else normalize_pose_id(raw_pose_filter)
         )
 
-        if self.use_supabase:
+        if self.use_supabase and self.session is not None:
             rows = self._select_many(
                 "approach2_render_cache",
                 {
@@ -1209,7 +1209,7 @@ class Approach2Repository:
         sid = (subject_id or "").strip()
         if not sid:
             return 0
-        if self.use_supabase:
+        if self.use_supabase and self.session is not None:
             rows = self._select_many(
                 "approach2_jobs",
                 {
@@ -1330,6 +1330,52 @@ class Approach2Repository:
             for j in self._jobs.values()
             if j.get("status") in ("pending", "running")
         ]
+
+    def get_latest_worker_progress_ts(self) -> Optional[float]:
+        """Return newest unix timestamp of real worker job progress across DB.
+
+        Inspects the most recently updated `running`/`complete`/`failed` rows
+        (excluding autoscaler `STALE_BURST_EXPIRED_ERROR` rows) so the live-pod
+        stall watchdog and linger clock recognize recent completions/failures
+        even after a completed job leaves `list_active_jobs()`.
+        """
+        if self.use_supabase and self.session is not None:
+            rows = self._select_many(
+                "approach2_jobs",
+                {
+                    "select": "id,status,error,updated_at",
+                    "status": "in.(running,complete,failed)",
+                    "order": "updated_at.desc",
+                    "limit": "10",
+                },
+            )
+        else:
+            rows = [
+                j
+                for j in self._jobs.values()
+                if str(j.get("status") or "").strip().lower() in ("running", "complete", "failed")
+            ]
+
+        best: Optional[float] = None
+        for row in rows:
+            if str(row.get("error") or "").strip() == STALE_BURST_EXPIRED_ERROR:
+                continue
+            raw_ts = row.get("updated_at") or row.get("created_at")
+            if not raw_ts:
+                continue
+            try:
+                s = str(raw_ts).strip()
+                if s.endswith("Z"):
+                    s = s[:-1] + "+00:00"
+                dt = datetime.fromisoformat(s)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                ts_val = dt.timestamp()
+                if best is None or ts_val > best:
+                    best = ts_val
+            except Exception:
+                continue
+        return best
 
     def list_subjects_needing_reconcile(self, limit: int = 25) -> List[str]:
         """Return bounded unique subject_ids with active jobs or recently finished fanout-triggering jobs.

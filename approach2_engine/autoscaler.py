@@ -528,6 +528,7 @@ def compute_pipeline_staleness_sec(
     *,
     now: float,
     managed_pods: Optional[List[ManagedPod]] = None,
+    recent_progress_ts: Optional[float] = None,
 ) -> Optional[float]:
     """Single source of truth for pipeline progress staleness (seconds since last progress).
 
@@ -538,6 +539,11 @@ def compute_pipeline_staleness_sec(
         each pod's creation time (`spawned_at` or timestamp parsed from adopted
         pod name `a2-worker-as-YYYYMMDD_HHMMSS*`) so newly-spawned or peer-adopted
         pods receive their full stall window from boot.
+      - When `recent_progress_ts` is provided (live-pod stall watchdog), also
+        includes the newest real worker completion/failure/claim timestamp across
+        `approach2_jobs` so a pod actively draining a multi-job batch (>15m since
+        spawn) is never falsely stall-killed in the sub-second gap after one job
+        completes (leaving `active_jobs`) and before the next pending job is claimed.
       - When `managed_pods` is omitted/`None` (pre-spawn freshness gate), measures
         pure DB job-row progress staleness — immune to prior pod spawn attempts,
         preventing the kill -> respawn -> kill loop on provably-dead bursts.
@@ -550,6 +556,8 @@ def compute_pipeline_staleness_sec(
             stamps.append(ts_val)
     if not stamps:
         return None
+    if recent_progress_ts is not None and float(recent_progress_ts) > 0.0:
+        stamps.append(float(recent_progress_ts))
     if managed_pods:
         for mp in managed_pods:
             if not mp.adopted and mp.spawned_at:
@@ -1265,13 +1273,20 @@ class RunPodAutoscaler:
                         continue
                     gpu_name = str(((p.get("machine") or {}).get("gpuDisplayName")) or GPU_4090)
                     parsed_ts = _parse_pod_name_timestamp(name)
+                    pod_created = parsed_ts if parsed_ts is not None else time.time()
                     self._managed_pods[pid] = ManagedPod(
                         pod_id=pid,
                         name=name,
                         gpu_id=gpu_name,
-                        spawned_at=parsed_ts if parsed_ts is not None else time.time(),
+                        spawned_at=pod_created,
                         cost_per_hr=p.get("costPerHr"),
                         adopted=True,
+                    )
+                    # Honor the adopted pod's creation timestamp in the linger clock
+                    # so a peer engine adopting a brand-new pod never kills it 1s
+                    # later due to local `_last_job_activity_ts == 0.0`.
+                    self._last_job_activity_ts = max(
+                        self._last_job_activity_ts, float(pod_created)
                     )
                     adopted += 1
                     self._log(f"adopted orphan pod id={pid} name={name} gpu={gpu_name}")
@@ -1496,13 +1511,19 @@ class RunPodAutoscaler:
                     if name.startswith(MANAGED_POD_PREFIX) and pid not in self._managed_pods:
                         gpu_name = str(((p.get("machine") or {}).get("gpuDisplayName")) or GPU_4090)
                         parsed_ts = _parse_pod_name_timestamp(name)
+                        pod_created = parsed_ts if parsed_ts is not None else ts
                         self._managed_pods[pid] = ManagedPod(
                             pod_id=pid,
                             name=name,
                             gpu_id=gpu_name,
-                            spawned_at=parsed_ts if parsed_ts is not None else ts,
+                            spawned_at=pod_created,
                             cost_per_hr=p.get("costPerHr"),
                             adopted=True,
+                        )
+                        # Honor the adopted pod's fixed creation timestamp so a
+                        # peer engine never linger-kills a 1s-old pod.
+                        self._last_job_activity_ts = max(
+                            self._last_job_activity_ts, float(pod_created)
                         )
                         self._log(f"re-adopted pod id={pid} name={name}")
 
@@ -1621,11 +1642,19 @@ class RunPodAutoscaler:
             if pending and self._managed_pods:
                 _stall_limit = self._pipeline_stall_kill_sec()
                 try:
+                    _recent_worker_ts: Optional[float] = None
+                    _latest_fn = getattr(self.store, "get_latest_worker_progress_ts", None)
+                    if callable(_latest_fn):
+                        try:
+                            _recent_worker_ts = _latest_fn()
+                        except Exception:
+                            _recent_worker_ts = None
                     _stalled_for = compute_pipeline_staleness_sec(
                         pending,
                         active,
                         now=ts,
                         managed_pods=list(self._managed_pods.values()),
+                        recent_progress_ts=_recent_worker_ts,
                     )
                     if _stalled_for is not None and _stalled_for >= _stall_limit:
                         self._log(
@@ -1981,9 +2010,15 @@ class RunPodAutoscaler:
             # 4. Scale TO ZERO when global queue (pending + running) is empty >= idle_terminate_sec
             if len(active) > 0 or pending:
                 self._queue_empty_since = None
-                # J 2026-12-27 04:03 FIX: app keep-alive pings must NOT refresh
-                # the linger clock (foreground app + dead pipeline = 5-hour burn).
-                # Only real job transitions may; the watchdog above owns deadness.
+                # Real running jobs ARE job activity (refresh linger clock so a
+                # multi-minute batch still gets its full 180s post-job linger and
+                # never expires immediately on completion). App keep-alive pings
+                # still NEVER refresh the linger clock.
+                if any(
+                    str(j.get("status") or "").strip().lower() == "running"
+                    for j in (active or [])
+                ):
+                    self._last_job_activity_ts = max(self._last_job_activity_ts, ts)
                 return summary
 
             if not self._managed_pods:
@@ -1998,7 +2033,30 @@ class RunPodAutoscaler:
             # after the most recent job, absorbing bursts without a model reload;
             # after that it terminates itself too — no pod is immortal.
             LAST_POD_LINGER_SEC = 180.0
-            linger_expired = (ts - self._last_job_activity_ts) >= LAST_POD_LINGER_SEC
+            ordered_pods = sorted(
+                self._managed_pods.values(), key=lambda mp: mp.spawned_at, reverse=True
+            )
+            last_pod = ordered_pods[0] if ordered_pods else None
+            excess = ordered_pods[1:]
+
+            # Effective last activity = newest of local activity clock, last_pod's
+            # fixed creation time (prevents peer-adopted 1s-old pods from instant
+            # linger-kill), and newest real DB worker progress (syncs post-job
+            # linger across paired engines). Heartbeats NEVER advance this clock.
+            effective_activity_ts = self._last_job_activity_ts
+            if last_pod is not None:
+                effective_activity_ts = max(
+                    effective_activity_ts, self._pod_created_at(last_pod)
+                )
+            _latest_linger_fn = getattr(self.store, "get_latest_worker_progress_ts", None)
+            if callable(_latest_linger_fn):
+                try:
+                    _lw_ts = _latest_linger_fn()
+                    if _lw_ts is not None:
+                        effective_activity_ts = max(effective_activity_ts, float(_lw_ts))
+                except Exception:
+                    pass
+            linger_expired = (ts - effective_activity_ts) >= LAST_POD_LINGER_SEC
 
             # Hard fuse stays as the zombie breaker: stale heartbeats kill pods
             # past the bootstrap grace window regardless of the linger window.
@@ -2025,12 +2083,6 @@ class RunPodAutoscaler:
                     except Exception as term_exc:
                         self._log(f"WARN podTerminate({pid}) failed: {term_exc}")
                 return terminated_ids
-
-            ordered_pods = sorted(
-                self._managed_pods.values(), key=lambda mp: mp.spawned_at, reverse=True
-            )
-            last_pod = ordered_pods[0] if ordered_pods else None
-            excess = ordered_pods[1:]
 
             if hard_fuse:
                 killable, skipped_grace = self._partition_pods_for_hard_fuse(

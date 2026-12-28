@@ -493,3 +493,199 @@ def test_spawn_runpod_worker_retries_global_without_network_volume_on_supply_con
     assert "networkVolumeId" not in calls[1]
     assert calls[1]["gpuTypeId"] == GPU_A40
 
+
+def test_stall_watchdog_does_not_kill_active_batch_after_recent_completion(
+    monkeypatch,
+) -> None:
+    """Reproduces the 2026-12-28 00:08:25Z waves@black incident:
+      - 6 jobs enqueued at t0; pod spawned at t0+17m.
+      - Jobs 1-5 completed/failed between t0+38m and t0+42m25s (pod age 25m > 15m).
+      - Job 6 (`waves`) is still pending (created_at=t0) in the brief handoff gap.
+      - Stall watchdog MUST see the recent completion via get_latest_worker_progress_ts()
+        and NOT kill the active pod.
+      - If 15m subsequently pass with ZERO worker progress, stall kill MUST still fire.
+    """
+    t0 = 1_798_413_955.0  # 23:25:55Z
+    pod_spawn_ts = t0 + 17 * 60.0  # 23:42:55Z
+    t_last_complete = t0 + 42 * 60.0 + 30.0  # 00:08:25Z
+
+    jobs = [
+        {
+            "id": "job-quiff",
+            "job_type": "head_render",
+            "status": "complete",
+            "stage": "complete",
+            "created_at": _iso(t0 + 4),
+            "updated_at": _iso(t_last_complete),
+            "error": None,
+            "payload": {"user_ref": "auth_15cea000", "hairstyle_id": "textured_quiff", "hair_color": "black"},
+        },
+        {
+            "id": "job-waves",
+            "job_type": "head_render",
+            "status": "pending",
+            "stage": "queued",
+            "created_at": _iso(t0 + 6),
+            "updated_at": _iso(t0 + 6),
+            "error": None,
+            "payload": {"user_ref": "auth_15cea000", "hairstyle_id": "waves", "hair_color": "black"},
+        },
+    ]
+    repo = _wire_repo(jobs)
+    cfg = _make_cfg(autoscaler_pipeline_stall_kill_sec=900)
+    scaler = RunPodAutoscaler(cfg=cfg, store=repo)
+
+    live_pods = [
+        {
+            "id": "pod-active-batch",
+            "name": "a2-worker-as-20261227_234301",
+            "costPerHr": 0.79,
+            "machine": {"gpuDisplayName": GPU_A40},
+            "desiredStatus": "RUNNING",
+        }
+    ]
+    terminated: List[str] = []
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
+    monkeypatch.setattr(
+        "approach2_engine.autoscaler._terminate_runpod_worker",
+        lambda _k, pid: (
+            terminated.append(pid),
+            live_pods.__setitem__(slice(None), [p for p in live_pods if p["id"] != pid]),
+        ),
+    )
+
+    # 1s after textured_quiff completed: pod is 25m old, waves created 42m ago,
+    # but worker JUST completed textured_quiff -> MUST NOT kill pod!
+    s_ok = scaler.reconcile_once_sync(now=t_last_complete + 1.0)
+    assert s_ok["action"] != "pipeline_stall_kill"
+    assert terminated == []
+    assert "pod-active-batch" in scaler._managed_pods
+
+    # 15m+ later with zero further progress -> MUST kill pod!
+    s_stall = scaler.reconcile_once_sync(now=t_last_complete + 905.0)
+    assert s_stall["action"] == "pipeline_stall_kill"
+    assert terminated == ["pod-active-batch"]
+
+
+def test_peer_adopted_pod_not_linger_killed_immediately_and_still_expires_at_180s(
+    monkeypatch,
+) -> None:
+    """Reproduces the 2026-12-28 00:18:32Z->00:18:33Z Engine v2 incident:
+      - Engine v1 prewarms a pod at t0; Engine v2 adopts it 1s later with local
+        `_last_job_activity_ts == 0.0` and empty queue + fresh heartbeat.
+      - Engine v2 MUST NOT linger-kill it at t0+2s.
+      - Once 180s elapse with no job activity, Engine v2 MUST linger-kill it even
+        with continuous fresh heartbeats (no immortal pod).
+    """
+    t0 = 1_798_417_111.0  # 2026-12-28T00:18:31Z
+    repo = _wire_repo([])
+    cfg = _make_cfg()
+    eng1 = RunPodAutoscaler(cfg=cfg, store=repo)
+    eng2 = RunPodAutoscaler(cfg=cfg, store=repo)
+
+    live_pods: List[Dict[str, Any]] = []
+    terminated: List[str] = []
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
+    monkeypatch.setattr(
+        "approach2_engine.autoscaler._terminate_runpod_worker",
+        lambda _k, pid: (
+            terminated.append(pid),
+            live_pods.__setitem__(slice(None), [p for p in live_pods if p["id"] != pid]),
+        ),
+    )
+
+    def _spawn(_c, gpu: str, _rid: str, _bs=None) -> Dict[str, Any]:
+        pod = {
+            "id": "pod-pw-peer",
+            "name": "a2-worker-as-20261228_001831_pw",
+            "costPerHr": 0.79,
+            "machine": {"gpuDisplayName": gpu},
+            "desiredStatus": "RUNNING",
+        }
+        live_pods.append(pod)
+        return pod
+
+    monkeypatch.setattr("approach2_engine.autoscaler._spawn_runpod_worker", _spawn)
+
+    pw = eng1.request_prewarm(subject_id="auth_15cea000", now=t0)
+    assert pw["ok"] is True
+
+    # Peer engine adopts 1s later -> MUST linger, NOT kill!
+    s_adopt = eng2.reconcile_once_sync(now=t0 + 2.0)
+    assert s_adopt["action"] == "last_pod_lingering"
+    assert terminated == []
+    assert "pod-pw-peer" in eng2._managed_pods
+
+    # Keep heartbeats fresh across the 180s window; at t0+185s linger MUST expire and kill!
+    eng1.record_heartbeat(subject_id="auth_15cea000", now=t0 + 150.0)
+    s_expire = eng2.reconcile_once_sync(now=t0 + 185.0)
+    assert s_expire["action"] == "terminated:pod-pw-peer"
+    assert terminated == ["pod-pw-peer"]
+
+
+def test_running_job_never_linger_killed_and_failed_job_allows_idempotent_retry(
+    monkeypatch,
+) -> None:
+    """Pod running a job (even past 180s since spawn) is never linger-terminated,
+    and re-enqueuing a failed head_render job admits a fresh retry job idempotently."""
+    t0 = 1_798_417_000.0
+    running_job = {
+        "id": "job-waves-running",
+        "job_type": "head_render",
+        "status": "running",
+        "stage": "rendering",
+        "created_at": _iso(t0),
+        "updated_at": _iso(t0 + 240.0),
+        "error": None,
+        "payload": {"user_ref": "auth_15cea000", "hairstyle_id": "waves", "hair_color": "black"},
+    }
+    repo = _wire_repo([running_job])
+    cfg = _make_cfg()
+    scaler = RunPodAutoscaler(cfg=cfg, store=repo)
+    live_pods = [
+        {
+            "id": "pod-running-waves",
+            "name": "a2-worker-as-20261228_001000",
+            "costPerHr": 0.79,
+            "machine": {"gpuDisplayName": GPU_A40},
+            "desiredStatus": "RUNNING",
+        }
+    ]
+    terminated: List[str] = []
+    monkeypatch.setattr("approach2_engine.autoscaler._list_live_pods", lambda _k: list(live_pods))
+    monkeypatch.setattr(
+        "approach2_engine.autoscaler._terminate_runpod_worker",
+        lambda _k, pid: terminated.append(pid),
+    )
+
+    # 300s after pod spawn, waves is actively running -> MUST NOT terminate
+    s_run = scaler.reconcile_once_sync(now=t0 + 300.0)
+    assert terminated == []
+    assert "pod-running-waves" in scaler._managed_pods
+
+    # Simulate failure of waves -> POST /v2/avatar/{id}/head admits fresh retry & dedupes repeat taps
+    repo.use_supabase = False
+    repo.update_job("job-waves-running", {"status": "failed", "stage": "failed", "error": "interrupted by pod termination"})
+    app = create_app(
+        config=EngineConfig(supabase_url="", supabase_service_key="", gemini_api_key="", vlm_provider="none"),
+        repo=repo,
+    )
+    post_head = next(
+        r.endpoint for r in app.routes
+        if getattr(r, "path", None) == "/v2/avatar/{avatar_id}/head"
+        and "POST" in (getattr(r, "methods", None) or set())
+    )
+    req = HeadRenderRequest(
+        user_ref="auth_15cea000",
+        avatar_id="av_auth_15cea000",
+        base_head_plate_uri="r2://ai-wardrobe/captures/auth_15cea000/head.jpg",
+        hairstyle_id="waves",
+        hair_color="black",
+    )
+    r1 = post_head("av_auth_15cea000", req)
+    r2 = post_head("av_auth_15cea000", req)
+    assert r1.job_id != "job-waves-running"
+    assert r2.job_id == r1.job_id
+    assert r1.status == "pending"
+
+

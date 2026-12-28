@@ -109,10 +109,23 @@ STYLE_PROMPT_TUNING: Dict[str, Dict[str, Any]] = {
         "ref_weight": None,
     },
     "man_bun_long": {
+        # v107 autopsy (job 2f69020a, 2026-12-28): catalog definition ends with
+        # "or loose past shoulder"; under headshot-only conditioning Qwen obeyed
+        # that clause and draped loose black hair down both sides of the neck/
+        # shoulders + zoomed in, pushing neckline_continuity to 0.1713 (>0.16).
+        # Override the prompt definition so all hair stays pulled back & up in
+        # the crown bun with zero loose hair on the neck/shoulders.
+        "definition_override": (
+            "long hair pulled completely back and up into a single tied bun at "
+            "the crown, zero loose hair hanging down"
+        ),
         "prompt": (
-            "all hair drawn back into a tied bun at the crown, clean scalp "
-            "visible in a tight swept-back pattern, short natural sideburn "
-            "edges, the beard is untouched"
+            "all hair slicked cleanly back and tied up into a single bun at the "
+            "crown/back of the head, no loose strands falling past the ears or "
+            "onto the neck or shoulders, clean hairline and short natural "
+            "sideburn edges, keep the exact same camera distance and framing "
+            "(no zoom-in), keep the original beard color and shape completely "
+            "unchanged"
         ),
         "ref_weight": None,
     },
@@ -125,9 +138,11 @@ STYLE_PROMPT_TUNING: Dict[str, Dict[str, Any]] = {
     },
     "waves": {
         "prompt": (
-            "shoulder-length hair with a visible S-shaped wave pattern falling "
-            "naturally around the head, hair may reach the shoulders but the "
-            "neck skin between jaw and collar stays visible and unchanged"
+            "medium shoulder-length hair with a visible S-shaped wave pattern "
+            "tucked naturally behind the ears and framing the sides of the head, "
+            "keep the exact same camera distance and framing (no zoom-in), "
+            "the front neck skin, jaw shadow, beard, and shoulders stay "
+            "completely visible and unchanged"
         ),
         "ref_weight": None,
     },
@@ -135,6 +150,7 @@ STYLE_PROMPT_TUNING: Dict[str, Dict[str, Any]] = {
 
 SEAM_MIN_IDENTITY_COSINE = 0.35  # generous: hairstyle rewrite legal, face swap not
 SEAM_MAX_NECKDELTA_MEAN = 0.16  # mean |ΔRGB| across the neck band vs base
+HEAD_RENDER_SEAM_RETRY_SEED_OFFSET = 137  # alternate seed for single seam-fail retry
 
 
 def is_auth_user_ref(user_ref: Any) -> bool:
@@ -302,25 +318,29 @@ def _split_plates(
 
 
 def _hair_prompt(style: Dict[str, Any], color: str) -> str:
-    """Build the Track-1 headshot-only edit prompt: catalog definition + tuned
-    per-style geometry fragment + colorway + preservation lock (v105 tuning
-    pass, zero exemplar style references)."""
-    lines = _definition_lines(style.get("definition", ""))
-    defn = "; ".join(lines) if lines else "natural realistic men's haircut"
+    """Build the Track-1 headshot-only edit prompt: catalog definition (or
+    style-specific disambiguated override) + tuned per-style geometry fragment
+    + colorway + preservation lock (v107 tuning pass, zero exemplar refs)."""
+    tuning = STYLE_PROMPT_TUNING.get(str(style.get("id") or ""), {})
+    override = str(tuning.get("definition_override") or "").strip()
+    if override:
+        defn = override
+    else:
+        lines = _definition_lines(style.get("definition", ""))
+        defn = "; ".join(lines) if lines else "natural realistic men's haircut"
     color_txt = COLOR_PROMPT.get(str(color or "").strip().lower(), str(color or "natural"))
-    fragment = str(
-        STYLE_PROMPT_TUNING.get(str(style.get("id") or ""), {}).get("prompt", "")
-    ).strip()
+    fragment = str(tuning.get("prompt", "")).strip()
     fragment_txt = f" Styling detail: {fragment}." if fragment else ""
     return (
         "Edit this portrait photo: give the person exactly this hairstyle "
-        f"— {defn} — with {color_txt} hair color. Keep the face, skin tone, "
-        "facial hair, expression, head pose, camera framing and background "
-        "pixel-identical to the input photo. Realistic photographic "
-        "hair texture (no illustration, no wig edge, no helmet shape)."
-        f"{fragment_txt} Only the hair above the neckline changes. The neck, "
-        "jaw shadow and shoulders below the neckline must stay exactly as in "
-        "the input photo."
+        f"— {defn} — with {color_txt} hair color. Preserve the exact original "
+        "camera distance, crop, and subject scale (do not zoom in or reframe). "
+        "Keep the face, skin tone, facial hair, expression, head pose, camera "
+        "framing and background pixel-identical to the input photo. Realistic "
+        "photographic hair texture (no illustration, no wig edge, no helmet "
+        f"shape).{fragment_txt} Only the hair above the neckline changes. The "
+        "neck, jaw shadow and shoulders below the neckline must stay exactly "
+        "as in the input photo."
     )
 
 
@@ -602,9 +622,10 @@ def run_head_render(
     prompt = _hair_prompt(style, hair_color)
     neg = _hair_neg_prompt()
     seed = int(payload.get("seed") or 42)
-    try:
+
+    def _run_edit_attempt(attempt_prompt: str, attempt_seed: int) -> np.ndarray:
         # Headshot-only conditioning (`ref_mode='single'`, `len(refs) == 1`):
-        # user headshot + v105 per-style prompt conditioning, zero exemplar refs.
+        # user headshot + v107 per-style prompt conditioning, zero exemplar refs.
         #
         # quant_mode='int8' (mosaic-free steering, POSE_TRACK1 evidence
         # 2026-12-02 attempt 34b): plain NF4 produces full-frame Van-Gogh
@@ -624,15 +645,18 @@ def run_head_render(
             ),
         }
         try:
-            out = worker.track1_qwen._run_multiref_edit(
+            return worker.track1_qwen._run_multiref_edit(
                 [Image.fromarray(r) for r in refs],
-                prompt,
-                seed=seed,
+                attempt_prompt,
+                seed=attempt_seed,
                 width=min(1024, max(256, int(base_rgb.shape[1]))),
                 height=min(1024, max(256, int(base_rgb.shape[0]))),
             )
         finally:
             worker.track1_qwen.debug_flags = prev_flags
+
+    try:
+        out = _run_edit_attempt(prompt, seed)
     except Exception as render_exc:
         return {
             "status": "failed",
@@ -646,6 +670,7 @@ def run_head_render(
             "error": "HEAD_RENDER_GENERATION_FAILED",
         }
 
+    attempts = 1
     seam = {"pass": True, "checks": [], "skipped": True}
     if seam_check:
         try:
@@ -657,6 +682,41 @@ def run_head_render(
             except Exception:
                 pass
         seam = _run_seam_check(worker.track1_qwen, base_rgb, out, perc_base)
+        if not seam.get("pass"):
+            # v107: retry ONCE with a fresh seed and explicit framing/neck-lock
+            # reminder before failing the job with SEAM_CHECK_FAILED. Keeps the
+            # 0.16 neckline seam gate strictly enforced (bad plates never ship).
+            retry_prompt = (
+                f"{prompt} Strict framing lock: keep the exact input scale, "
+                "neck, shoulders, and beard pixel-identical; do not zoom in "
+                "or let hair cover the neck."
+            )
+            retry_seed = seed + HEAD_RENDER_SEAM_RETRY_SEED_OFFSET
+            try:
+                retry_out = _run_edit_attempt(retry_prompt, retry_seed)
+                attempts = 2
+                retry_seam = _run_seam_check(worker.track1_qwen, base_rgb, retry_out, perc_base)
+                if retry_seam.get("pass"):
+                    out = retry_out
+                    seam = retry_seam
+                else:
+                    # Keep whichever attempt had the tighter neckline delta for diagnostics
+                    prev_delta = next(
+                        (c.get("value", 1.0) for c in (seam.get("checks") or []) if c.get("name") == "neckline_continuity"),
+                        1.0,
+                    )
+                    new_delta = next(
+                        (c.get("value", 1.0) for c in (retry_seam.get("checks") or []) if c.get("name") == "neckline_continuity"),
+                        1.0,
+                    )
+                    if new_delta <= prev_delta:
+                        out = retry_out
+                        seam = retry_seam
+            except Exception as retry_exc:
+                try:
+                    print(f"WARN head_render seam-retry failed for job={job_id}: {retry_exc}")
+                except Exception:
+                    pass
         if not seam.get("pass"):
             # Spec seam rule: job FAILS with SEAM_CHECK_FAILED; the app keeps
             # the previous head + retries once — a bad plate never ships.
@@ -686,6 +746,7 @@ def run_head_render(
                     "progress_message": "SEAM_CHECK_FAILED",
                     "hairstyle_id": hairstyle_id,
                     "hair_color": hair_color,
+                    "attempts": attempts,
                     # v105 diagnostics: full seam vector in one glance —
                     # neckline_continuity < max and identity_arcface >= min.
                     # A mosaic-render failure shows neckline >> 0.16 with no
@@ -694,6 +755,7 @@ def run_head_render(
                     # low while neckline stays tight.
                     "seam_vector": {
                         **seam_vector,
+                        "attempts": attempts,
                         "quant_mode": str(
                             getattr(
                                 worker.track1_qwen,
@@ -746,6 +808,7 @@ def run_head_render(
             "head_plate_uri": head_uri,
             "composite_uri": composite_uri,
             "seam_check": bool(seam.get("pass")),
+            "attempts": attempts,
             "render_mode": "qwen_edit",
             "hairstyle_id": hairstyle_id,
             "hair_color": hair_color,

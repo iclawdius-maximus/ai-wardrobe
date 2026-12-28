@@ -288,6 +288,56 @@ def test_head_render_seam_fail_semantics():
     assert not any(k.startswith("hair_plates/_seam_debug/") for k in saved)
 
 
+def test_man_bun_prompt_excludes_loose_past_shoulder_and_locks_framing():
+    """v107 regression: man_bun_long must not feed the contradictory 'or loose
+    past shoulder' text to Qwen (caused loose hair across neck -> 0.1713 seam fail)."""
+    style = hair_styles.resolve_style("man_bun_long")
+    assert style is not None
+    prompt = hair_render._hair_prompt(style, "black")
+    assert "loose past shoulder" not in prompt.lower()
+    assert "tied bun" in prompt.lower()
+    assert "no zoom-in" in prompt.lower() or "do not zoom in" in prompt.lower()
+
+
+def test_head_render_retries_once_on_seam_fail_and_passes():
+    """v107 regression: a single seam-check retry with fresh seed rescues a
+    borderline drift without relaxing the 0.16 neckline gate."""
+    rgb = _person_rgb()
+    bad = np.full_like(rgb, 255)
+    bad[: rgb.shape[0] // 3] = (10, 250, 10)
+    worker = FakeWorker(images={"https://cdn.test/base.png": rgb})
+    worker.perception = _person_perc()
+
+    seen_seeds = []
+
+    def fake_edit(images, prompt, *, seed=42, width=1024, height=1024):
+        seen_seeds.append(seed)
+        if len(seen_seeds) == 1:
+            return bad
+        return np.array(images[0], dtype=np.uint8)
+
+    worker.track1_qwen = type("T", (), {"_run_multiref_edit": staticmethod(fake_edit), "debug_flags": {}})()
+    saved: dict = {}
+    worker._save_and_upload_png_at_path = lambda arr, job_id, fname, remote_path: _stub_upload(saved, remote_path)
+    outcome = hair_render.run_head_render(
+        worker,
+        "job-retry-pass",
+        {
+            "user_ref": "auth_u1",
+            "avatar_id": "av_u1_mode3a",
+            "base_head_plate_uri": "https://cdn.test/base.png",
+            "hairstyle_id": "man_bun_long",
+            "hair_color": "black",
+            "seam_check": True,
+        },
+    )
+    assert outcome["status"] == "complete"
+    assert outcome["result"]["seam_check"] is True
+    assert outcome["result"]["attempts"] == 2
+    assert len(seen_seeds) == 2
+    assert seen_seeds[1] == seen_seeds[0] + hair_render.HEAD_RENDER_SEAM_RETRY_SEED_OFFSET
+
+
 def test_head_render_unknown_style_fails_clean():
     worker = FakeWorker()
     outcome = hair_render.run_head_render(
