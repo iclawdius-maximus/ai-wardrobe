@@ -37,7 +37,11 @@ import { requestR2SignedUrl, R2_DEFAULT_TTL_SECONDS } from '../../../lib/approac
 import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
 import { HEAD_RENDER_JOB_TYPE, enqueueHeadRenderJob } from './hairJobs';
 import { isAuthenticatedHairRef } from './hairPreferences';
-import { uploadUserHeadshot, type UserHeadshot } from './hairHeadshot';
+import {
+  resetVerifiedHeadshotCache,
+  uploadUserHeadshot,
+  type UserHeadshot,
+} from './hairHeadshot';
 import { loadAvatarPlates } from './hairSegmentation';
 import type { AvatarProfile } from '../types';
 
@@ -254,6 +258,7 @@ export async function clearHairCardCache(): Promise<void> {
   inflight.clear();
   cacheLoaded = false;
   cacheLoadPromise = null;
+  resetVerifiedHeadshotCache();
   for (const listener of sessionResetListeners) {
     try {
       listener();
@@ -482,23 +487,23 @@ export async function hydrateHairCard(
       return;
     }
 
-    // Stable model/base URL for the job (worker-downloadable). The headshot
-    // upload is once-per-user; until it lands, keep the card pending and
-    // let the next view retry the enqueue.
-    const remoteBase = await uploadUserHeadshot(userRef, headshot);
-    if (!remoteBase) return;
-
-    // Base image priority: the avatar's segmented head plate (exact
-    // neckline mask) when present, else the headshot crop itself.
-    let baseUri = remoteBase;
-    try {
-      const plates = await loadAvatarPlates(avatar.avatarId);
-      if (plates.platesSegmented && plates.headPlateUri) {
-        baseUri = plates.headPlateUri;
+    // Base image priority for deck headshot cards: the verified/uploaded
+    // neckline-up headshot crop (`captures/auth_<uid>/hair_headshot_*.jpg`,
+    // 720px wide, undistorted aspect with real shoulders/background — never
+    // squashed by the worker's 1024px clamp), falling back to the segmented
+    // head plate (`plates/auth_<uid>/head.png`) only if headshot upload fails.
+    let baseUri: string | null = await uploadUserHeadshot(userRef, headshot);
+    if (!baseUri) {
+      try {
+        const plates = await loadAvatarPlates(avatar.avatarId, userRef);
+        if (plates.platesSegmented && plates.headPlateUri) {
+          baseUri = plates.headPlateUri;
+        }
+      } catch {
+        // plate read failure → stay pending
       }
-    } catch {
-      // plate read failure → headshot crop base is correct
     }
+    if (!baseUri) return;
 
     const jobId = await enqueueHeadRenderJob({
       userRef,
@@ -582,6 +587,7 @@ export function resetHairCardSessionState(): void {
   inflight.clear();
   cacheLoaded = false;
   cacheLoadPromise = null;
+  resetVerifiedHeadshotCache();
   for (const listener of sessionResetListeners) {
     try {
       listener();

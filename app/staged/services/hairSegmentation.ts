@@ -23,6 +23,10 @@
 
 import { supabase } from '../../../lib/supabase';
 import { enqueueJob } from '../../../lib/approach2/queue';
+import {
+  buildCanonicalR2Uri,
+  requestR2SignedUrl,
+} from '../../../lib/approach2/r2Storage';
 import { ENGINE_BASE_URL, pollEngineOrSupabaseJob } from './stagedPipeline';
 import { withEnginePostTimeout } from './hairJobs';
 import { isAuthenticatedHairRef } from './hairPreferences';
@@ -41,9 +45,47 @@ export interface AvatarPlates {
 const SEGMENT_JOB_TYPE = 'avatar_plate_segmentation';
 const SEGMENT_TIMEOUT_MS = 480_000; // same budget class as the S2 avatar build
 
-/** Read the plate refs from the user's profile row (null-safe). */
+function extractAuthRef(avatarId: string, userRef?: string | null): string | null {
+  if (isAuthenticatedHairRef(userRef)) {
+    return userRef!.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  }
+  const trimmed = avatarId.trim();
+  const m = trimmed.match(/^av_(auth_[a-zA-Z0-9-]+?)(?:_mode[a-z0-9]+)?$/);
+  if (m?.[1] && isAuthenticatedHairRef(m[1])) {
+    return m[1].replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  }
+  return null;
+}
+
+function extractAuthUid(authRef: string | null): string | null {
+  if (!authRef || !authRef.startsWith('auth_')) return null;
+  const uid = authRef.slice('auth_'.length).trim();
+  return uid || null;
+}
+
+function canonicalPlateR2Uri(key: string): string {
+  if (typeof buildCanonicalR2Uri === 'function') {
+    return buildCanonicalR2Uri(key);
+  }
+  return `r2://ai-wardrobe/${key.replace(/^\/+/, '')}`;
+}
+
+/**
+ * Read the plate refs for the user's avatar (null-safe).
+ *
+ * 1. Queries `public.profiles` by `id = <auth uid>` (the real primary key on
+ *    `profiles`; `profiles.avatar_id` does not exist in production Postgres).
+ *    Falls back to legacy `avatar_id` lookup only when no `id` row exists
+ *    (preserves test mocks keyed on `avatarId`).
+ * 2. When the profile row does not yet record `plates_segmented = true` (the
+ *    worker writes plates directly to R2 `plates/auth_<uid>/head.png` without
+ *    mutating `profiles`), probes R2 directly via `r2-signed-url`
+ *    (`checkExists: true`) so existing segmented head plates are discovered
+ *    and reused without redundant segmentation jobs.
+ */
 export async function loadAvatarPlates(
   avatarId: string,
+  userRef?: string | null,
 ): Promise<AvatarPlates> {
   const clean = avatarId.trim();
   const empty: AvatarPlates = {
@@ -51,45 +93,98 @@ export async function loadAvatarPlates(
     bodyPlateUri: null,
     platesSegmented: false,
   };
-  if (!clean) return empty;
+  const authRef = extractAuthRef(clean, userRef);
+  const authUid = extractAuthUid(authRef);
+  if (!clean && !authRef) return empty;
+
   try {
-    const res = await supabase
-      .from('profiles')
-      .select('head_plate_uri, body_plate_uri, plates_segmented')
-      .eq('avatar_id', clean)
-      .maybeSingle();
-    const data = res.data as
-      | {
-          head_plate_uri?: string | null;
-          body_plate_uri?: string | null;
-          plates_segmented?: boolean;
-        }
-      | null;
-    if (res.error || !data) return empty;
-    return {
-      headPlateUri: data.head_plate_uri ?? null,
-      bodyPlateUri: data.body_plate_uri ?? null,
-      platesSegmented: Boolean(data.plates_segmented),
+    type ProfilePlateRow = {
+      head_plate_uri?: string | null;
+      body_plate_uri?: string | null;
+      plates_segmented?: boolean;
     };
+    let data: ProfilePlateRow | null = null;
+    let matchedProfileRow = false;
+
+    if (authUid) {
+      const res = await supabase
+        .from('profiles')
+        .select('head_plate_uri, body_plate_uri, plates_segmented')
+        .eq('id', authUid)
+        .maybeSingle();
+      if (!res.error && res.data) {
+        data = res.data as unknown as ProfilePlateRow;
+        matchedProfileRow = true;
+      }
+    }
+
+    if (!matchedProfileRow && clean) {
+      const res = await supabase
+        .from('profiles')
+        .select('head_plate_uri, body_plate_uri, plates_segmented')
+        .eq('avatar_id', clean)
+        .maybeSingle();
+      if (!res.error && res.data) {
+        data = res.data as unknown as ProfilePlateRow;
+      }
+    }
+
+    if (data?.plates_segmented && data.head_plate_uri) {
+      return {
+        headPlateUri: data.head_plate_uri ?? null,
+        bodyPlateUri: data.body_plate_uri ?? null,
+        platesSegmented: true,
+      };
+    }
   } catch {
-    return empty;
+    // Fall through to direct R2 plate existence probe below.
   }
+
+  // Worker output-contract probe: `avatar_plate_segmentation` writes
+  // `plates/auth_<uid>/head.png` + `body.png` directly to private R2.
+  if (authRef && typeof requestR2SignedUrl === 'function') {
+    try {
+      const headKey = `plates/${authRef}/head.png`;
+      const headProbe = await requestR2SignedUrl({
+        key: headKey,
+        method: 'GET',
+        checkExists: true,
+      });
+      if (headProbe.status === 'ok') {
+        const bodyKey = `plates/${authRef}/body.png`;
+        return {
+          headPlateUri: canonicalPlateR2Uri(headKey),
+          bodyPlateUri: canonicalPlateR2Uri(bodyKey),
+          platesSegmented: true,
+        };
+      }
+    } catch {
+      // Offline / unreachable: return unsegmented
+    }
+  }
+
+  return empty;
 }
 
 /** Persist plate refs on the profile row after a successful split. */
-export async function saveAvatarPlates(avatarId: string, plates: AvatarPlates): Promise<void> {
+export async function saveAvatarPlates(
+  avatarId: string,
+  plates: AvatarPlates,
+  userRef?: string | null,
+): Promise<void> {
   const clean = avatarId.trim();
-  if (!clean) return;
+  const authUid = extractAuthUid(extractAuthRef(clean, userRef));
+  if (!clean && !authUid) return;
   try {
-    const { error } = await supabase
-      .from('profiles')
-      .update({
-        head_plate_uri: plates.headPlateUri,
-        body_plate_uri: plates.bodyPlateUri,
-        plates_segmented: plates.platesSegmented,
-        ...(plates.platesSegmented ? { plates_segmented_at: new Date().toISOString() } : {}),
-      })
-      .eq('avatar_id', clean);
+    const patch = {
+      head_plate_uri: plates.headPlateUri,
+      body_plate_uri: plates.bodyPlateUri,
+      plates_segmented: plates.platesSegmented,
+      ...(plates.platesSegmented ? { plates_segmented_at: new Date().toISOString() } : {}),
+    };
+    const { error } = authUid
+      ? await supabase.from('profiles').update(patch).eq('id', authUid)
+      : await supabase.from('profiles').update(patch).eq('avatar_id', clean);
     if (error) console.warn('[hairSegmentation] profile plate save failed:', error.message);
   } catch (e) {
     console.warn('[hairSegmentation] profile plate save threw:', e);
@@ -112,7 +207,7 @@ export async function queueAvatarPlateSegmentation(
     );
     throw new Error(AUTH_REQUIRED_FOR_PLATE_SEGMENTATION);
   }
-  const cached = await loadAvatarPlates(avatar.avatarId);
+  const cached = await loadAvatarPlates(avatar.avatarId, userRef);
   if (cached.platesSegmented && cached.headPlateUri && cached.bodyPlateUri) {
     return { alreadySegmented: true, jobId: null };
   }
@@ -173,7 +268,7 @@ export async function ensureAvatarSegmented(
   userRef?: string | null,
 ): Promise<AvatarPlates> {
   void avatar.subjectId;
-  const cached = await loadAvatarPlates(avatar.avatarId);
+  const cached = await loadAvatarPlates(avatar.avatarId, userRef);
   if (cached.platesSegmented && cached.headPlateUri && cached.bodyPlateUri) {
     return cached;
   }
@@ -213,6 +308,6 @@ export async function ensureAvatarSegmented(
     bodyPlateUri: body,
     platesSegmented: true,
   };
-  await saveAvatarPlates(avatar.avatarId, plates);
+  await saveAvatarPlates(avatar.avatarId, plates, userRef);
   return plates;
 }

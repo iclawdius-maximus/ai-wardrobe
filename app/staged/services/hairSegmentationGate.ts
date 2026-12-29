@@ -65,7 +65,7 @@ export async function enqueueHairApplyJobs(
     );
     throw new Error(AUTH_REQUIRED_FOR_HEAD_RENDER);
   }
-  const plates = await loadAvatarPlates(avatar.avatarId);
+  const plates = await loadAvatarPlates(avatar.avatarId, userRef);
   if (plates.platesSegmented && plates.headPlateUri) {
     const headJobId = await enqueueHeadRenderJob({
       userRef,
@@ -79,6 +79,11 @@ export async function enqueueHairApplyJobs(
   }
 
   // Unsegmented: queue the one-time plate split + the head render together.
+  const plateScope = userRef
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 64);
+  const expectedHeadPlateUri = `r2://ai-wardrobe/plates/${plateScope}/head.png`;
   const seg = await queueAvatarPlateSegmentation(avatar, userRef);
   if (seg.alreadySegmented) {
     // Race: plates landed between the read and the queue call — head job
@@ -87,7 +92,7 @@ export async function enqueueHairApplyJobs(
     const headJobId = await enqueueHeadRenderJob({
       userRef,
       avatarId: avatar.avatarId,
-      headPlateUri: '',
+      headPlateUri: expectedHeadPlateUri,
       bodyPlateUri: null,
       hairstyleId,
       hairColor,
@@ -98,7 +103,7 @@ export async function enqueueHairApplyJobs(
   const headJobId = await enqueueHeadRenderJob({
     userRef,
     avatarId: avatar.avatarId,
-    headPlateUri: '',
+    headPlateUri: expectedHeadPlateUri,
     bodyPlateUri: null,
     hairstyleId,
     hairColor,
