@@ -33,7 +33,9 @@ import {
 } from 'expo-image-manipulator';
 import { supabase } from '../../../lib/supabase';
 import {
+  buildCanonicalR2Uri,
   extractR2OrArtifactKey,
+  requestR2SignedUrl,
   uploadBytesToR2,
 } from '../../../lib/approach2/r2Storage';
 import { resolveApproach2StorageUri } from '../../../lib/approach2/storageUrls';
@@ -43,6 +45,33 @@ import { Platform } from 'react-native';
 import type { AvatarProfile } from '../types';
 
 const HEADSHOT_CACHE_KEY = '@ai_wardrobe_hair_headshot_v1';
+
+/** In-memory session cache of R2 object keys already verified live via HEAD.
+ * Prevents 25 parallel hydrateHairCard calls from repeating existence checks
+ * while still detecting server-side purges/GC on the first Generate tap of a
+ * session. */
+const verifiedRemoteHeadshotKeys = new Set<string>();
+
+/** Clear in-memory verified remote headshot keys (called on auth/session reset). */
+export function resetVerifiedHeadshotCache(): void {
+  verifiedRemoteHeadshotKeys.clear();
+}
+
+function safeExtractR2Key(uri: string | null | undefined): string | null {
+  if (typeof extractR2OrArtifactKey === 'function') {
+    return extractR2OrArtifactKey(uri);
+  }
+  if (!uri || typeof uri !== 'string') return null;
+  const m = uri.trim().match(/^r2:\/\/[a-z0-9-]+\/(.+?)(?:\?.*)?$/i);
+  return m?.[1] ?? null;
+}
+
+function safeCanonicalR2Uri(key: string): string {
+  if (typeof buildCanonicalR2Uri === 'function') {
+    return buildCanonicalR2Uri(key);
+  }
+  return `r2://ai-wardrobe/${key.replace(/^\/+/, '')}`;
+}
 
 /** Neckline-and-up crop: top band of the front capture. Standard staged
  * captures are head-centered portraits, so a top-strip crop of this
@@ -70,7 +99,7 @@ interface CacheShape {
  * for the same photo still hits cache, while a new photo key produces a fresh crop). */
 function headshotCacheKeyFor(avatar: AvatarProfile): string {
   const raw = avatar.frontImageUrl || avatar.avatarUri || avatar.localFrontUri || '';
-  const stableSource = extractR2OrArtifactKey(raw) || raw;
+  const stableSource = safeExtractR2Key(raw) || raw;
   return `${avatar.avatarId}|${stableSource}`;
 }
 
@@ -120,6 +149,26 @@ export function mergeRemoteHeadshotUri(
     cache[key] = { ...entry, remoteUri };
     await writeCache(cache);
   })();
+}
+
+/** Clear a stale/purged `remoteUri` from the cached headshot entry while keeping the local crop. */
+export async function clearRemoteHeadshotUri(avatar: AvatarProfile): Promise<void> {
+  const key = headshotCacheKeyFor(avatar);
+  const cache = await readCache();
+  const entry = cache[key];
+  if (!entry) return;
+  cache[key] = { ...entry, remoteUri: null };
+  await writeCache(cache);
+}
+
+/** Drop the cached headshot entry entirely so the next resolve re-crops from the avatar source. */
+export async function invalidateCachedHeadshot(avatar: AvatarProfile): Promise<void> {
+  const key = headshotCacheKeyFor(avatar);
+  const cache = await readCache();
+  if (key in cache) {
+    delete cache[key];
+    await writeCache(cache);
+  }
 }
 
 /**
@@ -238,7 +287,7 @@ export async function resolveUserHeadshot(
       const headshot: UserHeadshot = {
         localUri: cropped.uri,
         remoteUri: cached?.remoteUri ?? null,
-        sourceUri: localInputUri,
+        sourceUri: candidates[0],
         avatarId: avatar.avatarId,
       };
       cache[key] = { localUri: cropped.uri, remoteUri: headshot.remoteUri };
@@ -293,12 +342,42 @@ export async function resolveUserHeadshotWithRemoteFallback(
   return { headshot: null, avatar };
 }
 
+async function readLocalHeadshotBytes(
+  localUri: string,
+): Promise<ArrayBuffer | Uint8Array> {
+  try {
+    const resp = await fetch(localUri);
+    if (resp && resp.ok && typeof resp.arrayBuffer === 'function') {
+      const buf = await resp.arrayBuffer();
+      if (buf && buf.byteLength > 0) return buf;
+    }
+  } catch {
+    // Fall through to native Expo FileSystem read below.
+  }
+
+  try {
+    const { File } = require('expo-file-system');
+    if (typeof File === 'function') {
+      const f = new File(localUri);
+      if (typeof f.bytes === 'function') {
+        const bytes: Uint8Array = await f.bytes();
+        if (bytes && bytes.byteLength > 0) return bytes;
+      }
+    }
+  } catch {
+    // Re-throw below
+  }
+
+  throw new Error(`Unable to read local headshot bytes from ${localUri}`);
+}
+
 /**
- * Upload the crop (once per user+source) and return its public URL.
- * Called opportunistically before enqueueing a head_render job — the job
- * payload always prefers the stable remote URL; a local absolute path is
- * NOT pollable by a remote worker, so jobs wait until this upload lands.
- * Failure is retried on the next enqueue attempt (non-fatal by design).
+ * Upload the crop (once per user+source) and return its worker-readable URI.
+ * Called before enqueueing `head_render` jobs. When a cached `remoteUri` points
+ * to a managed R2/Supabase artifact key, verifies via `r2-signed-url`
+ * (`checkExists: true`, cached once per session) that the remote object still
+ * exists — if it was purged or GC'd, clears the stale cache entry and
+ * re-uploads `localUri` so workers never receive a 404 `base_head_plate_uri`.
  */
 export async function uploadUserHeadshot(
   userRef: string,
@@ -311,14 +390,54 @@ export async function uploadUserHeadshot(
     );
     return null;
   }
-  if (headshot.remoteUri) return headshot.remoteUri;
+
+  if (headshot.remoteUri) {
+    const remoteKey = safeExtractR2Key(headshot.remoteUri);
+    if (!remoteKey) {
+      // Non-R2 external URL (e.g. CDN or test fixture): keep as-is.
+      return headshot.remoteUri;
+    }
+    if (verifiedRemoteHeadshotKeys.has(remoteKey)) {
+      return safeCanonicalR2Uri(remoteKey);
+    }
+    if (typeof requestR2SignedUrl === 'function') {
+      const probe = await requestR2SignedUrl({
+        key: remoteKey,
+        method: 'GET',
+        checkExists: true,
+      });
+      if (probe.status === 'ok') {
+        verifiedRemoteHeadshotKeys.add(remoteKey);
+        return safeCanonicalR2Uri(remoteKey);
+      }
+      if (probe.status === 'unavailable') {
+        // Offline / mocked environment without functions client: preserve cached URI.
+        return headshot.remoteUri;
+      }
+      if (probe.status === 'not_found') {
+        console.warn(
+          '[hairHeadshot] cached remote headshot missing in R2 (purged/GC); re-uploading:',
+          remoteKey,
+        );
+        await clearRemoteHeadshotUri(headshotAvatarRef(headshot));
+      } else {
+        console.warn(
+          '[hairHeadshot] cached remote headshot verify failed; attempting re-upload:',
+          remoteKey,
+          probe.status,
+        );
+      }
+    } else {
+      return headshot.remoteUri;
+    }
+  }
+
   try {
     const clean = userRef.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
     // Auth-scoped captures prefix (matches authenticated SELECT RLS
     // `captures/auth_<uid>/%`).
     const path = `captures/${clean}/hair_headshot_${headshot.avatarId}.jpg`;
-    const resp = await fetch(headshot.localUri);
-    const bytes = await resp.arrayBuffer();
+    const bytes = await readLocalHeadshotBytes(headshot.localUri);
 
     // 1. Primary path: presigned PUT to private R2 bucket `ai-wardrobe`
     const r2Up = await uploadBytesToR2({
@@ -327,6 +446,7 @@ export async function uploadUserHeadshot(
       contentType: 'image/jpeg',
     });
     if (r2Up.ok) {
+      verifiedRemoteHeadshotKeys.add(r2Up.key || path);
       await mergeRemoteHeadshotUri(headshotAvatarRef(headshot), r2Up.canonicalUri);
       return r2Up.canonicalUri;
     }

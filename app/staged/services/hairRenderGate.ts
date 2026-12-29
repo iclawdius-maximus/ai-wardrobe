@@ -68,6 +68,7 @@ import {
   type HairCardRender,
 } from './hairCardHydration';
 import {
+  invalidateCachedHeadshot,
   resolveUserHeadshotWithRemoteFallback,
   uploadUserHeadshot,
   type UserHeadshot,
@@ -486,7 +487,7 @@ async function runTriggerHairPreviewGeneration(
   let alreadySegmented = false;
   const segKey = `${userRef}|${effectiveAvatar.avatarId}`;
   try {
-    const plates = await loadAvatarPlates(effectiveAvatar.avatarId);
+    const plates = await loadAvatarPlates(effectiveAvatar.avatarId, userRef);
     if (plates.platesSegmented && plates.headPlateUri) {
       alreadySegmented = true;
       queuedSegmentationByKey.delete(segKey);
@@ -522,15 +523,35 @@ async function runTriggerHairPreviewGeneration(
     );
   }
 
-  // Upload the headshot once for the batch so all 48 style × color enqueues
-  // share the same remote base URI without repeating uploads (routes through
-  // existing uploadUserHeadshot helper so R2/Supabase storage cutover stays intact).
+  // Verify (or upload) the headshot once for the batch so all style enqueues
+  // share a guaranteed-live remote base URI without repeating uploads or
+  // sending a purged/GC'd cached URI that fails worker HEAD_RENDER_BASE_UNREADABLE.
   let batchHeadshot = resolvedHeadshot;
-  if (!batchHeadshot.remoteUri) {
-    const uploadedUri = await uploadUserHeadshot(userRef, batchHeadshot);
-    if (uploadedUri) {
-      batchHeadshot = { ...batchHeadshot, remoteUri: uploadedUri };
+  let uploadedUri = await uploadUserHeadshot(userRef, batchHeadshot);
+  if (!uploadedUri) {
+    // Local cached crop may have vanished after a remote purge — re-crop fresh
+    // from the authoritative avatar photo and upload once.
+    try {
+      await invalidateCachedHeadshot(effectiveAvatar);
+      const uidFromRef = userRef.startsWith('auth_') ? userRef.slice(5) : null;
+      const refreshed = await resolveUserHeadshotWithRemoteFallback(
+        effectiveAvatar,
+        uidFromRef,
+      );
+      if (refreshed.headshot) {
+        batchHeadshot = refreshed.headshot;
+        if (refreshed.avatar) effectiveAvatar = refreshed.avatar;
+        uploadedUri = await uploadUserHeadshot(userRef, batchHeadshot);
+      }
+    } catch {
+      // Best-effort recovery; hydrateHairCard handles missing remoteBase calmly.
     }
+  }
+  if (uploadedUri) {
+    batchHeadshot = { ...batchHeadshot, remoteUri: uploadedUri };
+  } else {
+    // Never pass a stale unverified remoteUri down to hydrateHairCard.
+    batchHeadshot = { ...batchHeadshot, remoteUri: null };
   }
 
   // Step (b): enqueue head_render ONLY for the chosen Q1 hair color across

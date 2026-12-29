@@ -1044,10 +1044,22 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
                 hair_color=req.hair_color,
                 estimated_sec=90,
             )
+        base_head_plate_uri = str(req.base_head_plate_uri or "").strip()
+        if store.r2_connected and getattr(store, "r2", None) is not None:
+            try:
+                from approach2_worker.r2_client import extract_r2_key as _extract_r2_key
+
+                base_key = _extract_r2_key(base_head_plate_uri, include_legacy_supabase=True)
+                if base_key and store.r2.head_object(base_key) is None:
+                    fallback_plate_key = f"plates/{user_ref}/head.png"
+                    if store.r2.head_object(fallback_plate_key) is not None:
+                        base_head_plate_uri = store.r2.canonical_uri(fallback_plate_key)
+            except Exception:
+                pass
         payload: Dict[str, Any] = {
             "user_ref": user_ref,
             "avatar_id": aid,
-            "base_head_plate_uri": req.base_head_plate_uri,
+            "base_head_plate_uri": base_head_plate_uri,
             "hairstyle_id": req.hairstyle_id,
             "hair_color": req.hair_color,
             "seam_check": req.seam_check,

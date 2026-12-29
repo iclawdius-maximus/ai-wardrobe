@@ -54,6 +54,18 @@ R2_URI_RE = re.compile(
 # `hair_plates/` and `plates/` are path-probed by uid and may not have DB marker rows.
 PROTECTED_PREFIXES = ("worker/", "hair_plates/", "plates/")
 
+
+def _is_protected_orphan_path(path: str) -> bool:
+    clean = (path or "").lstrip("/")
+    if any(clean.startswith(pref) for pref in PROTECTED_PREFIXES):
+        return True
+    # Auth-scoped headshot crops (`captures/auth_<uid>/hair_headshot_*.jpg`) are
+    # referenced only in client AsyncStorage caches and must not be orphan-swept
+    # out from under active users.
+    if clean.startswith("captures/auth_") and "/hair_headshot_" in clean:
+        return True
+    return False
+
 # KNOWN_BUGS evidence window: the newest N pod logs are always kept.
 POD_LOG_KEEP_NEWEST = 24
 
@@ -468,7 +480,7 @@ class StorageGC:
                 if (bucket, o["path"]) in refs:
                     kept += 1
                     continue
-                if any(o["path"].startswith(pref) for pref in PROTECTED_PREFIXES):
+                if _is_protected_orphan_path(o["path"]):
                     kept += 1
                     continue
                 ts = _parse_ts(o["updated"])

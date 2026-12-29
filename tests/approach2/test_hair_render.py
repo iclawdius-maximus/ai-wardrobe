@@ -439,3 +439,55 @@ def test_engine_admission_rejects_non_auth_hair_enqueues():
         )
         assert r_plates.status_code == 403
         assert "SEGMENT_AUTH_REQUIRED" in r_plates.text
+
+
+def test_storage_gc_protects_auth_hair_headshot_crops():
+    from approach2_engine.storage_gc import _is_protected_orphan_path
+
+    assert _is_protected_orphan_path(
+        "captures/auth_15cea000-58b0-4c1b-b2ee-eb45f5ea9a9d/hair_headshot_av_auth_15cea000.jpg"
+    )
+    assert _is_protected_orphan_path("plates/auth_15cea000/head.png")
+    assert _is_protected_orphan_path("hair_plates/auth_15cea000/quiff@dark_brown.png")
+    assert _is_protected_orphan_path("worker/a2_worker_bundle_v108.zip")
+    # Regular unreferenced anon captures are still eligible for orphan sweep
+    assert not _is_protected_orphan_path("captures/subj_anon_123/front.jpg")
+    assert not _is_protected_orphan_path("captures/auth_15cea000/trace_123_app_boot.json")
+
+
+def test_engine_head_admission_substitutes_live_plate_when_base_missing_in_r2():
+    from fastapi.testclient import TestClient
+    from approach2_engine.app import create_app
+
+    app = create_app()
+    store = app.state.store
+
+    class FakeR2:
+        is_configured = True
+        bucket = "ai-wardrobe"
+
+        def head_object(self, key: str):
+            if key == "plates/auth_u1/head.png":
+                return {"content_length": 123456}
+            return None
+
+        def canonical_uri(self, key: str) -> str:
+            return f"r2://{self.bucket}/{key.lstrip('/')}"
+
+    store.r2 = FakeR2()
+    client = TestClient(app)
+    r = client.post(
+        "/v2/avatar/av_auth_u1/head",
+        json={
+            "user_ref": "auth_u1",
+            "avatar_id": "av_auth_u1",
+            "base_head_plate_uri": "r2://ai-wardrobe/captures/auth_u1/hair_headshot_av_auth_u1.jpg",
+            "hairstyle_id": "quiff",
+            "hair_color": "dark_brown",
+        },
+    )
+    assert r.status_code == 200
+    jid = r.json()["job_id"]
+    job = store.get_job(jid)
+    assert job is not None
+    assert job["payload"]["base_head_plate_uri"] == "r2://ai-wardrobe/plates/auth_u1/head.png"
