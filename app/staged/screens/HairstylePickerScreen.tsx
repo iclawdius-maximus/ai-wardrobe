@@ -29,6 +29,10 @@ import {
   type HairTexture,
 } from '../services/hairQuestionnaire';
 import {
+  RECOMMENDED_BADGE_LABEL,
+  getRecommendedHairstyleSet,
+} from '../services/hairRecommendations';
+import {
   applyHairChoice,
   isAuthenticatedHairRef,
   loadHairPrefs,
@@ -76,11 +80,14 @@ import type { AvatarProfile } from '../types';
 /** Visible OTA delivery marker (Outfit Gen v1 / Style Prefs v1 convention). */
 export const HAIR_PICKER_MARKER = 'Hair v1.2 · Avatar Hairstyles';
 
+/** Number of columns in the scrollable hairstyle catalog grid. */
+export const HAIR_PICKER_GRID_COLUMNS = 2;
+
 const DECK_MARKER = 'Hair v1.2';
 const RENDER_POLL_INTERVAL_MS = 8_000;
 
 type PickerPhase =
-  | 'deck' // the swipeable per-user headshot deck (IMMEDIATE — opens before hydration)
+  | 'deck' // the scrollable two-column per-user headshot grid (IMMEDIATE — opens before hydration)
   | 'applying' // apply in flight (persist + enqueue)
   | 'queued'; // apply jobs queued, worker pending (visible queued state)
 
@@ -100,8 +107,15 @@ export function HairstylePickerScreen({
   subjectId,
   avatar,
 }: HairstylePickerScreenProps) {
-  const { width, height } = useWindowDimensions();
-  const cardW = width;
+  const { width } = useWindowDimensions();
+  const gridCardW = Math.max(
+    120,
+    Math.floor(
+      (width - SPACING.page * 2 - SPACING.grid) / HAIR_PICKER_GRID_COLUMNS,
+    ),
+  );
+  const gridCardH = Math.round(gridCardW * 1.32);
+  const gridRowH = gridCardH + SPACING.grid;
   const { session, loading: authLoading } = useOptionalAuth();
   const authUid = session?.user?.id ?? null;
   const keepAliveSubjectId = authUid
@@ -212,6 +226,10 @@ export function HairstylePickerScreen({
     [hairProfile],
   );
   const selectedGenerationColor = hairProfile.hairColor;
+  const recommendedStyleIds = useMemo(
+    () => getRecommendedHairstyleSet(hairProfile.faceShape),
+    [hairProfile.faceShape],
+  );
 
   const renderedCount = useMemo(
     () => countCompletedHairRenders(cardRenders),
@@ -239,9 +257,6 @@ export function HairstylePickerScreen({
     !questionnaireComplete;
   const isGenerating =
     generatingPreviews || (renderedCount === 0 && (generationTriggered || queuedPending));
-  const cardH = showGenerateButton || showCompleteProfileCta
-    ? Math.min(Math.round(width * 1.02), Math.round(height * 0.44))
-    : Math.round(width * 1.22);
 
   // Reset in-screen render map & gate state if the signed-in account changes.
   useEffect(() => {
@@ -300,8 +315,12 @@ export function HairstylePickerScreen({
         if (loaded.hairstyleId) {
           const loadedIndex = HAIRSTYLE_CATALOG.findIndex((s) => s.id === loaded.hairstyleId);
           if (loadedIndex >= 0) {
+            setIndex(loadedIndex);
             setChipByStyle((prev) => ({ ...prev, [loaded.hairstyleId]: loaded.hairColor || 'black' }));
-            requestAnimationFrame(() => flatRef.current?.scrollToOffset({ offset: loadedIndex * cardW, animated: false }));
+            const row = Math.floor(loadedIndex / HAIR_PICKER_GRID_COLUMNS);
+            requestAnimationFrame(() =>
+              flatRef.current?.scrollToOffset({ offset: row * gridRowH, animated: false }),
+            );
           }
         }
       } catch (err) {
@@ -652,18 +671,18 @@ export function HairstylePickerScreen({
     [authUid, subjectId],
   );
 
-  const onMomentumEnd = useCallback(
-    (e: { nativeEvent: { contentOffset: { x: number } } }) => {
-      const i = Math.max(0, Math.min(HAIRSTYLE_CATALOG.length - 1, Math.round(e.nativeEvent.contentOffset.x / cardW)));
-      setIndex(i);
-      const style = HAIRSTYLE_CATALOG[i];
+  const selectStyle = useCallback(
+    (styleIndex: number) => {
+      const clamped = Math.max(0, Math.min(HAIRSTYLE_CATALOG.length - 1, styleIndex));
+      setIndex(clamped);
+      const style = HAIRSTYLE_CATALOG[clamped];
       if (!style) return;
       setChipByStyle((prev) => ({
         ...prev,
         [style.id]: prev[style.id] ?? defaultDeckColor,
       }));
     },
-    [cardW, defaultDeckColor],
+    [defaultDeckColor],
   );
 
   const toggleFavorite = useCallback(
@@ -785,7 +804,10 @@ export function HairstylePickerScreen({
                         const i = HAIRSTYLE_CATALOG.findIndex((s) => s.id === sid);
                         if (i >= 0) {
                           setIndex(i);
-                          requestAnimationFrame(() => flatRef.current?.scrollToOffset({ offset: i * cardW }));
+                          const row = Math.floor(i / HAIR_PICKER_GRID_COLUMNS);
+                          requestAnimationFrame(() =>
+                            flatRef.current?.scrollToOffset({ offset: row * gridRowH, animated: true }),
+                          );
                         }
                       }}
                     >
@@ -802,140 +824,208 @@ export function HairstylePickerScreen({
             </View>
           )}
 
-          {/* PER-USER DECK (Hair v1.2 — zero exemplar photos): every card is
-              THE USER'S OWN headshot (neckline-up crop of the avatar photo)
-              with the card's hairstyle rendered onto it. Pending cards keep
-              the user base + calm text chip ('see it on you — rendering')
-              with ZERO style exemplar thumbnails. A failed render NEVER
-              replaces the base card. No avatar → clean placeholder + upload
-              hint (never an exemplar face). */}
+          {/* PER-USER TWO-COLUMN CATALOG GRID (Hair v1.2 — zero exemplar photos):
+              shows all 25 catalog styles in a scrollable two-column grid. Each
+              card uses THE USER'S OWN headshot base with the style rendered onto
+              it, plus a "Recommended" pill when the style matches the user's
+              selected `profiles.face_shape`. Pending cards keep the user base +
+              calm text chip ('see it on you — rendering'). A failed render NEVER
+              replaces the base card. No avatar → clean placeholder + upload hint. */}
           <FlatList
             ref={flatRef}
+            key="hair-grid-2col"
             testID="hair-deck"
             data={HAIRSTYLE_CATALOG}
             keyExtractor={(s) => s.id}
-            horizontal
-            pagingEnabled
-            showsHorizontalScrollIndicator={false}
-            onMomentumScrollEnd={onMomentumEnd}
-            getItemLayout={(_d, i) => ({ length: cardW, offset: cardW * i, index: i })}
+            numColumns={HAIR_PICKER_GRID_COLUMNS}
+            initialNumToRender={HAIRSTYLE_CATALOG.length}
+            style={styles.gridList}
+            contentContainerStyle={styles.gridContent}
+            columnWrapperStyle={styles.gridRow}
+            showsVerticalScrollIndicator={false}
+            extraData={{
+              index,
+              faceShape: hairProfile.faceShape,
+              chipByStyle,
+              cardRenders,
+              favKeys,
+              isGenerating,
+              headshot,
+              showGenerateButton,
+              showCompleteProfileCta,
+            }}
+            getItemLayout={(_d, rowIndex) => ({
+              length: gridRowH,
+              offset: gridRowH * rowIndex,
+              index: rowIndex,
+            })}
             renderItem={({ item: style, index: i }) => {
               const color = chipByStyle[style.id] ?? defaultDeckColor;
               const combo = `${style.id}@${color}`;
-              const isFav = favKeys.includes(`${style.id}@${color}`);
+              const isFav = favKeys.includes(combo);
+              const isSelected = i === index;
+              const isRecommended = recommendedStyleIds.has(style.id);
               const render = cardRenders[combo];
               const rendered = render?.status === 'completed' && render.imageUri;
               const pendingVisual = !rendered;
               const showRetry = render?.status === 'failed';
               return (
-                <View style={{ width: cardW }} testID={`hair-card-${style.id}`}>
-                  <View style={[styles.card, { height: cardH }]}>
-                    {/* BASE: strictly the user's own headshot (identical across cards).
-                        No avatar: clean studio placeholder with upload prompt (zero exemplar faces). */}
-                    {headshot ? (
-                      <Image
-                        source={{ uri: headshot.localUri }}
-                        style={styles.cardImage}
-                        contentFit="cover"
-                        testID={`hair-card-base-${style.id}`}
-                      />
-                    ) : (
-                      <View style={styles.noAvatarPlaceholder} testID={`hair-card-no-avatar-${style.id}`}>
-                        <Text style={styles.noAvatarStyleLabel}>{style.name}</Text>
-                        <Text style={styles.noAvatarHint}>{HAIR_HEADSHOT_UPLOAD_HINT}</Text>
-                      </View>
-                    )}
-                    {/* COMPLETED: engine render of THIS style × color on the
-                        user's headshot — swaps over the base when present. */}
-                    {rendered && render?.imageUri != null && (
-                      <Image
-                        source={{ uri: render.imageUri }}
-                        style={styles.cardImage}
-                        contentFit="cover"
-                        testID={`hair-card-render-${style.id}`}
-                      />
-                    )}
-                    {/* PENDING overlay: calm text chip only over the user's own
-                        clean headshot base (zero exemplar thumbnails). */}
-                    {pendingVisual && headshot != null && (
-                      <View style={styles.cardPendingLayer} pointerEvents="box-none">
-                        <View style={styles.pendingChip} testID={`hair-card-pending-${style.id}`}>
-                          {!authLoading && !authUid ? (
-                            <>
-                              <Text style={styles.pendingText} numberOfLines={2}>
-                                Sign in to preview on you
-                              </Text>
-                              <Text style={styles.pendingSub} numberOfLines={2}>
-                                {style.name} · {hairColorLabel(color)}
-                              </Text>
-                            </>
-                          ) : showRetry ? (
-                            <>
-                              <Text style={styles.pendingText} numberOfLines={2}>
-                                Couldn't finish this preview
-                              </Text>
-                              <Text style={styles.pendingSub} numberOfLines={2}>
-                                Swipe and check back — it keeps retrying
-                              </Text>
-                            </>
-                          ) : isGenerating || render?.error?.startsWith('queued:') ? (
-                            <>
-                              <Text style={styles.pendingText} numberOfLines={2}>
-                                see it on you — rendering
-                              </Text>
-                              <Text style={styles.pendingSub} numberOfLines={2}>
-                                queued — renders when the engine is available
-                              </Text>
-                            </>
-                          ) : showGenerateButton ? (
-                            <>
-                              <Text style={styles.pendingText} numberOfLines={2}>
-                                Preview not generated yet
-                              </Text>
-                              <Text style={styles.pendingSub} numberOfLines={2}>
-                                Tap {HAIR_GENERATE_BUTTON_LABEL} below
-                              </Text>
-                            </>
-                          ) : showCompleteProfileCta ? (
-                            <>
-                              <Text style={styles.pendingText} numberOfLines={2}>
-                                Complete hair profile ({answeredQuestionCount}/3)
-                              </Text>
-                              <Text style={styles.pendingSub} numberOfLines={2}>
-                                Answer 3 quick questions to unlock preview generation
-                              </Text>
-                            </>
-                          ) : (
-                            <>
-                              <Text style={styles.pendingText} numberOfLines={2}>
-                                Not rendered yet
-                              </Text>
-                              <Text style={styles.pendingSub} numberOfLines={2}>
-                                Tap Apply to render this look
-                              </Text>
-                            </>
-                          )}
-                        </View>
-                      </View>
-                    )}
-                    <View style={styles.cardMeta}>
-                      <Text style={styles.cardName}>{style.name}</Text>
-                      <Text style={styles.cardDef} numberOfLines={2}>
-                        {style.definition}
+                <TouchableOpacity
+                  testID={`hair-card-${style.id}`}
+                  style={[
+                    styles.card,
+                    { width: gridCardW, height: gridCardH },
+                    isSelected && styles.cardSelected,
+                  ]}
+                  onPress={() => selectStyle(i)}
+                  activeOpacity={0.88}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={
+                    isRecommended
+                      ? `${style.name}, ${RECOMMENDED_BADGE_LABEL}`
+                      : style.name
+                  }
+                >
+                  {/* BASE: strictly the user's own headshot (identical across cards).
+                      No avatar: clean studio placeholder with upload prompt (zero exemplar faces). */}
+                  {headshot ? (
+                    <Image
+                      source={{ uri: headshot.localUri }}
+                      style={styles.cardImage}
+                      contentFit="cover"
+                      testID={`hair-card-base-${style.id}`}
+                    />
+                  ) : (
+                    <View
+                      style={styles.noAvatarPlaceholder}
+                      testID={`hair-card-no-avatar-${style.id}`}
+                    >
+                      <Text style={styles.noAvatarStyleLabel} numberOfLines={2}>
+                        {style.name}
                       </Text>
+                      <Text style={styles.noAvatarHint} numberOfLines={3}>
+                        {HAIR_HEADSHOT_UPLOAD_HINT}
+                      </Text>
+                    </View>
+                  )}
+                  {/* COMPLETED: engine render of THIS style × color on the
+                      user's headshot — swaps over the base when present. */}
+                  {rendered && render?.imageUri != null && (
+                    <Image
+                      source={{ uri: render.imageUri }}
+                      style={styles.cardImage}
+                      contentFit="cover"
+                      testID={`hair-card-render-${style.id}`}
+                    />
+                  )}
+                  {/* PENDING overlay: calm text chip only over the user's own
+                      clean headshot base (zero exemplar thumbnails). */}
+                  {pendingVisual && headshot != null && (
+                    <View style={styles.cardPendingLayer} pointerEvents="box-none">
+                      <View style={styles.pendingChip} testID={`hair-card-pending-${style.id}`}>
+                        {!authLoading && !authUid ? (
+                          <>
+                            <Text style={styles.pendingText} numberOfLines={2}>
+                              Sign in to preview
+                            </Text>
+                            <Text style={styles.pendingSub} numberOfLines={1}>
+                              {hairColorLabel(color)}
+                            </Text>
+                          </>
+                        ) : showRetry ? (
+                          <>
+                            <Text style={styles.pendingText} numberOfLines={2}>
+                              Couldn't finish preview
+                            </Text>
+                            <Text style={styles.pendingSub} numberOfLines={1}>
+                              Retrying shortly
+                            </Text>
+                          </>
+                        ) : isGenerating || render?.error?.startsWith('queued:') ? (
+                          <>
+                            <Text style={styles.pendingText} numberOfLines={2}>
+                              see it on you — rendering
+                            </Text>
+                            <Text style={styles.pendingSub} numberOfLines={1}>
+                              queued on engine
+                            </Text>
+                          </>
+                        ) : showGenerateButton ? (
+                          <>
+                            <Text style={styles.pendingText} numberOfLines={2}>
+                              Not generated yet
+                            </Text>
+                            <Text style={styles.pendingSub} numberOfLines={1}>
+                              Tap Generate below
+                            </Text>
+                          </>
+                        ) : showCompleteProfileCta ? (
+                          <>
+                            <Text style={styles.pendingText} numberOfLines={2}>
+                              Profile ({answeredQuestionCount}/3)
+                            </Text>
+                            <Text style={styles.pendingSub} numberOfLines={1}>
+                              Finish setup to generate
+                            </Text>
+                          </>
+                        ) : (
+                          <>
+                            <Text style={styles.pendingText} numberOfLines={2}>
+                              Not rendered yet
+                            </Text>
+                            <Text style={styles.pendingSub} numberOfLines={1}>
+                              Tap Apply to render
+                            </Text>
+                          </>
+                        )}
+                      </View>
+                    </View>
+                  )}
+                  {/* Top bar: Recommended pill (when face_shape matches) + favorite heart */}
+                  <View style={styles.cardTopBar} pointerEvents="box-none">
+                    <View style={styles.cardTopLeft} pointerEvents="none">
+                      {isRecommended && (
+                        <View
+                          style={styles.recommendedBadge}
+                          testID={`hair-recommended-badge-${style.id}`}
+                        >
+                          <Text style={styles.recommendedBadgeText} numberOfLines={1}>
+                            {RECOMMENDED_BADGE_LABEL}
+                          </Text>
+                        </View>
+                      )}
                     </View>
                     <TouchableOpacity
                       testID={`hair-fav-btn-${style.id}`}
                       style={[styles.heartBtn, isFav && styles.heartBtnActive]}
                       onPress={() => toggleFavorite(style.id, color)}
+                      hitSlop={{ top: 6, right: 6, bottom: 6, left: 6 }}
                       accessibilityRole="button"
                       accessibilityLabel={isFav ? 'Unfavorite hairstyle' : 'Favorite hairstyle'}
                     >
-                      <Text style={[styles.heartGlyph, isFav && styles.heartGlyphActive]}>{isFav ? '♥' : '♡'}</Text>
+                      <Text style={[styles.heartGlyph, isFav && styles.heartGlyphActive]}>
+                        {isFav ? '♥' : '♡'}
+                      </Text>
                     </TouchableOpacity>
-                    {i === index && <View style={styles.pageDotActive} />}
                   </View>
-                </View>
+                  <View style={styles.cardMeta}>
+                    <View style={styles.cardNameRow}>
+                      {isSelected && (
+                        <View
+                          style={styles.selectedDot}
+                          testID={`hair-card-selected-dot-${style.id}`}
+                        />
+                      )}
+                      <Text style={styles.cardName} numberOfLines={1}>
+                        {style.name}
+                      </Text>
+                    </View>
+                    <Text style={styles.cardDef} numberOfLines={2}>
+                      {style.definition}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
               );
             }}
           />
@@ -1072,7 +1162,7 @@ export function HairstylePickerScreen({
               )}
             </TouchableOpacity>
             <Text style={styles.deckHint} testID="hair-deck-hint">
-              Swipe for styles · {DECK_MARKER} · {RENDER_GATE_MARKER}
+              Tap a style to select · {DECK_MARKER} · {RENDER_GATE_MARKER}
             </Text>
           </View>
         </>
@@ -1198,44 +1288,102 @@ const styles = StyleSheet.create({
     color: STUDIO.ink,
     maxWidth: 90,
   },
+  gridList: {
+    flex: 1,
+  },
+  gridContent: {
+    paddingTop: SPACING.xs,
+    paddingBottom: SPACING.md,
+    gap: SPACING.grid,
+  },
+  gridRow: {
+    paddingHorizontal: SPACING.page,
+    gap: SPACING.grid,
+    justifyContent: 'flex-start',
+  },
   card: {
-    marginHorizontal: SPACING.page,
-    marginBottom: SPACING.sm,
     borderRadius: RADIUS.card,
     backgroundColor: STUDIO.surface,
     borderWidth: 1,
     borderColor: STUDIO.borderHairline,
     overflow: 'hidden',
   },
+  cardSelected: {
+    borderWidth: 2,
+    borderColor: STUDIO.accentBorder,
+  },
   cardImage: {
     ...StyleSheet.absoluteFillObject,
+  },
+  cardTopBar: {
+    position: 'absolute',
+    top: SPACING.xs,
+    left: SPACING.xs,
+    right: SPACING.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.xxs,
+  },
+  cardTopLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  recommendedBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+    backgroundColor: STUDIO.accentLime,
+    borderWidth: 1,
+    borderColor: STUDIO.accentBorder,
+    maxWidth: '100%',
+  },
+  recommendedBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+    color: STUDIO.inkOnLime,
   },
   cardMeta: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
-    padding: SPACING.md,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.xs,
     backgroundColor: STUDIO.cameraGlassBg,
   },
+  cardNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  selectedDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: STUDIO.accentLime,
+    borderWidth: 1,
+    borderColor: STUDIO.accentBorder,
+  },
   cardName: {
-    fontSize: 18,
+    flex: 1,
+    fontSize: 13.5,
     fontWeight: '700',
     color: STUDIO.ink,
-    letterSpacing: -0.3,
+    letterSpacing: -0.2,
   },
   cardDef: {
-    fontSize: 12,
+    fontSize: 10.5,
+    lineHeight: 13.5,
     color: STUDIO.inkSecondary,
     marginTop: 2,
   },
   heartBtn: {
-    position: 'absolute',
-    top: SPACING.sm,
-    right: SPACING.sm,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: STUDIO.cameraGlassBg,
     borderWidth: 1,
     borderColor: STUDIO.borderHairline,
@@ -1247,25 +1395,20 @@ const styles = StyleSheet.create({
     borderColor: STUDIO.accentBorder,
   },
   heartGlyph: {
-    fontSize: 20,
+    fontSize: 14,
     color: STUDIO.ink,
   },
   heartGlyphActive: {
     color: STUDIO.inkOnLime,
   },
-  pageDotActive: {
-    position: 'absolute',
-    top: SPACING.sm,
-    left: SPACING.sm,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: STUDIO.accentLime,
-  },
   bottomPanel: {
     paddingHorizontal: SPACING.page,
+    paddingTop: SPACING.xs,
     paddingBottom: SPACING.xl,
     gap: SPACING.xs,
+    borderTopWidth: 1,
+    borderTopColor: STUDIO.borderHairline,
+    backgroundColor: STUDIO.bg,
   },
   chipRow: {
     flexDirection: 'row',
@@ -1383,54 +1526,56 @@ const styles = StyleSheet.create({
   },
   cardPendingLayer: {
     ...StyleSheet.absoluteFillObject,
-    alignItems: 'flex-start',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.xs,
+    paddingTop: 34,
+    paddingBottom: 56,
   },
   noAvatarPlaceholder: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: SPACING.xl,
-    paddingBottom: 72,
+    paddingHorizontal: SPACING.sm,
+    paddingTop: 34,
+    paddingBottom: 56,
     backgroundColor: STUDIO.surface,
-    gap: SPACING.sm,
+    gap: SPACING.xxs,
   },
   noAvatarStyleLabel: {
     ...MONO_TEXT,
-    fontSize: 13,
+    fontSize: 10.5,
     fontWeight: '700',
-    letterSpacing: 1,
+    letterSpacing: 0.6,
     textTransform: 'uppercase',
     color: STUDIO.inkMuted,
     textAlign: 'center',
   },
   noAvatarHint: {
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 10.5,
+    lineHeight: 14,
     color: STUDIO.inkSecondary,
     textAlign: 'center',
   },
   pendingChip: {
-    position: 'absolute',
-    left: SPACING.sm,
-    right: SPACING.sm,
-    top: SPACING.md,
-    paddingVertical: 7,
-    paddingHorizontal: 12,
-    borderRadius: RADIUS.pill,
+    width: '100%',
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+    borderRadius: RADIUS.sm,
     backgroundColor: STUDIO.cameraGlassBg,
     borderWidth: 1,
     borderColor: STUDIO.borderHairline,
   },
   pendingText: {
     ...MONO_TEXT,
-    fontSize: 10.5,
+    fontSize: 9.5,
     fontWeight: '700',
-    letterSpacing: 0.6,
+    letterSpacing: 0.3,
     color: STUDIO.ink,
     textAlign: 'center',
   },
   pendingSub: {
-    fontSize: 10,
+    fontSize: 9,
     color: STUDIO.inkMuted,
     textAlign: 'center',
     marginTop: 1,
