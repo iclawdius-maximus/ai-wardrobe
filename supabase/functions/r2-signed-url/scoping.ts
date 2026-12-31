@@ -9,6 +9,7 @@ export type PresignMethod = 'GET' | 'PUT';
 
 export const ALLOWED_TOP_PREFIXES = new Set([
   'hair_plates',
+  'watch_assets',
   'plates',
   'captures',
   'jobs',
@@ -155,6 +156,16 @@ export async function authorizeKeyAccess(params: {
       return { allowed: false, reason: 'hair_plates_read_only' };
     }
     return { allowed: true, reason: 'hair_plates_own_uid', normalizedKey: key };
+  }
+
+  // 1b. Watch assets: strictly own auth_<uid> scope; GET for hydration, PUT for
+  // raw-photo upload & plate/render writes issued client-side (service-role
+  // worker writes bypass this function entirely).
+  if (topPrefix === 'watch_assets') {
+    if (secondSegment !== authRef) {
+      return { allowed: false, reason: 'watch_assets_uid_mismatch' };
+    }
+    return { allowed: true, reason: 'watch_assets_own_uid', normalizedKey: key };
   }
 
   // 2. Avatar plates, garments, outfits: strictly own auth_<uid> prefix

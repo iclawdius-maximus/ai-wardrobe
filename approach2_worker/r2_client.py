@@ -30,6 +30,7 @@ DEFAULT_R2_BUCKET = "ai-wardrobe"
 # User/pipeline image prefixes migrated to R2. `worker/` bundles stay on Supabase.
 R2_MANAGED_PREFIXES = (
     "hair_plates/",
+    "watch_assets/",
     "plates/",
     "captures/",
     "jobs/",

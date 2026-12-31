@@ -245,7 +245,11 @@ class Approach2SupabaseClient:
                 timeout=self.timeout,
             )
         resp.raise_for_status()
-        return f"{self.url}/storage/v1/object/public/{self.bucket}/{encoded}"
+        # The approach2-artifacts bucket is PRIVATE (2026-12-30: public GET returns
+        # 400 NoSuchBucket). Return an authenticated path — readable by any caller
+        # holding the service key (`download_bytes` step 3) instead of a dead
+        # public URL that anonymous GETs can never fetch.
+        return f"{self.url}/storage/v1/object/authenticated/{self.bucket}/{encoded}"
 
     def delete_object_from_public_url(self, public_url: str) -> Optional[str]:
         """Delete a storage object given its R2 canonical URI or legacy public URL (v101).
