@@ -731,13 +731,20 @@ def test_watch_render_missing_wrist_keypoint_fails_seam_explicitly() -> None:
 
 def test_watch_prompt_case_mm_bands_and_sleeve_cuff_clause() -> None:
     p_small = watch_render._watch_prompt(wrist="left", case_mm=34.0, sleeve_near_wrist=False)
-    p_std = watch_render._watch_prompt(wrist="left", case_mm=40.0, sleeve_near_wrist=True)
+    p_std = watch_render._watch_prompt(
+        wrist="left", case_mm=40.0, sleeve_near_wrist=True, cuff_policy="roll_limit"
+    )
     p_big = watch_render._watch_prompt(wrist="right", case_mm=46.0, sleeve_near_wrist=False)
+    # v111 strict_sleeve (default): cuff is LOCKED as Picture 1 (no tuck clause)
+    p_locked = watch_render._watch_prompt(wrist="left", case_mm=40.0, sleeve_near_wrist=True)
     assert "~55%" in p_small
     assert "~65%" in p_std
     assert "tuck the sleeve cuff edge" in p_std.lower()
     assert "~75%" in p_big
     assert "right wrist" in p_big.lower()
+    assert "do not roll, tuck, shorten, push up, or reposition" in p_locked.lower()
+    assert "tuck the sleeve cuff edge" not in p_locked.lower()
+    assert "exact picture-1 position" in p_locked.lower()
 
 
 def test_engine_wrist_show_pose_on_demand_and_excluded_from_p1_fanout() -> None:
@@ -875,3 +882,226 @@ def test_seam_gate_v110_identity_threshold_unchanged() -> None:
     assert seam["pass"] is False  # 0.55 < 0.65 -> still rejected
     by_n = {c["name"]: c for c in seam["checks"]}
     assert by_n["identity_arcface"]["min"] == 0.65
+
+
+# --- v111 zone-split cuff gate (J design (b) + geometric roll-limit) ---------
+
+
+def _v111_geometry(perc: FakePerc) -> Tuple[Tuple[float, float], Tuple[float, float], int]:
+    wrist_pt = perc.keypoints["left_wrist"]
+    elbow_pt = perc.keypoints["left_elbow"]
+    radius = watch_render._resolve_wrist_anchor(perc, "left", 512)[2]
+    return wrist_pt, elbow_pt, radius
+
+
+def _fabric_pm(
+    shape: Tuple[int, int],
+    wrist_pt: Tuple[float, float],
+    elbow_pt: Tuple[float, float],
+    fabric_from_t: float,
+    radius: float,
+    cls: int = 4,
+) -> np.ndarray:
+    """SegFormer-style parsing map with upper-clothes fabric along the
+    wrist->elbow corridor starting at axial offset `fabric_from_t` (px)."""
+    h, w = shape
+    wx, wy = wrist_pt
+    ex, ey = elbow_pt
+    ax, ay = ex - wx, ey - wy
+    L = float(np.hypot(ax, ay))
+    ux, uy = ax / L, ay / L
+    max_t = int(L * watch_render.WATCH_ROLL_MAX_PROXIMAL_FRAC)
+    half = max(8.0, 0.6 * radius)
+    yy, xx = np.ogrid[:h, :w]
+    t = (xx - wx) * ux + (yy - wy) * uy
+    p = np.abs((xx - wx) * uy - (yy - wy) * ux)
+    pm = np.zeros((h, w), dtype=np.uint8)
+    pm[(t >= fabric_from_t) & (t <= max_t) & (p <= half)] = cls
+    return pm
+
+
+def _v111_percs(
+    roll_px: float, out_body: float = 440.0
+) -> Tuple[np.ndarray, FakePerc, FakePerc, int]:
+    """Base + render-side perception pair: base cuff covers the whole corridor
+    (roll 0); the render's cuff line receded `roll_px` px."""
+    base = _person_rgb()
+    perc = _person_perc()
+    wrist_pt, elbow_pt, radius = _v111_geometry(perc)
+    perc.parsing_map = _fabric_pm((512, 384), wrist_pt, elbow_pt, -12.0, radius)
+    perc_out = FakePerc(
+        foreground_matte=perc.foreground_matte,
+        keypoints=perc.keypoints,
+        body_height_px=out_body,
+        parsing_map=_fabric_pm((512, 384), wrist_pt, elbow_pt, -12.0 + roll_px, radius),
+    )
+    return base, perc, perc_out, radius
+
+
+def test_cuff_roll_cm_measures_displacement_along_forearm_axis() -> None:
+    base, perc, perc_out, radius = _v111_percs(6.0)
+    anchor = watch_render._resolve_wrist_anchor(perc, "left", 512)
+    roll = watch_render._measure_cuff_roll_cm(perc, perc_out, anchor, (512, 384), "left")
+    # base ppcm = 440/175; 6px / 2.514 = 2.39cm (base roll = 0)
+    assert roll is not None
+    assert abs(roll - 2.39) < 0.15
+
+
+def test_seam_gate_v111_roll_boundary_3cm_exact_pass_just_beyond_fail() -> None:
+    base, perc, perc_out, _ = _v111_percs(9.0, out_body=525.0)  # 9px / 3.0 ppcm = 3.0cm
+    out = _apply_localized_watch_band(base, perc, wrist="left")
+    seam = watch_render._run_wrist_seam_check(
+        None, base, out, perc, wrist="left", pose_spec=None,
+        cuff_policy="roll_limit", perc_out=perc_out,
+    )
+    by_n = {c["name"]: c for c in seam["checks"]}
+    assert seam["pass"] is True
+    assert abs(by_n["cuff_roll_cm"]["value"] - 3.0) < 0.05
+
+    # just beyond the cap: 12px / 3.0 ppcm = 4.0cm -> FAIL
+    base2, perc2, perc_out2, _ = _v111_percs(12.0, out_body=525.0)
+    out2 = _apply_localized_watch_band(base2, perc2, wrist="left")
+    seam2 = watch_render._run_wrist_seam_check(
+        None, base2, out2, perc2, wrist="left", pose_spec=None,
+        cuff_policy="roll_limit", perc_out=perc_out2,
+    )
+    by_n2 = {c["name"]: c for c in seam2["checks"]}
+    assert seam2["pass"] is False
+    assert by_n2["cuff_roll_cm"]["value"] > 3.0
+
+
+def test_seam_gate_v111_edit_zone_masking_invariance_vs_strict() -> None:
+    """(b)-invariance: a heavy ΔRGB confined to the AUTHORIZED edit zone must
+    not fail the remaining-annulus cuff metric under roll_limit — while the
+    SAME render under strict_sleeve (full annulus, no authorized zone) fails."""
+    base, perc, perc_out, _ = _v111_percs(6.0)
+    out = _apply_localized_watch_band(base, perc, wrist="left")
+    cx, cy, radius, _ = watch_render._resolve_wrist_anchor(perc, "left", 512)
+    yy, xx = np.ogrid[:512, :384]
+    d2 = (xx - cx) ** 2 + (yy - cy) ** 2
+    edit_annulus = (d2 > radius ** 2) & (
+        d2 <= (watch_render.WATCH_CUFF_EDIT_ZONE_OUTER * radius) ** 2
+    )
+    painted = np.array(out, copy=True)
+    painted[edit_annulus & (perc.foreground_matte > 0.5)] = (255, 0, 0)
+
+    seam_split = watch_render._run_wrist_seam_check(
+        None, base, painted, perc, wrist="left", pose_spec=None,
+        cuff_policy="roll_limit", perc_out=perc_out,
+    )
+    by_split = {c["name"]: c for c in seam_split["checks"]}
+    assert seam_split["pass"] is True
+    assert by_split["wrist_cuff_continuity"]["zone"] == "remaining_annulus"
+
+    seam_strict = watch_render._run_wrist_seam_check(
+        None, base, painted, perc, wrist="left", pose_spec=None,
+        cuff_policy="strict_sleeve",
+    )
+    assert seam_strict["pass"] is False
+    by_strict = {c["name"]: c for c in seam_strict["checks"]}
+    assert by_strict["wrist_cuff_continuity"]["zone"] == "full_annulus"
+    assert by_strict["wrist_cuff_continuity"]["value"] > watch_render.WATCH_SEAM_MAX_CUFF_DELTA_MEAN
+
+
+def test_seam_gate_v111_mosaic_still_rejected_under_roll_limit() -> None:
+    base, perc, perc_out, _ = _v111_percs(6.0)
+    mosaic = np.asarray(
+        np.random.default_rng(5).integers(0, 255, base.shape), dtype=np.uint8
+    )
+    mosaic[perc.foreground_matte > 0.5] = base[perc.foreground_matte > 0.5]
+    seam = watch_render._run_wrist_seam_check(
+        None, base, mosaic, perc, wrist="left", pose_spec=None,
+        cuff_policy="roll_limit", perc_out=perc_out,
+    )
+    assert seam["pass"] is False
+    by_n = {c["name"]: c for c in seam["checks"]}
+    assert (
+        by_n["non_wrist_body_preservation"]["value"]
+        > watch_render.WATCH_SEAM_MAX_BG_DELTA_MEAN
+    )
+
+
+def test_seam_gate_v111_roll_measurement_fallback_full_annulus() -> None:
+    """J clause 3: measurement unavailable -> strict-sleeve full-annulus gate
+    with an explicit cuff_policy_note; never a silent relaxation."""
+    base, perc, perc_out, _ = _v111_percs(6.0)
+    perc_out.parsing_map = None
+    out = _apply_localized_watch_band(base, perc, wrist="left")
+    seam = watch_render._run_wrist_seam_check(
+        None, base, out, perc, wrist="left", pose_spec=None,
+        cuff_policy="roll_limit", perc_out=perc_out,
+    )
+    by_n = {c["name"]: c for c in seam["checks"]}
+    assert seam["pass"] is True  # unchanged strict behavior over full annulus
+    assert by_n["wrist_cuff_continuity"]["zone"] == "full_annulus"
+    assert "cuff_roll_cm" not in by_n
+    notes = [c for c in seam["checks"] if c.get("name") == "cuff_policy_note"]
+    assert notes and "strict_sleeve" in notes[0]["value"]
+
+
+def test_cuff_policy_default_strict_sleeve_and_env_override(monkeypatch) -> None:
+    monkeypatch.delenv("WATCH_CUFF_POLICY", raising=False)
+    assert watch_render._effective_cuff_policy() == "strict_sleeve"
+    monkeypatch.setenv("WATCH_CUFF_POLICY", "roll_limit")
+    assert watch_render._effective_cuff_policy() == "roll_limit"
+    monkeypatch.setenv("WATCH_CUFF_POLICY", "junk_value")
+    assert watch_render._effective_cuff_policy() == "strict_sleeve"
+
+
+def test_watch_render_roll_limit_policy_end_to_end(monkeypatch) -> None:
+    monkeypatch.setenv("WATCH_CUFF_POLICY", "roll_limit")
+    base = _person_rgb()
+    plate_rgb, plate_matte = _watch_photo_rgb()
+    plate_rgba = np.dstack(
+        [plate_rgb, (plate_matte * 255).astype(np.uint8)[:, :, None]]
+    )
+    perc = _person_perc()
+    wrist_pt, elbow_pt, radius = _v111_geometry(perc)
+    # base + render parse both full-corridor fabric -> measured roll 0 -> PASS
+    perc.parsing_map = _fabric_pm((512, 384), wrist_pt, elbow_pt, -12.0, radius)
+    rendered = _apply_localized_watch_band(base, perc, wrist="left")
+
+    worker = FakeWorker(
+        images={
+            "https://cdn.test/base.png": base,
+            "https://cdn.test/plate.png": plate_rgba,
+        }
+    )
+    worker.perception = perc
+
+    def fake_edit(images, prompt, *, seed=42, width=1024, height=1024):
+        return rendered
+
+    worker.track1_qwen = type(
+        "FakeQwen",
+        (),
+        {
+            "_run_multiref_edit": staticmethod(fake_edit),
+            "identity_cosine": staticmethod(lambda _b, _o: 0.91),
+            "debug_flags": {},
+            "_loaded_quant_mode": "int8",
+        },
+    )()
+
+    outcome = watch_render.run_watch_render(
+        worker,
+        "job-wr-roll",
+        {
+            "user_ref": "auth_u1",
+            "avatar_id": "av_auth_u1_mode3a",
+            "watch_id": "w_roll",
+            "watch_plate_uri": "https://cdn.test/plate.png",
+            "base_avatar_uri": "https://cdn.test/base.png",
+            "pose_id": "wrist_show",
+            "wrist": "left",
+            "seam_check": True,
+        },
+    )
+    assert outcome["status"] == "complete"
+    assert outcome["result"]["seam_check"] is True
+    checks = (outcome["inter_pass_qa"]["watch_seam"]["checks"]) if outcome.get("inter_pass_qa") else []
+    by_n = {c["name"]: c for c in checks}
+    assert by_n["wrist_cuff_continuity"]["zone"] == "remaining_annulus"
+    assert "cuff_roll_cm" in by_n
+    # roll_limit + sleeve detected -> the authorized ~2cm tuck clause is present
+    # (the gate relies on it; strict path would instead LOCK the cuff)

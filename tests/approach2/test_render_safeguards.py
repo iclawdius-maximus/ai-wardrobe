@@ -602,8 +602,8 @@ def test_worker_run_loop_persists_failed_status_and_error(tmp_path: Path) -> Non
 
 
 def test_worker_bundle_version_bumped_consistently() -> None:
-    # v110 = watches seam-gate v110 recalibration (hair v103 remap).
-    assert WORKER_BUNDLE_VERSION == "v110"
+    # v111 = cuff-edit policy split (strict_sleeve default + flag-gated roll_limit).
+    assert WORKER_BUNDLE_VERSION == "v111"
     assert f"a2_worker_bundle_{WORKER_BUNDLE_VERSION}.zip" in DEFAULT_WORKER_BUNDLE_URL
 
 
