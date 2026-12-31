@@ -25,6 +25,7 @@ export const DEFAULT_SLOT_Z_INDEX: Record<GarmentSlot, number> = {
   mid_layer: 25,
   outerwear: 30,
   accessories: 40,
+  watch: 45,
 };
 
 /** Six core PoC garments (G1–G6) with realistic Tier-1 cm specs. */

@@ -1200,6 +1200,84 @@ class Approach2Repository:
             return None
         return max(active, key=lambda j: str(j.get("created_at") or ""))
 
+    def find_active_watch_plate_job(
+        self,
+        user_ref: str,
+        watch_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Find any pending/running `watch_plate_segmentation` job for `(user_ref, watch_id)` (D3 dedupe)."""
+        uref = (user_ref or "").strip()
+        wid = (watch_id or "").strip()
+        if not uref or not wid:
+            return None
+        if self.use_supabase:
+            return self._select_one(
+                "approach2_jobs",
+                {
+                    "job_type": "eq.watch_plate_segmentation",
+                    "status": "in.(pending,running)",
+                    "payload->>user_ref": f"eq.{uref}",
+                    "payload->>watch_id": f"eq.{wid}",
+                    "order": "created_at.desc",
+                },
+            )
+        active = [
+            j
+            for j in self._jobs.values()
+            if j.get("job_type") == "watch_plate_segmentation"
+            and j.get("status") in ("pending", "running")
+            and str((j.get("payload") or {}).get("user_ref") or "").strip() == uref
+            and str((j.get("payload") or {}).get("watch_id") or "").strip() == wid
+        ]
+        if not active:
+            return None
+        return max(active, key=lambda j: str(j.get("created_at") or ""))
+
+    def find_active_watch_render_job(
+        self,
+        user_ref: str,
+        avatar_id: str,
+        watch_id: str,
+        pose_id: str,
+        wrist: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Find any pending/running `watch_render` job for `(user_ref, avatar_id, watch_id, pose_id, wrist)`."""
+        uref = (user_ref or "").strip()
+        aid = (avatar_id or "").strip()
+        wid = (watch_id or "").strip()
+        pid = (pose_id or "").strip()
+        wside = (wrist or "").strip().lower()
+        if not uref or not aid or not wid or not pid or not wside:
+            return None
+        if self.use_supabase:
+            return self._select_one(
+                "approach2_jobs",
+                {
+                    "job_type": "eq.watch_render",
+                    "status": "in.(pending,running)",
+                    "payload->>user_ref": f"eq.{uref}",
+                    "payload->>avatar_id": f"eq.{aid}",
+                    "payload->>watch_id": f"eq.{wid}",
+                    "payload->>pose_id": f"eq.{pid}",
+                    "payload->>wrist": f"eq.{wside}",
+                    "order": "created_at.desc",
+                },
+            )
+        active = [
+            j
+            for j in self._jobs.values()
+            if j.get("job_type") == "watch_render"
+            and j.get("status") in ("pending", "running")
+            and str((j.get("payload") or {}).get("user_ref") or "").strip() == uref
+            and str((j.get("payload") or {}).get("avatar_id") or "").strip() == aid
+            and str((j.get("payload") or {}).get("watch_id") or "").strip() == wid
+            and str((j.get("payload") or {}).get("pose_id") or "").strip() == pid
+            and str((j.get("payload") or {}).get("wrist") or "").strip().lower() == wside
+        ]
+        if not active:
+            return None
+        return max(active, key=lambda j: str(j.get("created_at") or ""))
+
     def count_in_flight_fanout_jobs(self, subject_id: str) -> int:
         """Count non-interactive fan-out jobs currently in flight for `subject_id`.
 

@@ -51,18 +51,20 @@ R2_URI_RE = re.compile(
 )
 
 # Never swept by the generic orphan rule (rule 4).
-# `hair_plates/` and `plates/` are path-probed by uid and may not have DB marker rows.
-PROTECTED_PREFIXES = ("worker/", "hair_plates/", "plates/")
+# `hair_plates/`, `plates/`, and `watch_assets/` are path-probed by uid and may not have DB marker rows.
+PROTECTED_PREFIXES = ("worker/", "hair_plates/", "plates/", "watch_assets/")
 
 
 def _is_protected_orphan_path(path: str) -> bool:
     clean = (path or "").lstrip("/")
     if any(clean.startswith(pref) for pref in PROTECTED_PREFIXES):
         return True
-    # Auth-scoped headshot crops (`captures/auth_<uid>/hair_headshot_*.jpg`) are
-    # referenced only in client AsyncStorage caches and must not be orphan-swept
-    # out from under active users.
-    if clean.startswith("captures/auth_") and "/hair_headshot_" in clean:
+    # Auth-scoped headshot crops (`captures/auth_<uid>/hair_headshot_*.jpg`) and
+    # watch raw captures (`captures/auth_<uid>/watch_raw_*.jpg`) are referenced
+    # in client caches and must not be orphan-swept out from under active users.
+    if clean.startswith("captures/auth_") and (
+        "/hair_headshot_" in clean or "/watch_raw_" in clean
+    ):
         return True
     return False
 

@@ -34,6 +34,7 @@ from approach2_worker.poses import (
     STAGE_QUEUED,
     STAGE_WAITING_SLOT,
     get_active_non_neutral_poses,
+    get_fanout_pose_ids,
     get_pose_spec,
     is_neutral_pose,
     normalize_pose_id,
@@ -58,6 +59,7 @@ SLOT_DEFAULT_Z_INDEX: Dict[str, int] = {
     "outerwear": 30,
     "one_piece": 20,
     "accessories": 40,
+    "watch": 45,
 }
 
 SLOT_FRIENDLY_LABELS: Dict[str, str] = {
@@ -70,6 +72,7 @@ SLOT_FRIENDLY_LABELS: Dict[str, str] = {
     "outerwear": "Outerwear",
     "one_piece": "One Piece",
     "accessories": "Accessories",
+    "watch": "Watch",
 }
 
 
@@ -112,6 +115,12 @@ def format_job_friendly_title(job: Dict[str, Any]) -> str:
         return "Body measurements"
     if job_type == "vlm_audit":
         return "Quality audit"
+    if job_type == "watch_plate_segmentation":
+        return "Watch cutout"
+    if job_type == "watch_render":
+        if pose_label:
+            return f"Watch preview · {pose_label}"
+        return "Watch preview"
     return job_type.replace("_", " ").title() or "Background job"
 
 
@@ -413,8 +422,9 @@ class PoseFanoutOrchestrator:
         chained: List[str] = []
         skipped: List[str] = []
 
-        # Iterate strictly over ACTIVE non-neutral P1 poses (neutral_standing NEVER gets a job)
-        for pose in get_active_non_neutral_poses():
+        # Iterate strictly over ACTIVE non-neutral P1 fan-out poses (neutral_standing and P2 poses NEVER auto-fan-out)
+        fanout_pose_ids = set(get_fanout_pose_ids())
+        for pose in (p for p in get_active_non_neutral_poses() if p.pose_id in fanout_pose_ids):
             layer_key = compute_layer_asset_cache_key(
                 avatar_id=avatar_id,
                 garment_id=garment_spec["garment_id"],
@@ -482,9 +492,10 @@ class PoseFanoutOrchestrator:
         enqueued: List[Dict[str, Any]] = []
         skipped: List[str] = []
 
-        # Iterate strictly over ACTIVE non-neutral P1 poses (neutral_standing NEVER gets a job).
+        # Iterate strictly over ACTIVE non-neutral P1 fan-out poses (neutral_standing and P2 poses NEVER auto-fan-out).
         # Garment-less: only enqueue `avatar_pose` twin jobs; later digitizes chain behind them.
-        for pose in get_active_non_neutral_poses():
+        fanout_pose_ids = set(get_fanout_pose_ids())
+        for pose in (p for p in get_active_non_neutral_poses() if p.pose_id in fanout_pose_ids):
             cached_pose = self.store.get_cached_avatar_pose(avatar_id, pose.pose_id)
             if cached_pose and cached_pose.get("render_uri"):
                 skipped.append(f"{pose.pose_id}:pose_cached")
@@ -659,8 +670,9 @@ class PoseFanoutOrchestrator:
         if not latest_digitize_by_garment or not avatar_ids:
             return 0
         enqueued = 0
+        fanout_pose_ids = set(get_fanout_pose_ids())
         for avatar_id in avatar_ids:
-            for pose in get_active_non_neutral_poses():
+            for pose in (p for p in get_active_non_neutral_poses() if p.pose_id in fanout_pose_ids):
                 cached_pose = self.store.get_cached_avatar_pose(avatar_id, pose.pose_id)
                 if not (cached_pose and cached_pose.get("render_uri")):
                     continue

@@ -47,7 +47,8 @@ export type GarmentSlot =
   | 'mid_layer'
   | 'outerwear'
   | 'one_piece'
-  | 'accessories';
+  | 'accessories'
+  | 'watch';
 
 export type FabricStretchClass = 'rigid' | 'low' | 'medium' | 'high';
 
@@ -234,6 +235,8 @@ export interface AvatarLayerAsset {
   avatarHash?: string;
   sourceComboKey?: string | null;
   createdAt?: string | null;
+  wrist?: 'left' | 'right';
+  watchId?: string;
 }
 
 /** Status of one pipeline stage for harness display. */

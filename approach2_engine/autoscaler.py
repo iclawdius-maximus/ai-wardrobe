@@ -79,7 +79,8 @@ POSE_L40_JOB_TYPES = frozenset({"avatar_pose", "garment_pose_render"})
 # L40 (48GB, $0.82/hr) is CHEAPER than the 4090 ($0.89/hr), so this is a
 # quality AND cost win. Segmentation stays on the 4090 (CPU-light perception).
 HAIR_L40_JOB_TYPES = frozenset({"head_render"})
-MOSAIC_FREE_L40_JOB_TYPES = POSE_L40_JOB_TYPES | HAIR_L40_JOB_TYPES
+WATCH_L40_JOB_TYPES = frozenset({"watch_render"})
+MOSAIC_FREE_L40_JOB_TYPES = POSE_L40_JOB_TYPES | HAIR_L40_JOB_TYPES | WATCH_L40_JOB_TYPES
 GPU_SUPPLY_COOLDOWN_SEC: float = 600.0
 POSE_WAIT_TELEMETRY_SEC: float = 300.0
 # Bootstrap grace window on the heartbeat hard fuse (2026-12-27 cold-start fix):

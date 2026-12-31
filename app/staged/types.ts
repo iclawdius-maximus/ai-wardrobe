@@ -153,10 +153,11 @@ export const SLOT_Z_INDEX: Record<GarmentSlot, number> = {
   outerwear: 30,
   one_piece: 20,
   accessories: 40,
+  watch: 45,
 };
 
-/** P1 Pose Catalog IDs (mirrors `approach2_worker/poses.py`). */
-export type PoseId = 'neutral_standing' | 'three_quarter_turn' | 'hand_on_hip';
+/** P1/P2 Pose Catalog IDs (mirrors `approach2_worker/poses.py`). */
+export type PoseId = 'neutral_standing' | 'three_quarter_turn' | 'hand_on_hip' | 'wrist_show';
 
 export const NEUTRAL_POSE_ID: PoseId = 'neutral_standing';
 
@@ -170,6 +171,7 @@ export const P1_POSE_CATALOG: readonly PoseCatalogEntry[] = [
   { poseId: 'neutral_standing', label: 'Neutral', isNeutral: true },
   { poseId: 'three_quarter_turn', label: '3/4 Turn', isNeutral: false },
   { poseId: 'hand_on_hip', label: 'Hand on Hip', isNeutral: false },
+  { poseId: 'wrist_show', label: 'Wrist Show', isNeutral: false },
 ] as const;
 
 export interface AvatarPoseSummary {

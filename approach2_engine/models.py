@@ -16,6 +16,7 @@ GarmentSlot = Literal[
     "outerwear",
     "one_piece",
     "accessories",
+    "watch",
 ]
 FabricStretch = Literal["rigid", "low", "medium", "high"]
 TuckMode = Literal["untucked", "tucked", "french_tuck"]
@@ -415,4 +416,57 @@ class HeadRenderAdmission(BaseModel):
     status: str = "pending"
     hairstyle_id: str
     hair_color: str
+    estimated_sec: int = 90
+
+
+# --- Watches v1 ---
+
+WatchWristSide = Literal["left", "right"]
+
+
+class WatchPlateSegmentationRequest(BaseModel):
+    """POST /v2/avatar/{avatar_id}/watches/plate body (watchSegmentation.ts contract)."""
+
+    user_ref: str = ""
+    avatar_id: str = ""
+    subject_id: Optional[str] = None
+    watch_id: str
+    source_image_uri: str
+    watch_style_id: Optional[str] = "custom_upload"
+    case_mm: float = Field(default=40.0, ge=26.0, le=52.0)
+    outputs: Optional[Dict[str, Any]] = None
+
+
+class WatchPlateSegmentationAdmission(BaseModel):
+    avatar_id: str
+    watch_id: str
+    job_id: str
+    status: str = "pending"
+    estimated_sec: int = 90
+
+
+class WatchRenderRequest(BaseModel):
+    """POST /v2/avatar/{avatar_id}/watches/render body (watchJobs.ts contract)."""
+
+    user_ref: str = ""
+    avatar_id: str = ""
+    subject_id: Optional[str] = None
+    watch_id: str
+    watch_plate_uri: str
+    base_avatar_uri: str
+    pose_id: str = "wrist_show"
+    wrist: WatchWristSide = "left"
+    watch_style_id: Optional[str] = "custom_upload"
+    case_mm: float = Field(default=40.0, ge=26.0, le=52.0)
+    seam_check: bool = True
+    seed: int = 42
+
+
+class WatchRenderAdmission(BaseModel):
+    avatar_id: str
+    watch_id: str
+    pose_id: str
+    wrist: WatchWristSide
+    job_id: str
+    status: str = "pending"
     estimated_sec: int = 90

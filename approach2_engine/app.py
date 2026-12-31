@@ -27,6 +27,7 @@ from approach2_worker.poses import (
     get_pose_spec,
     is_neutral_pose,
     normalize_pose_id,
+    pose_avatar_storage_path,
 )
 
 from .autoscaler import RunPodAutoscaler
@@ -69,6 +70,10 @@ from .models import (
     PlateSegmentationRequest,
     HeadRenderAdmission,
     HeadRenderRequest,
+    WatchPlateSegmentationAdmission,
+    WatchPlateSegmentationRequest,
+    WatchRenderAdmission,
+    WatchRenderRequest,
 )
 from .photogrammetry import solve_body_measurements
 from .storage import Approach2Repository, job_subject_id, subject_id_from_avatar_id
@@ -120,6 +125,7 @@ CATEGORY_PRIOR_SPECS_CM: Dict[str, Dict[str, float]] = {
     "outerwear": {"chest_cm": 118.0, "waist_cm": 112.0, "shoulder_cm": 50.0, "sleeve_cm": 65.0, "body_length_cm": 74.0},
     "one_piece": {"chest_cm": 98.0, "waist_cm": 84.0, "hip_cm": 104.0, "body_length_cm": 115.0},
     "accessories": {},
+    "watch": {},
 }
 
 
@@ -1074,6 +1080,204 @@ def create_app(config: EngineConfig | None = None, repo: Approach2Repository | N
             status=str(job.get("status") or "pending"),
             hairstyle_id=req.hairstyle_id,
             hair_color=req.hair_color,
+            estimated_sec=90,
+        )
+
+    # 11) Watches v1 admission endpoints (watch_plate_segmentation + watch_render).
+    # Hard privacy gate: BOTH endpoints require an authenticated `auth_<uid>`
+    # user_ref — anonymous / subject-scoped / generic enqueues are rejected
+    # fast with 403.
+    @app.post("/v2/avatar/{avatar_id}/watches/plate", response_model=WatchPlateSegmentationAdmission)
+    def post_avatar_watch_plate(
+        avatar_id: str,
+        req: WatchPlateSegmentationRequest,
+    ) -> WatchPlateSegmentationAdmission:
+        aid = (avatar_id or req.avatar_id or "").strip()
+        if not aid:
+            raise HTTPException(status_code=400, detail="avatar_id is required")
+        user_ref = str(req.user_ref or "").strip()
+        if not _is_auth_user_ref(user_ref):
+            raise HTTPException(
+                status_code=403,
+                detail="WATCH_SEGMENT_AUTH_REQUIRED: user_ref must start with 'auth_'",
+            )
+        watch_id = str(req.watch_id or "").strip()
+        if not watch_id:
+            raise HTTPException(status_code=422, detail="watch_id is required")
+        source_uri = str(req.source_image_uri or "").strip()
+        if not source_uri:
+            raise HTTPException(status_code=422, detail="source_image_uri is required")
+        watch_style_id = str(req.watch_style_id or "").strip()
+        if watch_style_id:
+            from approach2_worker.watch_styles import resolve_watch_style as _resolve_watch_style
+
+            if _resolve_watch_style(watch_style_id) is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Unknown watch_style_id '{watch_style_id}'",
+                )
+        existing = store.find_active_watch_plate_job(
+            user_ref=user_ref,
+            watch_id=watch_id,
+        )
+        if existing is not None and existing.get("id"):
+            if str(existing.get("status") or "").strip().lower() == "pending":
+                from .autoscaler import compute_pipeline_staleness_sec as _stale_sec
+
+                age = _stale_sec([existing], None, now=time.time())
+                if age is not None and age >= autoscaler._pipeline_stall_kill_sec():
+                    store.update_job(
+                        str(existing["id"]),
+                        {"stage": existing.get("stage") or "queued"},
+                    )
+            autoscaler.nudge()
+            return WatchPlateSegmentationAdmission(
+                avatar_id=aid,
+                watch_id=watch_id,
+                job_id=str(existing["id"]),
+                status=str(existing.get("status") or "pending"),
+                estimated_sec=90,
+            )
+        outputs = req.outputs or {}
+        job = store.enqueue_job(
+            job_type="watch_plate_segmentation",
+            payload={
+                "user_ref": user_ref,
+                "avatar_id": aid,
+                **({"subject_id": req.subject_id} if req.subject_id else {}),
+                "watch_id": watch_id,
+                "source_image_uri": source_uri,
+                "watch_style_id": watch_style_id or "custom_upload",
+                "case_mm": float(req.case_mm),
+                "outputs": {
+                    "watch_plate_uri": outputs.get("watch_plate_uri")
+                    or f"watch_assets/{user_ref}/{watch_id}/plate.png",
+                },
+            },
+        )
+        autoscaler.nudge()
+        return WatchPlateSegmentationAdmission(
+            avatar_id=aid,
+            watch_id=watch_id,
+            job_id=str(job["id"]),
+            status=str(job.get("status") or "pending"),
+            estimated_sec=90,
+        )
+
+    @app.post("/v2/avatar/{avatar_id}/watches/render", response_model=WatchRenderAdmission)
+    def post_avatar_watch_render(
+        avatar_id: str,
+        req: WatchRenderRequest,
+    ) -> WatchRenderAdmission:
+        aid = (avatar_id or req.avatar_id or "").strip()
+        if not aid:
+            raise HTTPException(status_code=400, detail="avatar_id is required")
+        user_ref = str(req.user_ref or "").strip()
+        if not _is_auth_user_ref(user_ref):
+            raise HTTPException(
+                status_code=403,
+                detail="WATCH_RENDER_AUTH_REQUIRED: user_ref must start with 'auth_'",
+            )
+        watch_id = str(req.watch_id or "").strip()
+        if not watch_id:
+            raise HTTPException(status_code=422, detail="watch_id is required")
+        watch_plate_uri = str(req.watch_plate_uri or "").strip()
+        if not watch_plate_uri:
+            raise HTTPException(status_code=422, detail="watch_plate_uri is required")
+        base_avatar_uri = str(req.base_avatar_uri or "").strip()
+        if not base_avatar_uri:
+            raise HTTPException(status_code=422, detail="base_avatar_uri is required")
+
+        raw_pose = str(req.pose_id or "").strip() or "wrist_show"
+        norm_pose = normalize_pose_id(raw_pose)
+        pose_spec = get_pose_spec(norm_pose)
+        if pose_spec is None:
+            raise HTTPException(status_code=422, detail=f"Unknown pose_id '{req.pose_id}'")
+
+        watch_style_id = str(req.watch_style_id or "").strip()
+        if watch_style_id:
+            from approach2_worker.watch_styles import resolve_watch_style as _resolve_watch_style
+
+            if _resolve_watch_style(watch_style_id) is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Unknown watch_style_id '{watch_style_id}'",
+                )
+
+        existing = store.find_active_watch_render_job(
+            user_ref=user_ref,
+            avatar_id=aid,
+            watch_id=watch_id,
+            pose_id=norm_pose,
+            wrist=req.wrist,
+        )
+        if existing is not None and existing.get("id"):
+            if str(existing.get("status") or "").strip().lower() == "pending":
+                from .autoscaler import compute_pipeline_staleness_sec as _stale_sec
+
+                age = _stale_sec([existing], None, now=time.time())
+                if age is not None and age >= autoscaler._pipeline_stall_kill_sec():
+                    store.update_job(
+                        str(existing["id"]),
+                        {"stage": existing.get("stage") or "queued"},
+                    )
+            autoscaler.nudge()
+            return WatchRenderAdmission(
+                avatar_id=aid,
+                watch_id=watch_id,
+                pose_id=norm_pose,
+                wrist=req.wrist,
+                job_id=str(existing["id"]),
+                status=str(existing.get("status") or "pending"),
+                estimated_sec=90,
+            )
+
+        if store.r2_connected and getattr(store, "r2", None) is not None:
+            try:
+                from approach2_worker.r2_client import extract_r2_key as _extract_r2_key
+
+                plate_key = _extract_r2_key(watch_plate_uri, include_legacy_supabase=True)
+                if plate_key and store.r2.head_object(plate_key) is None:
+                    fallback_plate_key = f"watch_assets/{user_ref}/{watch_id}/plate.png"
+                    if store.r2.head_object(fallback_plate_key) is not None:
+                        watch_plate_uri = store.r2.canonical_uri(fallback_plate_key)
+
+                base_key = _extract_r2_key(base_avatar_uri, include_legacy_supabase=True)
+                if base_key and store.r2.head_object(base_key) is None:
+                    subj_for_pose = (
+                        str(req.subject_id or "").strip()
+                        or subject_id_from_avatar_id(aid)
+                        or user_ref
+                    )
+                    fallback_pose_key = pose_avatar_storage_path(subj_for_pose, norm_pose)
+                    if store.r2.head_object(fallback_pose_key) is not None:
+                        base_avatar_uri = store.r2.canonical_uri(fallback_pose_key)
+            except Exception:
+                pass
+
+        payload: Dict[str, Any] = {
+            "user_ref": user_ref,
+            "avatar_id": aid,
+            **({"subject_id": req.subject_id} if req.subject_id else {}),
+            "watch_id": watch_id,
+            "watch_plate_uri": watch_plate_uri,
+            "base_avatar_uri": base_avatar_uri,
+            "pose_id": norm_pose,
+            "wrist": req.wrist,
+            "watch_style_id": watch_style_id or "custom_upload",
+            "case_mm": float(req.case_mm),
+            "seam_check": bool(req.seam_check),
+            "seed": int(req.seed),
+        }
+        job = store.enqueue_job(job_type="watch_render", payload=payload)
+        autoscaler.nudge()
+        return WatchRenderAdmission(
+            avatar_id=aid,
+            watch_id=watch_id,
+            pose_id=norm_pose,
+            wrist=req.wrist,
+            job_id=str(job["id"]),
+            status=str(job.get("status") or "pending"),
             estimated_sec=90,
         )
 

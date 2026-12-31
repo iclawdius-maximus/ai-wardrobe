@@ -58,6 +58,7 @@ os.environ.setdefault("USE_HUB_KERNELS", "0")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "0")
 from . import hair_render
+from . import watch_render
 from .inter_pass_qa import cosine_similarity
 from .metric_fit_guide import filter_fit_deltas_for_layers
 from .alpha_repair import sanitize_garment_cutout
@@ -1619,6 +1620,16 @@ class Approach2Worker:
 
         if job_type == "head_render":
             return hair_render.run_head_render(self, job_id, dict(payload or {}))
+
+        # Watches v1: watch_plate_segmentation + watch_render.
+        # Handlers live in watch_render.py (mirrors hair_render.py contract).
+        if job_type == "watch_plate_segmentation":
+            return watch_render.run_watch_plate_segmentation(
+                self, job_id, dict(payload or {})
+            )
+
+        if job_type == "watch_render":
+            return watch_render.run_watch_render(self, job_id, dict(payload or {}))
 
         avatar_uri = str(payload.get("avatar_uri") or "").strip() or None
         avatar_id = str(payload.get("avatar_id") or "").strip()

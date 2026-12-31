@@ -19,7 +19,15 @@ FANOUT_MAX_CONCURRENT_PER_SUBJECT: int = 2
 
 FANOUT_JOB_TYPES: FrozenSet[str] = frozenset({"avatar_pose", "garment_pose_render"})
 INTERACTIVE_JOB_TYPES: FrozenSet[str] = frozenset(
-    {"measure", "avatar", "garment_digitize", "outfit_render", "vlm_audit"}
+    {
+        "measure",
+        "avatar",
+        "garment_digitize",
+        "outfit_render",
+        "vlm_audit",
+        "watch_plate_segmentation",
+        "watch_render",
+    }
 )
 VALID_JOB_TYPES: FrozenSet[str] = INTERACTIVE_JOB_TYPES | FANOUT_JOB_TYPES
 
@@ -121,13 +129,37 @@ POSE_CATALOG: Dict[str, PoseSpec] = {
             + _POSE_PROMPT_GUARDRAILS
         ),
     ),
+    "wrist_show": PoseSpec(
+        pose_id="wrist_show",
+        label="Wrist Show",
+        description="Frontal standing pose with one forearm bent forward across the mid-torso so the outer wrist is clearly displayed toward the camera.",
+        active=True,
+        is_neutral=False,
+        rollout="P2",
+        arcface_min_cosine=POSE_FRONTAL_MIN_ARCFACE,
+        prompt_template=(
+            "Reposition the person from Picture 1 into a natural frontal standing pose that showcases the wrist: "
+            "raise the LEFT forearm gently across the lower chest / upper waist with the elbow bent ~90 degrees "
+            "and the outer wrist and back of the hand angled cleanly toward the camera so the wrist area is fully "
+            "visible, unobstructed, and in sharp focus; relax the fingers naturally without clenching a fist. "
+            "Keep the right arm relaxed naturally at the side and both feet planted shoulder-width apart "
+            "(do NOT cross the ankles). Face the camera squarely with the same head orientation and expression. "
+            "If wearing long sleeves, pull the left sleeve cuff slightly back by ~2 cm just above the wrist bone "
+            "so the wrist is clearly exposed without altering the garment fabric, color, or fit. "
+            "If a watch is already worn on the wrist, keep the watch clearly visible and completely unchanged. "
+            "Preserve the EXACT clothing worn in Picture 1 (same t-shirt/top and pants, same colors) and the same face. "
+            + _POSE_PROMPT_GUARDRAILS
+        ),
+    ),
 }
 
 P1_ACTIVE_POSE_IDS: Tuple[str, ...] = tuple(
-    pid for pid, spec in POSE_CATALOG.items() if spec.active
+    pid for pid, spec in POSE_CATALOG.items() if spec.active and spec.rollout in ("existing", "P1")
 )
 P1_NON_NEUTRAL_POSE_IDS: Tuple[str, ...] = tuple(
-    pid for pid, spec in POSE_CATALOG.items() if spec.active and not spec.is_neutral
+    pid
+    for pid, spec in POSE_CATALOG.items()
+    if spec.active and not spec.is_neutral and spec.rollout == "P1"
 )
 
 
@@ -153,9 +185,23 @@ def get_active_poses() -> List[PoseSpec]:
     return [spec for spec in POSE_CATALOG.values() if spec.active]
 
 
+def get_fanout_pose_ids() -> Tuple[str, ...]:
+    """Return active non-neutral pose IDs enrolled in automatic P1 fan-out (excludes P2 on-demand poses)."""
+    return tuple(
+        pid
+        for pid, spec in POSE_CATALOG.items()
+        if spec.active and not spec.is_neutral and spec.rollout == "P1"
+    )
+
+
 def get_active_non_neutral_poses() -> List[PoseSpec]:
-    """Return active P1 non-neutral poses (neutral_standing NEVER needs a new job)."""
-    return [spec for spec in POSE_CATALOG.values() if spec.active and not spec.is_neutral]
+    """Return active P1 non-neutral poses (neutral_standing and P2 on-demand poses NEVER auto-fan-out)."""
+    fanout_ids = set(get_fanout_pose_ids())
+    return [
+        spec
+        for pid, spec in POSE_CATALOG.items()
+        if pid in fanout_ids
+    ]
 
 
 def _safe_path_segment(value: str, fallback: str = "item") -> str:

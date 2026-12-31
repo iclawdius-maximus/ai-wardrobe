@@ -104,14 +104,15 @@ export function computeOfflineFitPreview(
       layer.slot !== 'bottom' &&
       layer.slot !== 'shoes' &&
       layer.slot !== 'legwear' &&
-      layer.slot !== 'accessories';
+      layer.slot !== 'accessories' &&
+      layer.slot !== 'watch';
     const loftUnder = isTorso ? cumulativeTorsoLoftCm : 0;
     const deltas: Record<string, number> = {};
     const notes: string[] = [];
     let primaryEase: number | null = null;
 
-    if (layer.slot === 'shoes' || layer.slot === 'accessories') {
-      // Footwear & accessories are not evaluated by chest/waist circumference.
+    if (layer.slot === 'shoes' || layer.slot === 'accessories' || layer.slot === 'watch') {
+      // Footwear, accessories & watches are not evaluated by chest/waist circumference.
     } else if (layer.slot === 'bottom' || layer.slot === 'legwear') {
       if (specs?.waistCm != null) {
         primaryEase = Number((specs.waistCm - waistCm).toFixed(1));
@@ -592,6 +593,7 @@ const VALID_SLOTS = new Set<GarmentSlot>([
   'outerwear',
   'one_piece',
   'accessories',
+  'watch',
 ]);
 
 export function parseAvatarLayersPayload(data: unknown): AvatarLayerAsset[] {
@@ -628,12 +630,17 @@ export function parseAvatarLayersPayload(data: unknown): AvatarLayerAsset[] {
         ).sort()
       : [];
     const rawPoseId = String(row.pose_id ?? row.poseId ?? '').trim();
+    const rawWrist = String(row.wrist ?? '').trim().toLowerCase();
+    const wrist = rawWrist === 'left' || rawWrist === 'right' ? rawWrist : undefined;
+    const rawWatchId = String(row.watch_id ?? row.watchId ?? '').trim();
     parsed.push({
       garmentId,
       slot,
       zIndex,
       uri,
       ...(rawPoseId ? { poseId: rawPoseId } : {}),
+      ...(wrist ? { wrist } : {}),
+      ...(rawWatchId ? { watchId: rawWatchId } : {}),
       variant,
       renderedOver: variant === 'context' ? renderedOver : [],
       cacheKey:

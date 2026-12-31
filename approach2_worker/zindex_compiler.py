@@ -30,6 +30,7 @@ GarmentSlot = Literal[
     "outerwear",
     "one_piece",
     "accessories",
+    "watch",
 ]
 TuckMode = Literal["untucked", "tucked", "french_tuck"]
 OuterwearClosure = Literal["open", "zipped", "buttoned"]
@@ -58,6 +59,7 @@ DEFAULT_SLOT_Z: Dict[str, int] = {
     "one_piece": 20,
     "mid_layer": 25,
     "outerwear": 30,
+    "watch": 45,
 }
 
 # Shared ankle-break phrasing reused across metric_fit_guide.py and Track-1 shoes clauses
@@ -364,6 +366,9 @@ def _normalize_layers(raw_layers: List[Dict[str, Any]]) -> List[LayerInput]:
     out: List[LayerInput] = []
     for idx, item in enumerate(raw_layers):
         if _is_accessory_slot(item.get("slot")):
+            continue
+        if str(item.get("slot") or "").strip().lower() == "watch":
+            # Watches render via dedicated `watch_render` (z=45), never via garment VTON passes.
             continue
         slot = str(item.get("slot", "inner_top"))
         if slot not in DEFAULT_SLOT_Z:
