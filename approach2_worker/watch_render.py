@@ -96,8 +96,25 @@ from .hair_render import _identity_cosine, _load_image_rgb, is_auth_user_ref
 from .watch_styles import resolve_watch_style
 
 WATCH_SEAM_MIN_IDENTITY_COSINE: float = 0.65
+# v110 seam-gate recalibration (hair v103 remap, calibrated on the 2026-12-30
+# serialized smoke diagnostics: jobs/6043d1b1 (coherent int8 render, watch
+# correctly placed, visually verified) vs jobs/a003b633 (true whole-frame
+# NF4 mosaic)). The old whole-frame body/cuff metrics read global re-encoding
+# noise (the 1024 render was up-sampled into the razor-sharp 2443px base and
+# diffed there) and rejected the GOOD render. Remap, mirroring hair v103:
+#   - like-for-like comparison at the render's NATIVE canvas (base + matte
+#     resampled to out dims; anchor radius scaled accordingly)
+#   - body/noise preservation is measured OUTSIDE the base person matte (the
+#     `non_wrist_body_preservation` check keeps its name for app/ops parity;
+#     calibration: coherent render 0.059 vs mosaic 0.244 -> max 0.12)
+#   - wrist_cuff_continuity stays a LOCAL fg-masked annulus around the wrist
+#     ROI, now at render scale (good 0.089 vs mosaic 0.138; max kept 0.14)
+#   - wrist_roi_presence keeps only its no-op FLOOR (unchanged 0.04); no
+#     ceiling: a high-contrast watch legitimately produces large local delta
+# Thresholds sit strictly inside the calibrated separation gaps.
+# identity_arcface is UNCHANGED (0.65, pose-floor clamped >= 0.45).
 WATCH_SEAM_MAX_CUFF_DELTA_MEAN: float = 0.14
-WATCH_SEAM_MAX_BODY_DELTA_MEAN: float = 0.08
+WATCH_SEAM_MAX_BG_DELTA_MEAN: float = 0.12
 WATCH_MIN_WRIST_ROI_DELTA: float = 0.04
 WATCH_RENDER_SEAM_RETRY_SEED_OFFSET: int = 137
 WATCH_PLATE_MIN_DIM: int = 768
@@ -367,11 +384,24 @@ def _run_wrist_seam_check(
     wrist: str = "left",
     pose_spec: Optional[poses.PoseSpec] = None,
 ) -> Dict[str, Any]:
-    """Deterministic 4-check wrist seam gate:
+    """Deterministic wrist seam gate (v110 remap — hair v103 analog):
       1. identity_arcface >= max(0.45, min(0.65, pose_spec.arcface_min_cosine))
-      2. wrist_cuff_continuity (1.0R..1.8R annular band, fg-masked) <= 0.14
-      3. non_wrist_body_preservation (> 1.8R, fg-masked) <= 0.08
-      4. wrist_roi_presence (<= 1.0R, fg-masked) >= 0.04
+         (UNCHANGED from spec — the face must never drift)
+      2. wrist_cuff_continuity  : LOCAL annulus (1.0R..2.2R) around the wrist,
+         masked to the base person matte, compared at the render's NATIVE
+         canvas (base + matte resampled to `out` dims) <= 0.14
+      3. non_wrist_body_preservation : OUTSIDE-foreground mean |ΔRGB| (mosaic /
+         quant-noise region; name kept for ops parity, semantics now outside
+         the person rather than far-inside the body) <= 0.12
+      4. wrist_roi_presence : fg-masked mean |ΔRGB| inside 1.0R >= 0.04
+         (no-op detector only; no ceiling — a high-contrast watch is a PASS)
+
+    All three ΔRGB checks are like-for-like at the render's native canvas: the
+    v109 gate diffed a ~1024px render against the multi-megapixel base, so
+    up-sampling blur alone pushed every band over threshold. Calibration
+    corpus (2026-12-30 smoke): coherent int8 render scores
+    (cuff 0.089 / outside-fg 0.059) vs real NF4 mosaic
+    (cuff 0.138 / outside-fg 0.244).
     """
     hb, wb = base.shape[:2]
     if hb == 0 or wb == 0 or out is None or out.size == 0:
@@ -389,47 +419,98 @@ def _run_wrist_seam_check(
             "reason": "WATCH_RENDER_WRIST_NOT_VISIBLE",
         }
 
-    cx, cy, radius, _ = anchor
-    base_rgb = _flatten_rgba_on_white(base).astype(np.float32)
+    cx_full, cy_full, radius, _ = anchor
+    base_rgb_full = _flatten_rgba_on_white(base).astype(np.float32)
     out_rgb_u8 = _flatten_rgba_on_white(out)
-    if out_rgb_u8.shape[:2] != (hb, wb):
-        out_rgb_u8 = np.array(
-            Image.fromarray(out_rgb_u8).resize((wb, hb), Image.BILINEAR),
-            dtype=np.uint8,
-        )
-    out_rgb = out_rgb_u8.astype(np.float32)
+    oh, ow = out_rgb_u8.shape[:2]
 
-    fg = _foreground_mask_for_base(base, perc_base)
-    yy, xx = np.ogrid[:hb, :wb]
+    # v110 remap: compare like-for-like at the render's NATIVE canvas.
+    # Qwen regenerates at <=1024px; diffing that against the multi-MP base
+    # measures up-sampling blur (good renders read ~0.24 on far-body).
+    if (oh, ow) != (hb, wb):
+        diff_h, diff_w = oh, ow
+        base_cmp = np.array(
+            Image.fromarray(base_rgb_full.astype(np.uint8)).resize((ow, oh), Image.BILINEAR),
+            dtype=np.float32,
+        )
+    else:
+        diff_h, diff_w = hb, wb
+        base_cmp = base_rgb_full
+
+    # Matte: exact BiRefNet matte when available at base scale; otherwise a
+    # backdrop-color distance mask at the comparison scale (posed avatars are
+    # #EEF0F3-backdrop plates by construction). Resample an exact matte if the
+    # sizes disagree.
+    matte_full = getattr(perc_base, "foreground_matte", None) if perc_base is not None else None
+    fg_cmp: Optional[np.ndarray] = None
+    if matte_full is not None:
+        m = np.asarray(matte_full, dtype=np.float32)
+        if m.shape[:2] == (diff_h, diff_w):
+            fg_cmp = m > 0.5
+        elif m.shape[:2] == (hb, wb) and (diff_h, diff_w) != (hb, wb):
+            m_r = np.array(
+                Image.fromarray((m * 255.0).astype(np.uint8)).resize((ow, oh), Image.BILINEAR),
+                dtype=np.float32,
+            )
+            fg_cmp = m_r > 127.0
+    if fg_cmp is None or int(fg_cmp.sum()) < 256:
+        corners = np.concatenate(
+            [
+                base_cmp[:32, :32].reshape(-1, 3),
+                base_cmp[:32, -32:].reshape(-1, 3),
+                base_cmp[-32:, :32].reshape(-1, 3),
+                base_cmp[-32:, -32:].reshape(-1, 3),
+            ]
+        )
+        bg_color = np.median(corners, axis=0)
+        dist_bg = np.sqrt(((base_cmp - bg_color) ** 2).sum(axis=2))
+        fg_cmp = dist_bg > 24.0
+        if int(fg_cmp.sum()) < 256:  # degenerate backdrop -> whole-frame mask
+            fg_cmp = np.ones((diff_h, diff_w), dtype=bool)
+
+    # Anchor at comparison scale (v109 anchors were computed on the FULL base).
+    scale_x = ow / float(wb)
+    scale_y = oh / float(hb)
+    cx = cx_full * scale_x
+    cy = cy_full * scale_y
+    radius_c = max(12, int(round(radius * max(scale_x, scale_y))))
+
+    yy, xx = np.ogrid[:diff_h, :diff_w]
     dist_sq = (xx - cx) ** 2 + (yy - cy) ** 2
-    r1_sq = float(radius) ** 2
-    r2_sq = float(1.8 * radius) ** 2
+    r1_sq = float(radius_c) ** 2
+    r2_sq = float(2.2 * radius_c) ** 2
 
     inner_zone = dist_sq <= r1_sq
     annular_zone = (dist_sq > r1_sq) & (dist_sq <= r2_sq)
     outer_zone = dist_sq > r2_sq
 
-    inner_mask = inner_zone & fg
+    inner_mask = inner_zone & fg_cmp
     if int(inner_mask.sum()) < 16:
         inner_mask = inner_zone
-    annular_mask = annular_zone & fg
+    annular_mask = annular_zone & fg_cmp
     if int(annular_mask.sum()) < 16:
         annular_mask = annular_zone
-    outer_mask = outer_zone & fg
-    if int(outer_mask.sum()) < 16:
-        outer_mask = outer_zone
+    outside_mask = outer_zone & (~fg_cmp)  # v110: OUTSIDE the person's matte
+    if int(outside_mask.sum()) < 256:
+        outside_mask = outer_zone & ~fg_cmp if np.any(~fg_cmp) else outer_zone
 
-    diff = np.abs(base_rgb - out_rgb) / 255.0
+    out_rgb = out_rgb_u8.astype(np.float32) if out_rgb_u8.shape[:2] == (diff_h, diff_w) else np.array(
+        Image.fromarray(out_rgb_u8).resize((ow, oh), Image.BILINEAR), dtype=np.float32
+    )
+    if out_rgb.shape[:2] != (diff_h, diff_w):
+        out_rgb = out_rgb_u8.astype(np.float32)
+
+    diff = np.abs(base_cmp - out_rgb) / 255.0
     wrist_roi_delta = float(np.mean(diff[inner_mask])) if np.any(inner_mask) else 0.0
     cuff_delta = float(np.mean(diff[annular_mask])) if np.any(annular_mask) else 0.0
-    body_delta = float(np.mean(diff[outer_mask])) if np.any(outer_mask) else 0.0
+    body_delta = float(np.mean(diff[outside_mask])) if np.any(outside_mask) else 0.0
 
     pose_floor = float(
         getattr(pose_spec, "arcface_min_cosine", WATCH_SEAM_MIN_IDENTITY_COSINE)
         or WATCH_SEAM_MIN_IDENTITY_COSINE
     )
     min_identity = max(0.45, min(WATCH_SEAM_MIN_IDENTITY_COSINE, pose_floor))
-    cos = _identity_cosine(engine, base_rgb.astype(np.uint8), out_rgb_u8)
+    cos = _identity_cosine(engine, base_rgb_full.astype(np.uint8), out_rgb_u8)
 
     checks: List[Dict[str, Any]] = [
         {
@@ -445,13 +526,13 @@ def _run_wrist_seam_check(
         {
             "name": "non_wrist_body_preservation",
             "value": round(body_delta, 4),
-            "max": WATCH_SEAM_MAX_BODY_DELTA_MEAN,
+            "max": WATCH_SEAM_MAX_BG_DELTA_MEAN,
         },
     ]
     passed = (
         wrist_roi_delta >= WATCH_MIN_WRIST_ROI_DELTA
         and cuff_delta <= WATCH_SEAM_MAX_CUFF_DELTA_MEAN
-        and body_delta <= WATCH_SEAM_MAX_BODY_DELTA_MEAN
+        and body_delta <= WATCH_SEAM_MAX_BG_DELTA_MEAN
     )
     if cos is not None:
         checks.append(

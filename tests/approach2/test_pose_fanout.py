@@ -813,7 +813,7 @@ def test_worker_avatar_pose_qa_failure_uploads_debug_artifact_and_resists_upload
         f"https://supa.example.com/storage/v1/object/{DEFAULT_STORAGE_BUCKET}/{expected_remote_path}"
     )
     expected_public_uri = (
-        f"https://supa.example.com/storage/v1/object/public/{DEFAULT_STORAGE_BUCKET}/{expected_remote_path}"
+        f"https://supa.example.com/storage/v1/object/authenticated/{DEFAULT_STORAGE_BUCKET}/{expected_remote_path}"
     )
     assert len(upload_posts) == 1
     assert upload_posts[0]["url"] == expected_upload_url

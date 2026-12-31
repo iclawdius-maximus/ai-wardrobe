@@ -782,3 +782,96 @@ def test_engine_wrist_show_pose_on_demand_and_excluded_from_p1_fanout() -> None:
     assert body["pose_id"] == "wrist_show"
     assert body["job_id"]
 
+
+
+# --- v110 seam-gate recalibration (hair v103 remap) --------------------------
+
+
+def _v110_seam_values(
+    base: np.ndarray,
+    out: np.ndarray,
+    perc: "FakePerc",
+) -> Dict[str, float]:
+    seam = watch_render._run_wrist_seam_check(
+        None, base, out, perc, wrist="left", pose_spec=None
+    )
+    return {c["name"]: c["value"] for c in seam["checks"]}
+
+
+def test_seam_gate_v110_good_render_passes_with_global_reencode_noise() -> None:
+    """v110 remap: a coherent int8 render with whole-frame re-encode noise
+    (hair v103 failure mode) now PASSES the local spatial checks."""
+    base = _person_rgb()
+    perc = _person_perc()
+    out = _apply_localized_watch_band(base, perc, wrist="left")
+    # Add global re-encode noise across the whole frame (background + body)
+    noise = np.full_like(base, (238, 240, 243))
+    noise[...] = np.clip(
+        base.astype(np.int16) + np.random.default_rng(7).integers(-6, 7, base.shape),
+        0, 255,
+    ).astype(np.uint8)
+    noisy = np.array(noise, copy=True)
+    anchor = watch_render._resolve_wrist_anchor(perc, "left", base.shape[0])
+    cx, cy, radius, _ = anchor
+    yy, xx = np.ogrid[: base.shape[0], : base.shape[1]]
+    watch_spot = ((xx - cx) ** 2 + (yy - cy) ** 2) <= (0.65 * radius) ** 2
+    noisy[watch_spot] = (230, 200, 70)
+    vals = _v110_seam_values(base, noisy, perc)
+    seam = watch_render._run_wrist_seam_check(
+        None, base, noisy, perc, wrist="left", pose_spec=None
+    )
+    assert seam["pass"] is True, vals
+    assert vals["wrist_roi_presence"] >= watch_render.WATCH_MIN_WRIST_ROI_DELTA
+    assert vals["wrist_cuff_continuity"] <= watch_render.WATCH_SEAM_MAX_CUFF_DELTA_MEAN
+    assert vals["non_wrist_body_preservation"] <= watch_render.WATCH_SEAM_MAX_BG_DELTA_MEAN
+
+
+def test_seam_gate_v110_bg_shift_does_not_fail_body_check() -> None:
+    """hair-v103 lesson: background re-rendering (white -> studio gray) must not
+    fail the preservation check (v110 measures OUTSIDE the person's matte)."""
+    base = _person_rgb()
+    perc = _person_perc()
+    out = _apply_localized_watch_band(base, perc, wrist="left")
+    # Repaint the backdrop ONLY (outside the matte) at studio-gray
+    bg_only = np.array(out, copy=True)
+    backdrop = perc.foreground_matte <= 0.5
+    bg_only[backdrop] = (226, 229, 234)  # ~5/255 shift everywhere outside fg
+    vals = _v110_seam_values(base, bg_only, perc)
+    # wrist watch band still paints inside fg (matte zone), bg shift must not break the gate
+    seam = watch_render._run_wrist_seam_check(
+        None, base, bg_only, perc, wrist="left", pose_spec=None
+    )
+    assert seam["pass"] is True, vals
+
+
+def test_seam_gate_v110_mosaic_frame_rejected_by_outside_fg_metric() -> None:
+    """Real failure class (a003 diagnostic): nf4_safe_all whole-frame pebble
+    mosaic must be REJECTED by the outside-foreground metric (0.24 in corpus)."""
+    base = _person_rgb()
+    perc = _person_perc()
+    mosaic = np.asarray(
+        (np.random.default_rng(3).integers(0, 255, base.shape)),
+        dtype=np.uint8,
+    )
+    mosaic[perc.foreground_matte > 0.5] = base[perc.foreground_matte > 0.5]
+    vals = _v110_seam_values(base, mosaic, perc)
+    assert vals["non_wrist_body_preservation"] > watch_render.WATCH_SEAM_MAX_BG_DELTA_MEAN
+    seam = watch_render._run_wrist_seam_check(
+        None, base, mosaic, perc, wrist="left", pose_spec=None
+    )
+    assert seam["pass"] is False
+
+
+def test_seam_gate_v110_identity_threshold_unchanged() -> None:
+    """identity_arcface was NOT loosened in the v110 recalibration."""
+    assert watch_render.WATCH_SEAM_MIN_IDENTITY_COSINE == 0.65
+    base = _person_rgb()
+    perc = _person_perc()
+    out = _apply_localized_watch_band(base, perc, wrist="left")
+    engine = type("E", (), {"identity_cosine": staticmethod(lambda b, o: 0.55)})()
+    seam = watch_render._run_wrist_seam_check(
+        engine, base, out, perc, wrist="left", pose_spec=None
+    )
+    assert seam["pass"] is False  # 0.55 < 0.65 -> still rejected
+    by_n = {c["name"]: c for c in seam["checks"]}
+    assert by_n["identity_arcface"]["min"] == 0.65
